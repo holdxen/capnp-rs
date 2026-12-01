@@ -1,0 +1,100 @@
+# capnp-rs
+
+A from-scratch rewrite of [capnproto-rust](https://github.com/capnproto/capnproto-rust)
+with a stricter safety contract than upstream.
+
+## Why rewrite
+
+Upstream `capnp` is fast and battle-tested, but its read and write paths are built on
+raw pointers: `capnp/src/private/layout.rs` alone contains ~122 `unsafe` constructs out
+of ~173 in the whole crate, and every reader handle stores `*const u8` / `*const
+WirePointer`. That has three consequences this project wants to remove:
+
+1. **Reader handles are neither `Send` nor `Sync`.** `StructReader`, `PointerReader`,
+   `any_pointer::Reader`, and all generated `foo::Reader` types contain raw pointers
+   plus `&dyn ReaderArena` (whose `Sync`-ness is erased) plus `Box<dyn ClientHook>`
+   in the capability table. No feature flag can fix this — only `unsafe impl`s can,
+   and upstream does not add them for handles.
+2. **`message::Reader` is `!Sync` by default** because the traversal limit is a
+   `Cell<usize>`. Upstream's `sync_reader` feature swaps in an `AtomicUsize` to regain
+   `Sync`, paying relaxed atomics on every pointer follow.
+3. **Sharing a message across threads** therefore either needs atomics
+   (`sync_reader`) or is impossible (handles).
+
+This rewrite targets **100% safe Rust, no locks, no atomics**, and `Send + Sync`
+reader types — enforced at the workspace level so it cannot regress silently.
+
+## Design contract
+
+```toml
+[workspace.lints.rust]
+unsafe_code = "forbid"
+```
+
+* No raw pointers, no transmutes, no pointer arithmetic anywhere.
+* No `Mutex`/`RwLock`.
+* No atomics.
+* Message locations are **indexes** — `(segment_id, word_index)` — never addresses.
+* The traversal budget is a plain `usize` **owned by the caller**, passed as
+  `&mut Budget`. It is never stored in the message, so `Reader` has zero interior
+  mutability and is `Send + Sync` via auto traits.
+
+The last point is the crux. Both upstream variants keep the traversal limit inside the
+shared object, which forces either `!Sync` or an atomic. Moving it out is what makes
+lock-free + atomic-free + `Sync` possible simultaneously.
+
+### The cost
+
+`Budget::new(n)` is per-traversal, so `n` threads can each consume a full budget
+(total reads scale with thread count). If per-message DoS accounting matters, share one
+budget behind a caller-side synchronisation strategy — the library itself will not
+impose one.
+
+## Crates
+
+| crate | role | status |
+|---|---|---|
+| `capnp` | runtime: message parsing, struct/text field reads | skeleton — segment table + scalar reads work |
+| `capnpc` | schema codegen from `build.rs` | skeleton — API shape only |
+| `capnp-futures` | async message I/O | skeleton |
+| `capnp-rpc` | level 1 RPC | skeleton — see note below |
+
+### Known hard constraints (decided up front, not discovered later)
+
+* **Multi-byte primitive lists lose zero-copy `as_slice`.** `&[u8] -> &[T]` requires
+  asserting alignment, which safe Rust cannot express. Decode element-wise or expose
+  `&[u8]`.
+* **Builders need a different arena shape.** Handles must be `Copy` indexes over a
+  `RefCell`-backed segment store; the consequence is that `&'a mut [u8]` views into a
+  message being written (`text::Builder::as_bytes_mut`) cannot be returned from safe
+  code. Keep one tiny `unsafe` boundary for that, or drop the API.
+* **The RPC layer cannot be lock-free and `Send`.** Capabilities are shared
+  reference-counted handles; upstream uses `Rc<RefCell<_>>` and `spawn_local`,
+  accepting `!Send`. The alternative is `Arc` + synchronisation. Pick one before
+  implementing `capnp-rpc`.
+
+## Benchmark found during prototyping
+
+A 200-line `forbid(unsafe_code)` prototype decoding a real message (built by the
+upstream `capnp` crate) matched field-for-field, and read three scalar fields at
+**1.04x** the cost of upstream's unsafe path over 500k iterations with `black_box`.
+Bounds-checked slicing is nearly free; the safety win is not a performance trade.
+
+## Getting started
+
+```sh
+cargo check --workspace
+cargo test --workspace
+```
+
+Code generation (once `capnpc` is implemented) will still require the C++
+`capnp` executable:
+
+```sh
+brew install capnp          # macOS
+apt-get install capnproto   # Debian/Ubuntu
+```
+
+## License
+
+MIT, matching upstream.

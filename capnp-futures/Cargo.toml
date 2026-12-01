@@ -1,0 +1,17 @@
+[package]
+name = "capnp-futures"
+description = "Asynchronous reading and writing of Cap'n Proto messages."
+readme = "README.md"
+keywords = ["async", "encoding", "protocol"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+capnp.workspace = true
+
+[lints]
+workspace = true

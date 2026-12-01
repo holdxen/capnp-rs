@@ -1,0 +1,29 @@
+[package]
+name = "capnp"
+description = "Runtime library for reading and writing Cap'n Proto messages in 100% safe Rust."
+readme = "README.md"
+keywords = ["encoding", "protocol", "serialization"]
+categories = ["encoding"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+
+[features]
+default = ["std"]
+std = []
+alloc = []
+
+# Reading a shared message from several threads without atomics or locks.
+# This is the default here; the feature exists only so downstream code can
+# turn it off to prove it is not silently relying on `Sync`.
+sync_reader = []
+
+[lints]
+workspace = true

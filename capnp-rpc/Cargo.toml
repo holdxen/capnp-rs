@@ -1,0 +1,18 @@
+[package]
+name = "capnp-rpc"
+description = "Cap'n Proto remote procedure call, level 1."
+readme = "README.md"
+keywords = ["rpc", "protocol", "network"]
+categories = ["network-programming"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+capnp.workspace = true
+
+[lints]
+workspace = true

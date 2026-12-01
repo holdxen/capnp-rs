@@ -1,0 +1,46 @@
+//! Errors produced when reading a malformed or truncated message.
+
+use core::fmt;
+
+/// Everything that can go wrong while parsing or traversing a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// The input ended before a required byte could be read.
+    Truncated,
+    /// The segment table declared a segment count outside the accepted range.
+    BadSegmentCount(usize),
+    /// A pointer referenced a segment id that does not exist.
+    BadSegment(u32),
+    /// A pointer, or a struct body, fell outside its segment.
+    OutOfBounds,
+    /// A pointer was followed expecting a struct, but had a different kind.
+    NotAStruct,
+    /// A pointer was followed expecting text, but had a different kind.
+    NotAText,
+    /// A pointer was followed expecting a list, but had a different kind.
+    NotAList,
+    /// The traversal budget was exhausted.
+    LimitExceeded,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated => f.write_str("message truncated"),
+            Self::BadSegmentCount(n) => write!(f, "invalid segment count {n}"),
+            Self::BadSegment(id) => write!(f, "invalid segment id {id}"),
+            Self::OutOfBounds => f.write_str("pointer out of bounds"),
+            Self::NotAStruct => f.write_str("expected a struct pointer"),
+            Self::NotAText => f.write_str("expected a text pointer"),
+            Self::NotAList => f.write_str("expected a list pointer"),
+            Self::LimitExceeded => f.write_str("traversal limit exceeded"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for Error {}
+
+/// This crate's result alias.
+pub type Result<T, E = Error> = core::result::Result<T, E>;
