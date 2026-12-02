@@ -35,6 +35,13 @@ pub enum Type {
     List(&'static Type),
     /// A nested struct with the given schema.
     Struct(&'static StructSchema),
+    /// A **group**: a named view of the parent's storage, not a pointer.
+    ///
+    /// A group's fields use the *parent's* data and pointer sections with offsets the
+    /// compiler already expressed against the parent, so reading one must not follow a
+    /// pointer. Modelling it as `Struct` would read whatever word the parent's slot
+    /// happened to hold.
+    Group(&'static StructSchema),
 }
 
 impl PartialEq for Type {
@@ -42,7 +49,8 @@ impl PartialEq for Type {
         match (self, other) {
             // Struct and list types compare by identity of their schema pointer: two
             // distinct schemas describing the same shape are still distinct types here.
-            (Self::Struct(a), Self::Struct(b)) => core::ptr::eq(*a, *b),
+            (Self::Struct(a), Self::Struct(b))
+            | (Self::Group(a), Self::Group(b)) => core::ptr::eq(*a, *b),
             (Self::List(a), Self::List(b)) => a == b,
             // Payload-free variants: equal exactly when the variants match.
             (Self::Void, Self::Void)
@@ -69,7 +77,7 @@ impl Type {
             Self::Bool => Some(1),
             // Integer and float widths are both stored directly in bits.
             Self::UInt(w) | Self::Int(w) | Self::Float(w) => Some(u32::from(*w)),
-            Self::Text | Self::Data | Self::List(_) | Self::Struct(_) => None,
+            Self::Text | Self::Data | Self::List(_) | Self::Struct(_) | Self::Group(_) => None,
         }
     }
 
@@ -95,7 +103,9 @@ impl Type {
                 32 => ElementSize::FourBytes,
                 _ => ElementSize::EightBytes,
             },
-            Self::Text | Self::Data | Self::List(_) | Self::Struct(_) => ElementSize::Pointer,
+            Self::Text | Self::Data | Self::List(_) | Self::Struct(_) | Self::Group(_) => {
+                ElementSize::Pointer
+            }
         }
     }
 }
@@ -301,6 +311,12 @@ fn read_element<'a>(
             let inner = crate::wire::StructList::new(list, msg)?.get(index, budget)?;
             Ok(Value::Struct(DynamicStruct::new(inner, schema)))
         }
+        Type::Group(schema) => {
+            // A group cannot be a list element: it has no independent storage. Reading
+            // one as a struct element would misinterpret the body.
+            let _ = (schema, index, budget);
+            Err(Error::NotAStruct)
+        }
         Type::List(inner) => {
             let nested = crate::wire::ListList::new(list, msg)?.get(index, budget)?;
             Ok(Value::List(ListValue {
@@ -415,6 +431,11 @@ impl<'a> DynamicStruct<'a> {
                 let mut budget = Budget::new(usize::MAX);
                 let inner = self.reader.get_struct(offset, &mut budget)?;
                 Ok(Value::Struct(DynamicStruct::new(inner, schema)))
+            }
+            Type::Group(schema) => {
+                // A group shares this struct's storage: the same handle, a different
+                // schema, and no pointer is followed.
+                Ok(Value::Struct(DynamicStruct::new(self.reader, schema)))
             }
             Type::List(element) => {
                 let mut budget = Budget::new(usize::MAX);

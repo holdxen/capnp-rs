@@ -293,6 +293,7 @@ fn write_struct(
 
     let _ = writeln!(out, "    }}");
     write_builder(out, node, path, paths, modules, enums, all)?;
+    write_schema_table(out, node, path, modules);
     Ok(())
 }
 
@@ -336,6 +337,7 @@ fn write_group(
     // The group's mutable view holds the parent's builder unchanged, so its setters use
     // the same offsets the schema expressed against the parent.
     write_builder(out, node, path, &[], modules, enums, all)?;
+    write_schema_table(out, node, path, modules);
     Ok(())
 }
 
@@ -704,6 +706,179 @@ fn sorted_fields(node: &Node) -> Vec<&Field> {
     let mut fields: Vec<&Field> = node.fields.iter().collect();
     fields.sort_by_key(|f| f.code_order);
     fields
+}
+
+/// The static's name for a struct whose Rust type name is `name`.
+///
+/// Both the emitter and every cross-reference go through this, so the two cannot
+/// disagree — they did, for a struct whose module path and type name differ (`Return`
+/// lives in `r#return`, and deriving the name from the module produced
+/// `R_RETURN_SCHEMA` where the emitter had written `RETURN_SCHEMA`).
+fn schema_static_name(name: &str) -> String {
+    // The type name is already CamelCase; `to_snake_case` then `to_uppercase` gives
+    // `RETURN_SCHEMA`, and a raw-identifier prefix never reaches here because the name
+    // comes from the schema, not from the module path.
+    format!("{}_SCHEMA", to_snake_case(name.trim_start_matches("r#")).to_uppercase())
+}
+
+/// Emits a `StructSchema` static describing this struct for dynamic access.
+///
+/// ## Why the table belongs in generated code
+///
+/// A generated accessor has its offsets baked into its body; reflection needs the same
+/// information as *data*. Emitting it here is what makes "read a message by field name"
+/// work for any schema rather than only for schemas someone described by hand.
+///
+/// ## The one shape that cannot be a pointer
+///
+/// A group shares its parent's storage, so its field is `Type::Group` rather than
+/// `Type::Struct`: dynamic access reuses the parent handle instead of following a
+/// pointer that was never written.
+fn write_schema_table(
+    out: &mut String,
+    node: &Node,
+    path: &[String],
+    modules: &[(u64, String)],
+) {
+    // A group reaches here too: its schema is referenced by the parent's field list as
+    // `Type::Group`, so it needs a table of its own even though its fields share the
+    // parent's storage.
+    let name = schema_static_name(&short_name(node));
+    let _ = writeln!(out, "    /// The schema description for [`Reader`].");
+    let _ = writeln!(
+        out,
+        "    pub static {name}: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {{"
+    );
+    let _ = writeln!(
+        out,
+        "        name: {:?},",
+        short_name(node).replace('"', "\\\"")
+    );
+    let _ = writeln!(out, "        data_words: {},", node.data_word_count);
+    let _ = writeln!(out, "        pointer_count: {},", node.pointer_count);
+    let _ = writeln!(
+        out,
+        "        discriminant_offset: {},",
+        if node.discriminant_count > 0 {
+            format!("Some({})", node.discriminant_offset)
+        } else {
+            "None".to_string()
+        }
+    );
+    let _ = writeln!(out, "        fields: &{name}_FIELDS,");
+    let _ = writeln!(out, "    }};\n");
+
+    let _ = writeln!(out, "    static {name}_FIELDS: &[::capnp::schema::Field] = &[");
+    for field in sorted_fields(node) {
+        let ty = schema_type(&field.ty, field.group_id, path, modules);
+        let _ = writeln!(out, "        ::capnp::schema::Field {{");
+        let _ = writeln!(
+            out,
+            "            name: {:?},",
+            field.name.replace('"', "\\\"")
+        );
+        let _ = writeln!(out, "            offset: {},", field.offset);
+        let _ = writeln!(out, "            ty: {ty},");
+        let discriminant = if field.discriminant_value == u16::MAX {
+            "None".to_string()
+        } else {
+            format!("Some({})", field.discriminant_value)
+        };
+        let _ = writeln!(out, "            discriminant: {discriminant},");
+        let _ = writeln!(out, "        }},");
+    }
+    let _ = writeln!(out, "    ];");
+}
+
+/// The `schema::Type` expression for a field's type.
+///
+/// A nested struct or group refers to the other module's `_SCHEMA` static by path, and
+/// a list of them refers to the element type's. A type this run did not emit has no
+/// schema to point at, so it degrades to `Void`: a field that cannot be described is
+/// better reported as valueless than silently given a wrong interpretation.
+fn schema_type(
+    ty: &Type,
+    group_id: Option<u64>,
+    path: &[String],
+    modules: &[(u64, String)],
+) -> String {
+    use crate::schema::Type as SchemaType;
+    if let Some(id) = group_id {
+        let inner = schema_static_path(id, path, modules);
+        return format!("::capnp::schema::Type::Group(&{inner})");
+    }
+    match ty {
+        SchemaType::Bool => "::capnp::schema::Type::Bool".to_string(),
+        SchemaType::Int(w) => format!("::capnp::schema::Type::Int({w})"),
+        SchemaType::UInt(w) => format!("::capnp::schema::Type::UInt({w})"),
+        SchemaType::Float(w) => format!("::capnp::schema::Type::Float({w})"),
+        SchemaType::Text => "::capnp::schema::Type::Text".to_string(),
+        SchemaType::Data => "::capnp::schema::Type::Data".to_string(),
+        SchemaType::Struct(id) => {
+            let inner = schema_static_path(*id, path, modules);
+            format!("::capnp::schema::Type::Struct(&{inner})")
+        }
+        SchemaType::Enum(_) => "::capnp::schema::Type::UInt(16)".to_string(),
+        // An interface field is a capability index, which this schema vocabulary does
+        // not describe; `Void` says so rather than naming a type that is not one.
+        SchemaType::Void | SchemaType::Interface(_) => {
+            "::capnp::schema::Type::Void".to_string()
+        }
+        SchemaType::List(element) => {
+            // `Type::List` holds a `&'static Type`, so the element type must live
+            // somewhere `'static`; `list_element_static` supplies that expression.
+            format!(
+                "::capnp::schema::Type::List({})",
+                list_element_static(element, path, modules)
+            )
+        }
+        SchemaType::Unsupported(_) => "::capnp::schema::Type::Void".to_string(),
+    }
+}
+
+/// The expression naming a `'static` element type for a list.
+///
+/// `Type::List` stores `&'static Type`, so the element type must live somewhere.
+/// Two shapes need a static of their own and two do not:
+///
+/// * a primitive element gets one module-level static per width, shared by every list
+///   of that width in the module;
+/// * a struct element needs a `Type::Struct(&SCHEMA)` static, which cannot be shared
+///   across modules because the schema path differs.
+///
+/// The names are derived from the element's shape, so a struct with two lists of the
+/// same element type emits one static and both lists refer to it.
+fn list_element_static(element: &Type, from: &[String], modules: &[(u64, String)]) -> String {
+    use crate::schema::Type as SchemaType;
+    match element {
+        SchemaType::Struct(id) => {
+            let schema = schema_static_path(*id, from, modules);
+            format!("&::capnp::schema::Type::Struct(&{schema})")
+        }
+        // `Type::Void` and the primitives are `const`-constructible, so a reference to
+        // a promoted value works and needs no named static at all.
+        SchemaType::Bool => "&::capnp::schema::Type::Bool".to_string(),
+        SchemaType::Text => "&::capnp::schema::Type::Text".to_string(),
+        SchemaType::Data => "&::capnp::schema::Type::Data".to_string(),
+        SchemaType::Int(w) => format!("&::capnp::schema::Type::Int({w})"),
+        SchemaType::UInt(w) => format!("&::capnp::schema::Type::UInt({w})"),
+        SchemaType::Float(w) => format!("&::capnp::schema::Type::Float({w})"),
+        // A void element is a real shape; a list of lists would need a static per
+        // level, and `Void` keeps the table honest about not describing it rather than
+        // naming a type that does not exist.
+        _ => "&::capnp::schema::Type::Void".to_string(),
+    }
+}
+
+/// The path expression naming another struct's `_SCHEMA` static.
+fn schema_static_path(id: u64, from: &[String], modules: &[(u64, String)]) -> String {
+    let Some((_, module)) = modules.iter().find(|(node_id, _)| *node_id == id) else {
+        return "Self::SCHEMA".to_string();
+    };
+    let target: Vec<String> = module.split("::").map(str::to_string).collect();
+    let base = path_to(from, &target);
+    let last = target.last().map_or("", String::as_str);
+    format!("{base}::{}", schema_static_name(last))
 }
 
 /// Emits the builder for one struct: setters and initializers.

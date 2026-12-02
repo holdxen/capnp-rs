@@ -345,6 +345,41 @@ pub mod calculator {
             self::call::Builder { builder: self.builder }
         }
     }
+    /// The schema description for [`Reader`].
+    pub static EXPRESSION_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Expression",
+        data_words: 2,
+        pointer_count: 2,
+        discriminant_offset: Some(4),
+        fields: &EXPRESSION_SCHEMA_FIELDS,
+    };
+
+    static EXPRESSION_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "literal",
+            offset: 0,
+            ty: ::capnp::schema::Type::Float(64),
+            discriminant: Some(0),
+        },
+        ::capnp::schema::Field {
+            name: "previousResult",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: Some(1),
+        },
+        ::capnp::schema::Field {
+            name: "parameter",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: Some(2),
+        },
+        ::capnp::schema::Field {
+            name: "call",
+            offset: 0,
+            ty: ::capnp::schema::Type::Group(&self::call::CALL_SCHEMA),
+            discriminant: Some(3),
+        },
+    ];
         pub mod call {
     #[derive(Clone, Copy, Debug)]
     pub struct Reader<'a> {
@@ -407,6 +442,29 @@ pub mod calculator {
             Ok(elements)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static CALL_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "call",
+        data_words: 2,
+        pointer_count: 2,
+        discriminant_offset: None,
+        fields: &CALL_SCHEMA_FIELDS,
+    };
+
+    static CALL_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "function",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "params",
+            offset: 1,
+            ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Struct(&super::EXPRESSION_SCHEMA)),
+            discriminant: None,
+        },
+    ];
         }
     }
     pub mod expression_list {
@@ -475,6 +533,23 @@ pub mod calculator {
             Ok(super::expression::Builder { builder: inner })
         }
     }
+    /// The schema description for [`Reader`].
+    pub static EVALUATE_PARAMS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "evaluate$Params",
+        data_words: 0,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &EVALUATE_PARAMS_SCHEMA_FIELDS,
+    };
+
+    static EVALUATE_PARAMS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "expression",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::expression::EXPRESSION_SCHEMA),
+            discriminant: None,
+        },
+    ];
     }
     pub mod evaluate_params_list {
         #[derive(Clone, Copy, Debug)]
@@ -643,6 +718,17 @@ pub mod calculator {
 
     impl<'a> Builder<'a> {
     }
+    /// The schema description for [`Reader`].
+    pub static READ_PARAMS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "read$Params",
+        data_words: 0,
+        pointer_count: 0,
+        discriminant_offset: None,
+        fields: &READ_PARAMS_SCHEMA_FIELDS,
+    };
+
+    static READ_PARAMS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+    ];
         }
         pub mod read_params_list {
             #[derive(Clone, Copy, Debug)]
@@ -704,6 +790,23 @@ pub mod calculator {
             self.builder.set_f64_masked(0, value, 0x0000000000000000u64)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static READ_RESULTS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "read$Results",
+        data_words: 1,
+        pointer_count: 0,
+        discriminant_offset: None,
+        fields: &READ_RESULTS_SCHEMA_FIELDS,
+    };
+
+    static READ_RESULTS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "value",
+            offset: 0,
+            ty: ::capnp::schema::Type::Float(64),
+            discriminant: None,
+        },
+    ];
         }
         pub mod read_results_list {
             #[derive(Clone, Copy, Debug)]
@@ -774,6 +877,23 @@ pub mod calculator {
             self.builder.set_capability(0, index)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static EVALUATE_RESULTS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "evaluate$Results",
+        data_words: 0,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &EVALUATE_RESULTS_SCHEMA_FIELDS,
+    };
+
+    static EVALUATE_RESULTS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "value",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: None,
+        },
+    ];
     }
     pub mod evaluate_results_list {
         #[derive(Clone, Copy, Debug)]
@@ -854,6 +974,29 @@ pub mod calculator {
             Ok(super::expression::Builder { builder: inner })
         }
     }
+    /// The schema description for [`Reader`].
+    pub static DEF_FUNCTION_PARAMS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "defFunction$Params",
+        data_words: 1,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &DEF_FUNCTION_PARAMS_SCHEMA_FIELDS,
+    };
+
+    static DEF_FUNCTION_PARAMS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "paramCount",
+            offset: 0,
+            ty: ::capnp::schema::Type::Int(32),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "body",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::expression::EXPRESSION_SCHEMA),
+            discriminant: None,
+        },
+    ];
     }
     pub mod def_function_params_list {
         #[derive(Clone, Copy, Debug)]
@@ -1039,6 +1182,23 @@ pub mod calculator {
             self.builder.init_list(0, ::capnp::wire::ElementSize::EightBytes, count)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static CALL_PARAMS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "call$Params",
+        data_words: 0,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &CALL_PARAMS_SCHEMA_FIELDS,
+    };
+
+    static CALL_PARAMS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "params",
+            offset: 0,
+            ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Float(64)),
+            discriminant: None,
+        },
+    ];
         }
         pub mod call_params_list {
             #[derive(Clone, Copy, Debug)]
@@ -1100,6 +1260,23 @@ pub mod calculator {
             self.builder.set_f64_masked(0, value, 0x0000000000000000u64)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static CALL_RESULTS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "call$Results",
+        data_words: 1,
+        pointer_count: 0,
+        discriminant_offset: None,
+        fields: &CALL_RESULTS_SCHEMA_FIELDS,
+    };
+
+    static CALL_RESULTS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "value",
+            offset: 0,
+            ty: ::capnp::schema::Type::Float(64),
+            discriminant: None,
+        },
+    ];
         }
         pub mod call_results_list {
             #[derive(Clone, Copy, Debug)]
@@ -1170,6 +1347,23 @@ pub mod calculator {
             self.builder.set_capability(0, index)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static DEF_FUNCTION_RESULTS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "defFunction$Results",
+        data_words: 0,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &DEF_FUNCTION_RESULTS_SCHEMA_FIELDS,
+    };
+
+    static DEF_FUNCTION_RESULTS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "func",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: None,
+        },
+    ];
     }
     pub mod def_function_results_list {
         #[derive(Clone, Copy, Debug)]
@@ -1257,6 +1451,23 @@ impl Operator {
             self.builder.set_u16(0, value as u16)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static GET_OPERATOR_PARAMS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "getOperator$Params",
+        data_words: 1,
+        pointer_count: 0,
+        discriminant_offset: None,
+        fields: &GET_OPERATOR_PARAMS_SCHEMA_FIELDS,
+    };
+
+    static GET_OPERATOR_PARAMS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "op",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(16),
+            discriminant: None,
+        },
+    ];
     }
     pub mod get_operator_params_list {
         #[derive(Clone, Copy, Debug)]
@@ -1326,6 +1537,23 @@ impl Operator {
             self.builder.set_capability(0, index)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static GET_OPERATOR_RESULTS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "getOperator$Results",
+        data_words: 0,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &GET_OPERATOR_RESULTS_SCHEMA_FIELDS,
+    };
+
+    static GET_OPERATOR_RESULTS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "func",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: None,
+        },
+    ];
     }
     pub mod get_operator_results_list {
         #[derive(Clone, Copy, Debug)]
@@ -1515,6 +1743,23 @@ pub mod hello_world {
             self.builder.set_text(0, value)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static HELLO_REQUEST_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "HelloRequest",
+        data_words: 0,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &HELLO_REQUEST_SCHEMA_FIELDS,
+    };
+
+    static HELLO_REQUEST_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "name",
+            offset: 0,
+            ty: ::capnp::schema::Type::Text,
+            discriminant: None,
+        },
+    ];
     }
     pub mod hello_request_list {
         #[derive(Clone, Copy, Debug)]
@@ -1582,6 +1827,23 @@ pub mod hello_world {
             Ok(super::hello_request::Builder { builder: inner })
         }
     }
+    /// The schema description for [`Reader`].
+    pub static SAY_HELLO_PARAMS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "sayHello$Params",
+        data_words: 0,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &SAY_HELLO_PARAMS_SCHEMA_FIELDS,
+    };
+
+    static SAY_HELLO_PARAMS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "request",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::hello_request::HELLO_REQUEST_SCHEMA),
+            discriminant: None,
+        },
+    ];
     }
     pub mod say_hello_params_list {
         #[derive(Clone, Copy, Debug)]
@@ -1650,6 +1912,23 @@ pub mod hello_world {
             self.builder.set_text(0, value)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static HELLO_REPLY_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "HelloReply",
+        data_words: 0,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &HELLO_REPLY_SCHEMA_FIELDS,
+    };
+
+    static HELLO_REPLY_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "message",
+            offset: 0,
+            ty: ::capnp::schema::Type::Text,
+            discriminant: None,
+        },
+    ];
     }
     pub mod hello_reply_list {
         #[derive(Clone, Copy, Debug)]
@@ -1717,6 +1996,23 @@ pub mod hello_world {
             Ok(super::hello_reply::Builder { builder: inner })
         }
     }
+    /// The schema description for [`Reader`].
+    pub static SAY_HELLO_RESULTS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "sayHello$Results",
+        data_words: 0,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &SAY_HELLO_RESULTS_SCHEMA_FIELDS,
+    };
+
+    static SAY_HELLO_RESULTS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "reply",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::hello_reply::HELLO_REPLY_SCHEMA),
+            discriminant: None,
+        },
+    ];
     }
     pub mod say_hello_results_list {
         #[derive(Clone, Copy, Debug)]

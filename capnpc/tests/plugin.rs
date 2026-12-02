@@ -67,10 +67,21 @@ interface Greeting {
     let generated = dir.join("out").join("greeting_capnp.rs");
     let source = std::fs::read_to_string(&generated).expect("the plugin wrote the bindings");
 
-    // The `$` in a method's synthesized node name must not reach an identifier.
+    // A `$` in a method's synthesized node name must not reach an *identifier*. The
+    // name itself is data and keeps its original spelling — a schema named
+    // `sayHello$Params` is still called that, and rewriting it would misreport the
+    // schema.
+    let code_without_names = source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("name:"))
+        .collect::<String>();
     assert!(
-        !source.contains('$'),
-        "a `$` in a schema name must be sanitized, got:\n{source}"
+        !code_without_names.contains('$'),
+        "a `$` must not appear in an identifier, got:\n{source}"
+    );
+    assert!(
+        source.contains("pub static GREET_PARAMS_SCHEMA"),
+        "and the identifier derived from it is sanitized"
     );
     assert!(
         source.contains("pub mod greeting"),
@@ -115,5 +126,16 @@ interface Greeting {
     assert!(
         source.contains("<S as Server>::greet"),
         "the dispatcher must map ordinals to trait methods"
+    );
+
+    // The generated code must also describe itself, or reflection only works for
+    // schemas someone described by hand.
+    assert!(
+        source.contains("pub static") && source.contains("StructSchema"),
+        "a struct schema table is emitted"
+    );
+    assert!(
+        source.contains("::capnp::schema::Field {"),
+        "with one entry per field"
     );
 }

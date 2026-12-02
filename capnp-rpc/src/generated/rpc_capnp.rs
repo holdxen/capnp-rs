@@ -349,6 +349,107 @@ pub mod message {
             Ok(super::join::Builder { builder: inner })
         }
     }
+    /// The schema description for [`Reader`].
+    pub static MESSAGE_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Message",
+        data_words: 1,
+        pointer_count: 1,
+        discriminant_offset: Some(0),
+        fields: &MESSAGE_SCHEMA_FIELDS,
+    };
+
+    static MESSAGE_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "unimplemented",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&self::MESSAGE_SCHEMA),
+            discriminant: Some(0),
+        },
+        ::capnp::schema::Field {
+            name: "abort",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::exception::EXCEPTION_SCHEMA),
+            discriminant: Some(1),
+        },
+        ::capnp::schema::Field {
+            name: "bootstrap",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::bootstrap::BOOTSTRAP_SCHEMA),
+            discriminant: Some(8),
+        },
+        ::capnp::schema::Field {
+            name: "call",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::call::CALL_SCHEMA),
+            discriminant: Some(2),
+        },
+        ::capnp::schema::Field {
+            name: "return",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::r#return::RETURN_SCHEMA),
+            discriminant: Some(3),
+        },
+        ::capnp::schema::Field {
+            name: "finish",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::finish::FINISH_SCHEMA),
+            discriminant: Some(4),
+        },
+        ::capnp::schema::Field {
+            name: "resolve",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::resolve::RESOLVE_SCHEMA),
+            discriminant: Some(5),
+        },
+        ::capnp::schema::Field {
+            name: "release",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::release::RELEASE_SCHEMA),
+            discriminant: Some(6),
+        },
+        ::capnp::schema::Field {
+            name: "disembargo",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::disembargo::DISEMBARGO_SCHEMA),
+            discriminant: Some(13),
+        },
+        ::capnp::schema::Field {
+            name: "obsoleteSave",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: Some(7),
+        },
+        ::capnp::schema::Field {
+            name: "obsoleteDelete",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: Some(9),
+        },
+        ::capnp::schema::Field {
+            name: "provide",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::provide::PROVIDE_SCHEMA),
+            discriminant: Some(10),
+        },
+        ::capnp::schema::Field {
+            name: "accept",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::accept::ACCEPT_SCHEMA),
+            discriminant: Some(11),
+        },
+        ::capnp::schema::Field {
+            name: "thirdPartyAnswer",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::third_party_answer::THIRD_PARTY_ANSWER_SCHEMA),
+            discriminant: Some(14),
+        },
+        ::capnp::schema::Field {
+            name: "join",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::join::JOIN_SCHEMA),
+            discriminant: Some(12),
+        },
+    ];
 }
 pub mod message_list {
     #[derive(Clone, Copy, Debug)]
@@ -502,6 +603,53 @@ pub mod exception {
             Ok(elements)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static EXCEPTION_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Exception",
+        data_words: 1,
+        pointer_count: 3,
+        discriminant_offset: None,
+        fields: &EXCEPTION_SCHEMA_FIELDS,
+    };
+
+    static EXCEPTION_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "reason",
+            offset: 0,
+            ty: ::capnp::schema::Type::Text,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "type",
+            offset: 2,
+            ty: ::capnp::schema::Type::UInt(16),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "obsoleteIsCallersFault",
+            offset: 0,
+            ty: ::capnp::schema::Type::Bool,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "obsoleteDurability",
+            offset: 1,
+            ty: ::capnp::schema::Type::UInt(16),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "trace",
+            offset: 1,
+            ty: ::capnp::schema::Type::Text,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "details",
+            offset: 2,
+            ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Struct(&self::detail::DETAIL_SCHEMA)),
+            discriminant: None,
+        },
+    ];
     pub mod r#type {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
@@ -572,6 +720,29 @@ impl Type {
             self.builder.set_data(0, value)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static DETAIL_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Detail",
+        data_words: 1,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &DETAIL_SCHEMA_FIELDS,
+    };
+
+    static DETAIL_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "detailId",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(64),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "data",
+            offset: 0,
+            ty: ::capnp::schema::Type::Data,
+            discriminant: None,
+        },
+    ];
     }
     pub mod detail_list {
         #[derive(Clone, Copy, Debug)]
@@ -779,6 +950,71 @@ pub mod call {
             self::send_results_to::Builder { builder: self.builder }
         }
     }
+    /// The schema description for [`Reader`].
+    pub static CALL_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Call",
+        data_words: 3,
+        pointer_count: 3,
+        discriminant_offset: None,
+        fields: &CALL_SCHEMA_FIELDS,
+    };
+
+    static CALL_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "questionId",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "target",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::message_target::MESSAGE_TARGET_SCHEMA),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "interfaceId",
+            offset: 1,
+            ty: ::capnp::schema::Type::UInt(64),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "methodId",
+            offset: 2,
+            ty: ::capnp::schema::Type::UInt(16),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "allowThirdPartyTailCall",
+            offset: 128,
+            ty: ::capnp::schema::Type::Bool,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "noPromisePipelining",
+            offset: 129,
+            ty: ::capnp::schema::Type::Bool,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "onlyPromisePipeline",
+            offset: 130,
+            ty: ::capnp::schema::Type::Bool,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "params",
+            offset: 1,
+            ty: ::capnp::schema::Type::Struct(&super::payload::PAYLOAD_SCHEMA),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "sendResultsTo",
+            offset: 0,
+            ty: ::capnp::schema::Type::Group(&self::send_results_to::SEND_RESULTS_TO_SCHEMA),
+            discriminant: None,
+        },
+    ];
     pub mod send_results_to {
     #[derive(Clone, Copy, Debug)]
     pub struct Reader<'a> {
@@ -856,6 +1092,35 @@ pub mod call {
             SendResultsToWhich::from_code(self.builder.get_u16(3).unwrap_or(0))
         }
     }
+    /// The schema description for [`Reader`].
+    pub static SEND_RESULTS_TO_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "sendResultsTo",
+        data_words: 3,
+        pointer_count: 3,
+        discriminant_offset: Some(3),
+        fields: &SEND_RESULTS_TO_SCHEMA_FIELDS,
+    };
+
+    static SEND_RESULTS_TO_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "caller",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: Some(0),
+        },
+        ::capnp::schema::Field {
+            name: "yourself",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: Some(1),
+        },
+        ::capnp::schema::Field {
+            name: "thirdParty",
+            offset: 2,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: Some(2),
+        },
+    ];
     }
 }
 pub mod call_list {
@@ -1062,6 +1327,71 @@ pub mod r#return {
             self.builder.set_u32_masked(2, value, 0u32)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static RETURN_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Return",
+        data_words: 2,
+        pointer_count: 1,
+        discriminant_offset: Some(3),
+        fields: &RETURN_SCHEMA_FIELDS,
+    };
+
+    static RETURN_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "answerId",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "releaseParamCaps",
+            offset: 32,
+            ty: ::capnp::schema::Type::Bool,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "noFinishNeeded",
+            offset: 33,
+            ty: ::capnp::schema::Type::Bool,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "results",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::payload::PAYLOAD_SCHEMA),
+            discriminant: Some(0),
+        },
+        ::capnp::schema::Field {
+            name: "exception",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::exception::EXCEPTION_SCHEMA),
+            discriminant: Some(1),
+        },
+        ::capnp::schema::Field {
+            name: "canceled",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: Some(2),
+        },
+        ::capnp::schema::Field {
+            name: "resultsSentElsewhere",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: Some(3),
+        },
+        ::capnp::schema::Field {
+            name: "takeFromOtherQuestion",
+            offset: 2,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: Some(4),
+        },
+        ::capnp::schema::Field {
+            name: "awaitFromThirdParty",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: Some(5),
+        },
+    ];
 }
 pub mod r#return_list {
     #[derive(Clone, Copy, Debug)]
@@ -1149,6 +1479,35 @@ pub mod finish {
             self.builder.set_bool_field_mask(33, value, true)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static FINISH_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Finish",
+        data_words: 1,
+        pointer_count: 0,
+        discriminant_offset: None,
+        fields: &FINISH_SCHEMA_FIELDS,
+    };
+
+    static FINISH_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "questionId",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "releaseResultCaps",
+            offset: 32,
+            ty: ::capnp::schema::Type::Bool,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "requireEarlyCancellationWorkaround",
+            offset: 33,
+            ty: ::capnp::schema::Type::Bool,
+            discriminant: None,
+        },
+    ];
 }
 pub mod finish_list {
     #[derive(Clone, Copy, Debug)]
@@ -1299,6 +1658,35 @@ pub mod resolve {
             Ok(super::exception::Builder { builder: inner })
         }
     }
+    /// The schema description for [`Reader`].
+    pub static RESOLVE_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Resolve",
+        data_words: 1,
+        pointer_count: 1,
+        discriminant_offset: Some(2),
+        fields: &RESOLVE_SCHEMA_FIELDS,
+    };
+
+    static RESOLVE_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "promiseId",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "cap",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::cap_descriptor::CAP_DESCRIPTOR_SCHEMA),
+            discriminant: Some(0),
+        },
+        ::capnp::schema::Field {
+            name: "exception",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::exception::EXCEPTION_SCHEMA),
+            discriminant: Some(1),
+        },
+    ];
 }
 pub mod resolve_list {
     #[derive(Clone, Copy, Debug)]
@@ -1373,6 +1761,29 @@ pub mod release {
             self.builder.set_u32_masked(1, value, 0u32)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static RELEASE_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Release",
+        data_words: 1,
+        pointer_count: 0,
+        discriminant_offset: None,
+        fields: &RELEASE_SCHEMA_FIELDS,
+    };
+
+    static RELEASE_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "id",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "referenceCount",
+            offset: 1,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: None,
+        },
+    ];
 }
 pub mod release_list {
     #[derive(Clone, Copy, Debug)]
@@ -1438,6 +1849,29 @@ pub mod bootstrap {
             self.builder.set_u32_masked(0, value, 0u32)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static BOOTSTRAP_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Bootstrap",
+        data_words: 1,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &BOOTSTRAP_SCHEMA_FIELDS,
+    };
+
+    static BOOTSTRAP_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "questionId",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "deprecatedObjectId",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: None,
+        },
+    ];
 }
 pub mod bootstrap_list {
     #[derive(Clone, Copy, Debug)]
@@ -1522,6 +1956,35 @@ pub mod provide {
             Ok(super::message_target::Builder { builder: inner })
         }
     }
+    /// The schema description for [`Reader`].
+    pub static PROVIDE_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Provide",
+        data_words: 1,
+        pointer_count: 2,
+        discriminant_offset: None,
+        fields: &PROVIDE_SCHEMA_FIELDS,
+    };
+
+    static PROVIDE_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "questionId",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "target",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::message_target::MESSAGE_TARGET_SCHEMA),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "recipient",
+            offset: 1,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: None,
+        },
+    ];
 }
 pub mod provide_list {
     #[derive(Clone, Copy, Debug)]
@@ -1602,6 +2065,35 @@ pub mod accept {
             self.builder.set_data(1, value)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static ACCEPT_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Accept",
+        data_words: 1,
+        pointer_count: 2,
+        discriminant_offset: None,
+        fields: &ACCEPT_SCHEMA_FIELDS,
+    };
+
+    static ACCEPT_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "questionId",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "provision",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "embargo",
+            offset: 1,
+            ty: ::capnp::schema::Type::Data,
+            discriminant: None,
+        },
+    ];
 }
 pub mod accept_list {
     #[derive(Clone, Copy, Debug)]
@@ -1686,6 +2178,35 @@ pub mod join {
             Ok(super::message_target::Builder { builder: inner })
         }
     }
+    /// The schema description for [`Reader`].
+    pub static JOIN_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Join",
+        data_words: 1,
+        pointer_count: 2,
+        discriminant_offset: None,
+        fields: &JOIN_SCHEMA_FIELDS,
+    };
+
+    static JOIN_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "questionId",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "target",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::message_target::MESSAGE_TARGET_SCHEMA),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "keyPart",
+            offset: 1,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: None,
+        },
+    ];
 }
 pub mod join_list {
     #[derive(Clone, Copy, Debug)]
@@ -1765,6 +2286,29 @@ pub mod disembargo {
             self::context::Builder { builder: self.builder }
         }
     }
+    /// The schema description for [`Reader`].
+    pub static DISEMBARGO_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Disembargo",
+        data_words: 1,
+        pointer_count: 2,
+        discriminant_offset: None,
+        fields: &DISEMBARGO_SCHEMA_FIELDS,
+    };
+
+    static DISEMBARGO_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "target",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::message_target::MESSAGE_TARGET_SCHEMA),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "context",
+            offset: 0,
+            ty: ::capnp::schema::Type::Group(&self::context::CONTEXT_SCHEMA),
+            discriminant: None,
+        },
+    ];
     pub mod context {
     #[derive(Clone, Copy, Debug)]
     pub struct Reader<'a> {
@@ -1875,6 +2419,35 @@ pub mod disembargo {
             self.builder.set_data(1, value)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static CONTEXT_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "context",
+        data_words: 1,
+        pointer_count: 2,
+        discriminant_offset: Some(2),
+        fields: &CONTEXT_SCHEMA_FIELDS,
+    };
+
+    static CONTEXT_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "senderLoopback",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: Some(0),
+        },
+        ::capnp::schema::Field {
+            name: "receiverLoopback",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: Some(1),
+        },
+        ::capnp::schema::Field {
+            name: "accept",
+            offset: 1,
+            ty: ::capnp::schema::Type::Data,
+            discriminant: Some(2),
+        },
+    ];
     }
 }
 pub mod disembargo_list {
@@ -1941,6 +2514,29 @@ pub mod third_party_answer {
             self.builder.set_u32_masked(0, value, 0u32)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static THIRD_PARTY_ANSWER_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "ThirdPartyAnswer",
+        data_words: 1,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &THIRD_PARTY_ANSWER_SCHEMA_FIELDS,
+    };
+
+    static THIRD_PARTY_ANSWER_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "completion",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "answerId",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: None,
+        },
+    ];
 }
 pub mod third_party_answer_list {
     #[derive(Clone, Copy, Debug)]
@@ -2072,6 +2668,29 @@ pub mod message_target {
             Ok(super::promised_answer::Builder { builder: inner })
         }
     }
+    /// The schema description for [`Reader`].
+    pub static MESSAGE_TARGET_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "MessageTarget",
+        data_words: 1,
+        pointer_count: 1,
+        discriminant_offset: Some(2),
+        fields: &MESSAGE_TARGET_SCHEMA_FIELDS,
+    };
+
+    static MESSAGE_TARGET_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "importedCap",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: Some(0),
+        },
+        ::capnp::schema::Field {
+            name: "promisedAnswer",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::promised_answer::PROMISED_ANSWER_SCHEMA),
+            discriminant: Some(1),
+        },
+    ];
 }
 pub mod message_target_list {
     #[derive(Clone, Copy, Debug)]
@@ -2149,6 +2768,29 @@ pub mod payload {
             Ok(elements)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static PAYLOAD_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Payload",
+        data_words: 0,
+        pointer_count: 2,
+        discriminant_offset: None,
+        fields: &PAYLOAD_SCHEMA_FIELDS,
+    };
+
+    static PAYLOAD_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "content",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "capTable",
+            offset: 1,
+            ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Struct(&super::cap_descriptor::CAP_DESCRIPTOR_SCHEMA)),
+            discriminant: None,
+        },
+    ];
 }
 pub mod payload_list {
     #[derive(Clone, Copy, Debug)]
@@ -2235,6 +2877,29 @@ pub mod promised_answer {
             Ok(elements)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static PROMISED_ANSWER_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "PromisedAnswer",
+        data_words: 1,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &PROMISED_ANSWER_SCHEMA_FIELDS,
+    };
+
+    static PROMISED_ANSWER_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "questionId",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "transform",
+            offset: 0,
+            ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Struct(&self::op::OP_SCHEMA)),
+            discriminant: None,
+        },
+    ];
     pub mod op {
     #[derive(Clone, Copy, Debug)]
     pub struct Reader<'a> {
@@ -2318,6 +2983,29 @@ pub mod promised_answer {
             self.builder.set_u16_masked(1, value, 0u16)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static OP_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "Op",
+        data_words: 1,
+        pointer_count: 0,
+        discriminant_offset: Some(0),
+        fields: &OP_SCHEMA_FIELDS,
+    };
+
+    static OP_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "noop",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: Some(0),
+        },
+        ::capnp::schema::Field {
+            name: "getPointerField",
+            offset: 1,
+            ty: ::capnp::schema::Type::UInt(16),
+            discriminant: Some(1),
+        },
+    ];
     }
     pub mod op_list {
         #[derive(Clone, Copy, Debug)]
@@ -2548,6 +3236,59 @@ pub mod cap_descriptor {
             self.builder.set_u8_masked(2, value, 255u8)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static CAP_DESCRIPTOR_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "CapDescriptor",
+        data_words: 1,
+        pointer_count: 1,
+        discriminant_offset: Some(0),
+        fields: &CAP_DESCRIPTOR_SCHEMA_FIELDS,
+    };
+
+    static CAP_DESCRIPTOR_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "none",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: Some(0),
+        },
+        ::capnp::schema::Field {
+            name: "senderHosted",
+            offset: 1,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: Some(1),
+        },
+        ::capnp::schema::Field {
+            name: "senderPromise",
+            offset: 1,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: Some(2),
+        },
+        ::capnp::schema::Field {
+            name: "receiverHosted",
+            offset: 1,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: Some(3),
+        },
+        ::capnp::schema::Field {
+            name: "receiverAnswer",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::promised_answer::PROMISED_ANSWER_SCHEMA),
+            discriminant: Some(4),
+        },
+        ::capnp::schema::Field {
+            name: "thirdPartyHosted",
+            offset: 0,
+            ty: ::capnp::schema::Type::Struct(&super::third_party_cap_descriptor::THIRD_PARTY_CAP_DESCRIPTOR_SCHEMA),
+            discriminant: Some(5),
+        },
+        ::capnp::schema::Field {
+            name: "attachedFd",
+            offset: 2,
+            ty: ::capnp::schema::Type::UInt(8),
+            discriminant: None,
+        },
+    ];
 }
 pub mod cap_descriptor_list {
     #[derive(Clone, Copy, Debug)]
@@ -2613,6 +3354,29 @@ pub mod third_party_cap_descriptor {
             self.builder.set_u32_masked(0, value, 0u32)
         }
     }
+    /// The schema description for [`Reader`].
+    pub static THIRD_PARTY_CAP_DESCRIPTOR_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
+        name: "ThirdPartyCapDescriptor",
+        data_words: 1,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &THIRD_PARTY_CAP_DESCRIPTOR_SCHEMA_FIELDS,
+    };
+
+    static THIRD_PARTY_CAP_DESCRIPTOR_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
+        ::capnp::schema::Field {
+            name: "id",
+            offset: 0,
+            ty: ::capnp::schema::Type::Void,
+            discriminant: None,
+        },
+        ::capnp::schema::Field {
+            name: "vineId",
+            offset: 0,
+            ty: ::capnp::schema::Type::UInt(32),
+            discriminant: None,
+        },
+    ];
 }
 pub mod third_party_cap_descriptor_list {
     #[derive(Clone, Copy, Debug)]
