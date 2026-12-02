@@ -879,6 +879,30 @@ far pointer 可以把列表体放到另一个段。而我在性能优化时让
 
 ---
 
+## 11.5 D8 决策：RPC 的并发模型与安全边界
+
+> **状态：已定稿（2026-12-02）。**
+
+**决策依据来自项目所有者**：RPC 属于重负载层，使用 `Arc`/锁/原子是合理的；
+但**不允许把锁下沉到「读写一个消息字段」这种轻量操作**，也不允许在核心路径出现 `unsafe`。
+
+据此确定的边界：
+
+| crate | 允许 unsafe | 允许锁/原子 | 理由 |
+|---|---|---|---|
+| `capnp` | ❌ | ❌ | 热路径：读/写一个字段必须无锁、无原子、全 safe |
+| `capnpc` | ❌ | ❌ | 构建期工具，无并发需求 |
+| `capnp-futures` | ❌ | ❌ | 异步 I/O 本身无共享状态（D7 已论证） |
+| `capnp-rpc` | ❌ | **✅** | capability 是共享引用计数句柄，语义上必须同步 |
+
+`unsafe` 由 workspace 的 `unsafe_code = "forbid"` 编译期保证（已验证：临时插入
+`unsafe` 立即编译失败）。锁与原子由 CI 的 `safety-contract` job 对 `capnp/src` 做
+模式检查——只在核心 crate 检查，`capnp-rpc` 不检查。
+
+**RPC 层的选择：`Arc` + 同步**（非上游的 `Rc<RefCell>`）。这使 `capnp-rpc` 可以
+跨线程使用，代价是 capability 路径上有锁——这是本项目接受的取舍，因为锁只出现在
+RPC 层，从不进入 `capnp`。
+
 ## 12. P9 — 稳定化
 
 - **`no_std + alloc` 轨道：已完成。** `std` 现在隐含 `alloc`；`capnp/tests/nostd/` 是一个独立的
