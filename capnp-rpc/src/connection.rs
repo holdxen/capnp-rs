@@ -2619,6 +2619,138 @@ mod tests {
         );
     }
 
+    /// A return that clears `releaseParamCaps` must *not* free the params' exports.
+    ///
+    /// The flag's other side. A caller that means to keep calling one of the
+    /// capabilities it passed clears the bit, and a decoder that releases anyway
+    /// destroys an export the caller still needs — which surfaces later as "not a
+    /// current export ID" on a call that should have worked.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_return_without_the_flag_keeps_its_params_exports() {
+        let connection = Connection::new(None);
+
+        let export = connection.exports.export(Arc::new(Refuser)).unwrap();
+        let question = connection.questions().allocate(true).unwrap();
+        connection
+            .questions()
+            .record_param_exports(question, vec![export])
+            .unwrap();
+
+        let bytes = wire::encode_return_with_params_retained(question, 0x5a5a).unwrap();
+        let frame = wire::Frame::parse(bytes.clone()).unwrap();
+        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(&frame, &bytes).unwrap()
+        else {
+            panic!("expected a return");
+        };
+        connection
+            .release_param_exports(&ret)
+            .expect("the check succeeds");
+
+        assert_eq!(
+            connection.exports.len().unwrap(),
+            1,
+            "a cleared flag must leave the export in place"
+        );
+        // The retained export is still resolvable, which is what the caller relies on.
+        assert!(connection.exports.get(export).is_ok());
+    }
+
+    /// An exception return releases the params' exports just as a results return does.
+    ///
+    /// The rule is about the sender having let go, not about the outcome: an exception
+    /// still carried params, and a level-0 sender sends no individual `Release`. Skipping
+    /// the exception arm leaks one export per failed call — the common case on a busy
+    /// connection is failures, so this is the arm most likely to matter.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_exception_return_releases_its_params_exports() {
+        let connection = Connection::new(None);
+
+        let export = connection.exports.export(Arc::new(Refuser)).unwrap();
+        let question = connection.questions().allocate(true).unwrap();
+        connection
+            .questions()
+            .record_param_exports(question, vec![export])
+            .unwrap();
+
+        // An exception return for this question.
+        let bytes = wire::exception_return_typed(question, "boom", false).unwrap();
+        let frame = wire::Frame::parse(bytes.clone()).unwrap();
+        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(&frame, &bytes).unwrap()
+        else {
+            panic!("expected a return");
+        };
+        connection
+            .release_param_exports(&ret)
+            .expect("the release succeeds");
+
+        assert!(
+            connection.exports.is_empty().unwrap(),
+            "an exception return must free the params' exports too"
+        );
+    }
+
+    /// A question opened with `onlyPromisePipeline` owes no `Finish`, and must not be
+    /// sent one.
+    ///
+    /// The caller said it will never use the result, so it also said not to send a
+    /// `Finish` — the callee frees the answer on receipt of the return. Emitting one
+    /// anyway is a protocol error the peer may reject, and it is the sort of "harmless
+    /// extra frame" that only a test looking at the *absence* of output can catch.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_pipeline_only_question_gets_no_finish() {
+        let connection = Connection::new(None);
+
+        // `false` = onlyPromisePipeline: no finish owed.
+        let question = connection.questions().allocate(false).unwrap();
+        // The question must be in the return-received state for `finish` to succeed.
+        connection.questions().receive_return(question).unwrap();
+
+        let bytes = wire::encode_return_with_params_released(question, 0x1).unwrap();
+        let frame = wire::Frame::parse(bytes.clone()).unwrap();
+        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(&frame, &bytes).unwrap()
+        else {
+            panic!("expected a return");
+        };
+        assert!(
+            connection
+                .finish_reply(&ret)
+                .expect("the reply is built")
+                .is_none(),
+            "no Finish frame may be produced for a pipeline-only question"
+        );
+    }
+
+    /// The same shape with `send_finish` set: a Finish *is* produced.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_normal_question_gets_a_finish() {
+        let connection = Connection::new(None);
+        let question = connection.questions().allocate(true).unwrap();
+        connection.questions().receive_return(question).unwrap();
+
+        let bytes = wire::encode_return_with_params_released(question, 0x1).unwrap();
+        let frame = wire::Frame::parse(bytes.clone()).unwrap();
+        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(&frame, &bytes).unwrap()
+        else {
+            panic!("expected a return");
+        };
+        let finish = connection
+            .finish_reply(&ret)
+            .expect("the reply is built")
+            .expect("a normal question owes a Finish");
+        // The frame has to be a `Finish` naming this question — parsing it back is the
+        // assertion that the right message was built, not merely that some frame was.
+        let parsed = wire::Frame::parse(finish.clone()).expect("the frame parses");
+        let crate::loop_::Inbound::Finish(parsed_finish) =
+            crate::loop_::receive(&parsed, &finish).expect("a Finish re-parses")
+        else {
+            panic!("expected a Finish, got a different message kind");
+        };
+        assert_eq!(parsed_finish.question_id, question);
+        // The question was removed from the table when the reply was prepared, so a
+        // second finish attempt finds nothing.
+        assert!(connection.questions().finish(question).is_err());
+    }
+
     /// A `yourself` call holds its results instead of sending them.
     ///
     /// The caller is forwarding: it will collect the results with a

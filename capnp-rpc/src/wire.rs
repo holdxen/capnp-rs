@@ -1033,15 +1033,42 @@ pub fn unimplemented_frame(original: &[u8]) -> Result<Arc<Vec<u8>>> {
 /// # Errors
 /// Propagates build and serialization errors.
 pub fn encode_return_with_params_released(question_id: u32, value: u32) -> Result<Arc<Vec<u8>>> {
+    encode_return_with_release_flag(question_id, value, true)
+}
+
+/// Builds a `Return` that carries a value and *keeps* its params' capabilities.
+///
+/// The mirror of [`encode_return_with_params_released`]. A sender that intends to call
+/// one of the capabilities it passed must clear the flag, because otherwise the callee
+/// releases the export and the sender's next call is answered with "not a current
+/// export ID". Both directions need a test: a release that fires unconditionally and
+/// one that never fires are opposite bugs with the same shape.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn encode_return_with_params_retained(question_id: u32, value: u32) -> Result<Arc<Vec<u8>>> {
+    encode_return_with_release_flag(question_id, value, false)
+}
+
+/// Builds a `Return` with the given `releaseParamCaps` value.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+fn encode_return_with_release_flag(
+    question_id: u32,
+    value: u32,
+    release_param_caps: bool,
+) -> Result<Arc<Vec<u8>>> {
     let builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
         root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
         let ret = root.init_struct(0, 2, 1)?;
         ret.set_u32(0, question_id)?;
-        // The field defaults to true and is stored inverted, so `true` writes a zero
-        // bit; the mask makes that explicit rather than accidental.
-        ret.set_bool_field_mask(32, true, true)?;
+        // The field defaults to true and is stored inverted, so writing `true` sets a
+        // zero bit; the mask makes that explicit rather than accidental. Writing
+        // `false` sets the bit, which is what tells the peer to keep the exports.
+        ret.set_bool_field_mask(32, release_param_caps, true)?;
         ret.set_u16(3, 0)?; // results
         let payload = ret.init_struct(0, 0, 2)?;
         // The value is built in its own message first, because the payload's content is

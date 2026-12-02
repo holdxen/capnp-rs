@@ -1416,6 +1416,43 @@ macOS 上 `ld` 不认 `--as-needed`、`--eh-frame-hdr` 等 GNU 选项。所以 3
 的边际收益已接近零；若要继续，方向应转向 `capnp-rpc`（连接状态机、表管理），那里还
 没做过系统的变异检查。
 
+### 11.6.14 反向检查（第六轮）：RPC 连接的释放与 Finish 纪律
+
+上一轮把 `capnp-rpc` 列为下一个方向。这轮只做了 `connection.rs` 里**释放与收尾**这一组
+逻辑（`release_param_exports` / `finish_reply`），四个变异里起初三个漏抓：
+
+| 还原 | 结果 |
+|---|---|
+| `releaseParamCaps` 被忽略（无条件返回） | 起初漏抓，补测试后 CAUGHT |
+| 参数导出从不释放 | CAUGHT |
+| `send_finish` 被忽略 | 起初漏抓，补测试后 CAUGHT |
+| 异常 return 不释放 | 起初漏抓，补测试后 CAUGHT |
+
+**模式很清楚：只测了「该发生的发生了」，没测「不该发生的不发生」**。
+
+- `releaseParamCaps` 的测试只覆盖 `true` 的那一支，即「释放了」。把整个判断变条件恒真
+  （等价于「从不释放」）时，那条测试仍通过——因为它从没构造一个 `false` 的消息。
+  为此新增 `encode_return_with_params_retained`，让 `false` 这一侧也能构造出来。
+- `send_finish` 同理：没有任何测试断言「`onlyPromisePipeline` 的问题**不产生** Finish 帧」。
+  `tables.rs` 有一层测试确认 `send_finish()` 返回 `false`，但那是表项属性，不是
+  `finish_reply` 的行为。
+- 异常 return 的释放从未被测：只测了 `Return::Results` 路径。
+
+这三个都是**标志位的另一半**。一个布尔标志有两个取值，只测一个会让「取反」或「忽略」
+都通过。补的三条测试分别是：
+`a_return_without_the_flag_keeps_its_params_exports`、
+`a_pipeline_only_question_gets_no_finish`、`an_exception_return_releases_its_params_exports`。
+
+第三条的注释里写了一个值得记住的判断：异常路径是繁忙连接上的**常见**情形，所以它是这类
+泄漏里最可能真正发生的那一条。
+
+**顺带修掉一处无效断言**：我最初写的 `assert!(... || true)` 恒真，等于没测。改成解析产出的
+帧并断言它是 `Finish` 且题目号正确——测试的是「发了正确的消息」而不是「发了某个消息」。
+
+**一个构造困难值得记**：`exception_return_typed(question_id, reason, recurring)` 的第三个
+参数是「这是可恢复错误」，与「异常 return」是两个概念，我最初传了 `1`（当作布尔）导致类型
+错误。这类签名需要先读再写。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是
