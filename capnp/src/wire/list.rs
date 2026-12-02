@@ -158,9 +158,10 @@ pub fn as_list(
     let element_count = usize::try_from(element_count_u64).map_err(|_| Error::OutOfBounds)?;
 
     if element_size == ElementSize::InlineComposite {
-        // The declared count is a *word* count covering the element bodies, and the
+        // The list pointer's count is a *word* count covering the element bodies; the
         // tag is one extra word at the body start.
-        let words_total = element_count.checked_add(1).ok_or(Error::OutOfBounds)?;
+        let word_count = element_count;
+        let words_total = word_count.checked_add(1).ok_or(Error::OutOfBounds)?;
         ensure_words(msg, target.segment_id, target.word_index, words_total)?;
 
         let tag = Pointer::decode(msg.word(target.segment_id, target.word_index)?);
@@ -173,15 +174,21 @@ pub fn as_list(
             .and_then(|w| w.checked_mul(BITS_PER_WORD_U64))
             .ok_or(Error::OutOfBounds)?;
         let stride = u32::try_from(stride_u64).map_err(|_| Error::OutOfBounds)?;
-        let declared_elements = element_count_u64;
-        // The tag's element count times the stride must not exceed the word count
-        // the list pointer declared. This is what rejects the 2^29-word attack.
-        let used_bits = stride_words
-            .saturating_mul(usize::try_from(declared_elements).map_err(|_| Error::OutOfBounds)?);
-        if used_bits > element_count {
+
+        // The tag carries the real element count, in the low half's offset field.
+        // Using the list pointer's count here would report words as elements and make
+        // every struct list look the wrong length.
+        let element_count = usize::try_from(tag.inline_composite_element_count())
+            .map_err(|_| Error::OutOfBounds)?;
+
+        // Elements times stride must not exceed the declared word count. This is what
+        // rejects a 2^29-word claim that no segment could back.
+        let used_words = stride_words
+            .checked_mul(element_count)
+            .ok_or(Error::OutOfBounds)?;
+        if used_words > word_count {
             return Err(Error::OutOfBounds);
         }
-        let element_count = usize::try_from(declared_elements).map_err(|_| Error::OutOfBounds)?;
 
         Ok(ListBody {
             segment_id: target.segment_id,
@@ -366,7 +373,7 @@ mod tests {
         let bytes = one_segment(
             &[
                 Pointer::encode(1, 7 | (2 << 3)), // inline composite, 2 words
-                Pointer::encode(8, 1),            // tag: count 2, data 1
+                Pointer::encode(2 << 2, 1),       // tag: 2 elements, data 1 word
                 0,
                 0,
             ],
@@ -380,6 +387,42 @@ mod tests {
         assert_eq!(list.step_bits, 64, "stride comes from the tag");
         assert_eq!(list.struct_data_bits, 64);
         assert_eq!(list.struct_pointer_count, 0);
+    }
+
+    /// The list pointer's count is a *word* count; the tag's count is the *element*
+    /// count. When those differ, reading the tag from the wrong field is visible.
+    ///
+    /// This is the test that would have caught the bug where `as_list` used the
+    /// pointer's word count as the element count: with 2 elements of 2 words each the
+    /// word count (4) and element count (2) differ, so the two are distinguishable.
+    #[test]
+    fn element_count_comes_from_tag_not_word_count() {
+        // word 0: inline composite list, 4 words of elements (tag at word 1)
+        // word 1: tag: 2 elements, 2 data words each => 4 element words total
+        // words 2..6: the four element data words
+        let mut words = [0u64; 7];
+        words[0] = Pointer::encode(1, 7 | (4 << 3));
+        words[1] = Pointer::encode(2 << 2, 2);
+        words[2] = 11;
+        words[3] = 12;
+        words[4] = 21;
+        words[5] = 22;
+        let bytes = one_segment(&words, 7);
+
+        let msg = Reader::new(&bytes).unwrap();
+        let list = as_list(&msg, 0, 0, 64).unwrap();
+        assert_eq!(
+            list.element_count, 2,
+            "element count must come from the tag"
+        );
+        assert_eq!(list.step_bits, 128, "two words per element");
+        assert_eq!(list.struct_data_bits, 128);
+        assert_eq!(list.word_index, 2, "elements begin after the tag");
+
+        // Element 1 must start two words after element 0.
+        assert_eq!(list.struct_element_start(0), Some(2));
+        assert_eq!(list.struct_element_start(1), Some(4));
+        assert_eq!(list.struct_element_start(2), None);
     }
 
     #[test]

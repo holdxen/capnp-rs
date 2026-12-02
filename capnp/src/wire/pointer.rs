@@ -153,6 +153,17 @@ impl Pointer {
         // `self.upper >> 3` is at most 2^29, so the widening cast is exact.
         (self.upper >> 3) as u64
     }
+
+    /// Element count for an **inline-composite tag** word.
+    ///
+    /// A tag is encoded as a struct pointer whose element count lives in the low
+    /// half's offset field (bits 2..32), *not* in the upper half like a list
+    /// pointer's count. Reading it from `list_element_count` silently yields zero,
+    /// which makes every struct list look empty.
+    #[must_use]
+    pub const fn inline_composite_element_count(self) -> u64 {
+        (self.lower >> 2) as u64
+    }
 }
 
 /// Word index of an object body, relative to the pointer word that referenced it.

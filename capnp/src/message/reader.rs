@@ -100,6 +100,20 @@ impl<'a> Reader<'a> {
         self.table_bytes + self.segments.iter().map(|s| s.len()).sum::<usize>()
     }
 
+    /// Number of segments in this message.
+    #[must_use]
+    pub fn segment_count(&self) -> usize {
+        self.segments.len()
+    }
+
+    /// Checks whether the message is [canonical](https://capnproto.org/encoding.html#canonicalization).
+    ///
+    /// # Errors
+    /// Propagates out-of-bounds and nesting-limit errors from the walk.
+    pub fn is_canonical(&self) -> Result<bool> {
+        crate::wire::canonical::check(self, crate::message::DEFAULT_NESTING_LIMIT)
+    }
+
     /// The segment with the given id.
     pub(crate) fn segment(&self, id: usize) -> Result<&'a [u8]> {
         self.segments

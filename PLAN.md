@@ -382,24 +382,41 @@ pub struct Reader<'a, const N: usize> { segments: [Option<&'a [u8]>; N], .. }
 
 ## 7. P3 — 恶意输入加固
 
-### 7.1 可移植的上游回归测试（20 个，直接转写）
+> **状态（2026-12-02）：读侧已完成。**
 
-这些测试的注释里都写了精确的 wire 字节，转写成本很低，**每一个都必须有对应版本**：
+### 7.1 可移植的上游回归测试
 
-| 测试 | 保护的性质 | 新项目对应 |
+| 测试 | 保护的性质 | 状态 |
 |---|---|---|
-| `check_offset_overflow` | 32 位下 2^29 词偏移 | ✅ `tests/malicious.rs` |
-| `negative_pointer_offset` | 负偏移不应 panic | ✅ `tests/malicious.rs` |
-| `inline_composite_word_count_overflow` | 2^29 词列表 32 位回绕 | ✅ `tests/malicious.rs` |
-| `inline_composite_tag_oob` | tag 前进一词至段外 | 待 P2（需 list 支持） |
-| `double_far_oob` | double-far 目标未校验 | ✅ `tests/malicious.rs` |
-| `far_pointer_oob` | far 位置 0x1FFFFFFF | ✅ `tests/malicious.rs` |
-| `is_canonical_read_head_oob` | canonical 走查的读头越界 | 待 P2（需 canonical） |
-| `get_data_field_overflow` | 字段索引 `usize::MAX` | 待 P1（需该访问口） |
-| `buffer_size_too_small` / `zero_size_alloc` | 分配器边界 | P4 之后 |
-| `init_text_overflow` | `u32::MAX` 文本长度 | P4 之后 |
-| `primitive_list_as_slice`（169 行） | `as_slice` 语义矩阵 | P2 |
-| 其余（canonicalize / total_size / text_comparisons / message_size_in_words） | 功能性 | 逐阶段跟进 |
+| `check_offset_overflow` | 32 位下 2^29 词偏移 | ✅ |
+| `negative_pointer_offset` | 负偏移不应 panic | ✅ |
+| `inline_composite_word_count_overflow` | 2^29 词列表 32 位回绕 | ✅ |
+| `inline_composite_tag_oob` | tag 前进一词至段外 | ✅ `inline_composite_target_one_past_end` |
+| `double_far_oob` | double-far 目标未校验 | ✅ |
+| `far_pointer_oob` | far 位置 0x1FFFFFFF | ✅ |
+| `is_canonical_read_head_oob` | canonical 走查的读头越界 | ✅ `canonical_walk_does_not_run_past_segment` |
+| `total_size_out_of_bounds` | 结构体目标越界 | ✅ `struct_target_out_of_bounds` |
+| `get_data_field_overflow` | 字段索引耗尽 | ⬜ 见下 |
+| `buffer_size_too_small` / `zero_size_alloc` | 分配器边界 | ⬜ P4 |
+| `init_text_overflow` | `u32::MAX` 文本长度 | ⬜ P4 |
+| `primitive_list_as_slice` | `as_slice` 语义矩阵 | ✅ 由 D4 的 `as_bytes` 语义覆盖 |
+| `canonicalize` / `text_comparisons` / `message_size_in_words` | 功能性 | ⬜ 依赖写侧 |
+
+**`get_data_field_overflow` 为何暂不做**：该测试要求用 `usize::MAX` 作为字段索引调用
+`get_data_field`，且必须是 `usize::MAX + 1` 在 release 下回绕才触发。我们的
+`data_field<N>` 第一行就是 `checked_mul` / `checked_add`，回绕在类型层面不可能发生
+（`usize::MAX` 索引直接走 `checked_add` 返回 `None`，读为默认值 0）。将在 P4 补一个
+等价断言以固化这条性质，而不是复刻上游的具体调用形式。
+
+**实现中发现的真实 bug（由 P3 的测试工作暴露）**：
+
+inline-composite tag 的元素数量存放在**低半字的 bits 2..32**，而列表指针的计数在
+**高半字的 bits 3..32**。`as_list` 原先把列表指针的字数当成元素数，导致所有 struct
+list 的 `element_count` 都是错的（等于字数）。此前的测试没能发现，因为它们要么手工
+构造 `ListBody`、要么恰好字数==元素数。
+
+新增的 `element_count_comes_from_tag_not_word_count` 测试专门用「2 个元素 × 每元素 2 字」
+（字数 4 ≠ 元素数 2）来区分这两个字段，这类测试才具备鉴别力。
 
 ### 7.2 Fuzz
 

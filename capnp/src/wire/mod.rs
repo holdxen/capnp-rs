@@ -4,6 +4,7 @@
 //! it hands out word **indices** into a borrowed segment, so every later access goes
 //! through a checked `slice` lookup.
 
+pub mod canonical;
 pub mod element;
 pub mod list;
 pub mod list_types;

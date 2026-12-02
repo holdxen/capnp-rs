@@ -149,3 +149,108 @@ fn segment_count_limit_is_512() {
         Error::BadSegmentCount(512)
     );
 }
+
+/// A list target that lands exactly one word past the end of its segment.
+///
+/// Upstream: `inline_composite_tag_oob`. There, `check_offset` permits an offset
+/// that lands one-past-the-end (a valid pointer), and the inline-composite branch
+/// then advanced by a word *before* bounds-checking, computing a pointer two words
+/// past the allocation — UB under Miri.
+///
+/// Here the tag word is bounds-checked as part of `ensure_words` before any element
+/// is read, so the out-of-range target is rejected as an error instead.
+#[test]
+fn inline_composite_target_one_past_end() {
+    // Single 1-word segment: the root list pointer at word 0 has offset 0, so its
+    // body would start at word 1 — exactly one word past the end.
+    let w = [support::list_ptr(0, 7, 0)]; // size code 7 = InlineComposite, word count 0
+    let bytes = support::one_segment(&w);
+    let reader = Reader::new(&bytes).unwrap();
+    assert_eq!(
+        capnp::wire::as_list(&reader, 0, 0, 64).unwrap_err(),
+        Error::OutOfBounds
+    );
+    // And through the message-level entry point.
+    let mut budget = Budget::new(64);
+    assert_eq!(reader.root(&mut budget).unwrap_err(), Error::OutOfBounds);
+}
+
+/// A struct pointer whose target body starts beyond the segment.
+///
+/// Upstream: `total_size_out_of_bounds`, which was UB under Miri before the offset
+/// computation was made safe.
+#[test]
+fn struct_target_out_of_bounds() {
+    // Root struct pointer: 0 data words, 1 pointer. Its pointer slot (word 1) holds a
+    // struct pointer with offset 1, so the body would start at word 3 — past the
+    // 2-word segment.
+    let w = [support::struct_ptr(0, 0, 1), support::struct_ptr(1, 0, 0)];
+    let bytes = support::one_segment(&w);
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(64);
+    let root = reader.root(&mut budget).unwrap();
+    assert_eq!(
+        root.get_struct(0, &mut budget).unwrap_err(),
+        Error::OutOfBounds
+    );
+}
+
+/// A pointer whose offset is negative enough to fall before the segment start.
+#[test]
+fn negative_offset_before_segment_start() {
+    // Root struct pointer at word 0 with offset -1 points at word 0 itself, which is
+    // the pointer word; a further -1 would go below the segment and must be rejected.
+    let w = [support::struct_ptr(-2, 1, 0), 0];
+    let bytes = support::one_segment(&w);
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(64);
+    assert_eq!(reader.root(&mut budget).unwrap_err(), Error::OutOfBounds);
+}
+
+/// Canonical walk must not advance past the segment when a list tag coincides with
+/// the root pointer word.
+///
+/// Upstream: `is_canonical_read_head_oob`. There the walk's read head was already
+/// one word past the end when it reached an inline-composite list, and it advanced
+/// again before checking position — UB under Miri.
+#[test]
+fn canonical_walk_does_not_run_past_segment() {
+    // Root: struct pointer, offset 0, 0 data words, 1 pointer -> body at word 1.
+    // The pointer field at word 1 is a list pointer with offset -2, so its tag is
+    // word 0 — the root pointer itself — and it claims 1 word of elements.
+    let w = [
+        support::struct_ptr(0, 0, 1),
+        support::list_ptr(-2, 7, 1), // InlineComposite, 1 word
+    ];
+    let bytes = support::one_segment(&w);
+    let reader = Reader::new(&bytes).unwrap();
+    // The message is not canonical, and the walk must report that rather than
+    // computing an out-of-range index.
+    assert!(!reader.is_canonical().unwrap());
+}
+
+/// A canonical single-struct message must be recognised as canonical.
+#[test]
+fn simple_message_is_canonical() {
+    // Root struct: 1 data word, no pointers; the data word is non-zero so there is
+    // no trailing-zero padding.
+    let w = [support::struct_ptr(0, 1, 0), 42];
+    let bytes = support::one_segment(&w);
+    let reader = Reader::new(&bytes).unwrap();
+    assert!(reader.is_canonical().unwrap());
+}
+
+/// Multi-segment messages are never canonical.
+#[test]
+fn multi_segment_is_not_canonical() {
+    let mut bytes = vec![0u8; 8];
+    bytes[0..4].copy_from_slice(&1u32.to_le_bytes()); // 2 segments
+    bytes[4..8].copy_from_slice(&1u32.to_le_bytes()); // seg0: 1 word
+    bytes.extend_from_slice(&1u32.to_le_bytes()); // seg1: 1 word
+    bytes.extend_from_slice(&[0u8; 4]); // pad to word boundary
+    bytes.extend_from_slice(&support::struct_ptr(-1, 0, 0).to_le_bytes());
+    bytes.extend_from_slice(&0u64.to_le_bytes());
+
+    let reader = Reader::new(&bytes).unwrap();
+    assert!(!reader.is_canonical().unwrap());
+}
