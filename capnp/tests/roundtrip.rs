@@ -342,3 +342,54 @@ fn single_segment_allocator_serves_one_segment_then_fails() {
     let bytes = builder.to_bytes().unwrap();
     assert_eq!(Reader::new(&bytes).unwrap().segment_count(), 1);
 }
+
+/// Uncompressed runs carry their first word inline, before their count.
+///
+/// This is the layout that made upstream reject our streams with
+/// `PackedInputDidNotEndCleanlyOnASegmentBoundary` until it was corrected: reading the
+/// count first consumes the first payload byte as a length. The expected bytes here are
+/// spelled out explicitly so a regression is visible, not merely "different from before".
+#[test]
+fn packed_uncompressed_run_layout_is_canonical() {
+    use capnp::serialize_packed;
+
+    // Two words: a table word with a nonzero size, then one body word of all 0xaa.
+    let mut unpacked = vec![0u8; 2 * 8];
+    unpacked[4..8].copy_from_slice(&1u32.to_le_bytes()); // seg 0: one word
+    unpacked[8..16].copy_from_slice(&[0xaa; 8]);
+
+    let packed = serialize_packed::write_message_bytes(&unpacked);
+    // [table: tag 0x10 + byte 1] [body: tag 0xff + 8 inline bytes + count 0]
+    assert_eq!(packed[0], 0x10, "table packs to a partial-word tag");
+    assert_eq!(packed[1], 1, "the only nonzero table byte is the size");
+    assert_eq!(packed[2], 0xff, "a full word starts an uncompressed run");
+    assert_eq!(
+        &packed[3..11],
+        &[0xaa; 8],
+        "its word is inline, before the count"
+    );
+    assert_eq!(packed[11], 0, "no additional words follow");
+
+    let back = serialize_packed::read_message_bytes(&packed, usize::MAX).unwrap();
+    assert_eq!(back, unpacked);
+}
+
+/// A zero run has no inline word: tag then count only.
+#[test]
+fn packed_zero_run_layout_is_canonical() {
+    use capnp::serialize_packed;
+
+    // Table word plus four zero body words.
+    let mut unpacked = vec![0u8; 5 * 8];
+    unpacked[4..8].copy_from_slice(&4u32.to_le_bytes());
+
+    let packed = serialize_packed::write_message_bytes(&unpacked);
+    // The zero body words collapse to one tag and one count (4 words -> extra = 3).
+    assert!(
+        packed.windows(2).any(|w| w[0] == 0x00 && w[1] == 3),
+        "expected a four-word zero run: {packed:?}"
+    );
+
+    let back = serialize_packed::read_message_bytes(&packed, usize::MAX).unwrap();
+    assert_eq!(back, unpacked);
+}

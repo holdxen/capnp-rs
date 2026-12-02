@@ -146,22 +146,38 @@ pub fn read_message_bytes(input: &[u8], word_limit: usize) -> Result<Vec<u8>> {
         cursor += 1;
 
         match tag {
-            TAG_ZERO_RUN | TAG_UNCOMPRESSED_RUN => {
-                // A run length byte follows: the word count minus one.
-                let count = *input.get(cursor).ok_or(Error::Truncated)? as usize + 1;
+            TAG_ZERO_RUN => {
+                // A zero run is just a tag and a count of *additional* words.
+                let extra = *input.get(cursor).ok_or(Error::Truncated)? as usize;
                 cursor += 1;
-
-                let bytes = count * BYTES_PER_WORD;
+                let bytes = (extra + 1) * BYTES_PER_WORD;
                 if out.len() + bytes > word_limit.saturating_mul(BYTES_PER_WORD) {
                     return Err(Error::LimitExceeded);
                 }
-                if tag == TAG_UNCOMPRESSED_RUN {
-                    let end = cursor.checked_add(bytes).ok_or(Error::Truncated)?;
-                    let words = input.get(cursor..end).ok_or(Error::Truncated)?;
-                    out.extend_from_slice(words);
+                out.resize(out.len() + bytes, 0);
+            }
+            TAG_UNCOMPRESSED_RUN => {
+                // An uncompressed run carries its first word inline, then the count of
+                // additional words that follow. Reading the count first would consume
+                // the first payload byte as a length.
+                let first = input
+                    .get(cursor..cursor + BYTES_PER_WORD)
+                    .ok_or(Error::Truncated)?;
+                cursor += BYTES_PER_WORD;
+                let extra = *input.get(cursor).ok_or(Error::Truncated)? as usize;
+                cursor += 1;
+                let bytes = (extra + 1) * BYTES_PER_WORD;
+                if out.len() + bytes > word_limit.saturating_mul(BYTES_PER_WORD) {
+                    return Err(Error::LimitExceeded);
+                }
+                out.extend_from_slice(first);
+                if extra > 0 {
+                    let end = cursor
+                        .checked_add(extra * BYTES_PER_WORD)
+                        .ok_or(Error::Truncated)?;
+                    let rest = input.get(cursor..end).ok_or(Error::Truncated)?;
+                    out.extend_from_slice(rest);
                     cursor = end;
-                } else {
-                    out.resize(out.len() + bytes, 0);
                 }
             }
             _ => {
@@ -227,13 +243,10 @@ fn total_from_table(decoded: &[u8]) -> Option<usize> {
 /// writer emits them: a zero/full-word run may not span a segment boundary, and upstream
 /// rejects such a stream with `PackedInputDidNotEndCleanlyOnASegmentBoundary`.
 ///
-/// # Known interop limitation
-///
-/// Round-trips through this crate's own reader are verified (see the tests). Feeding the
-/// output to upstream's reader currently fails that boundary check, which means our
-/// run placement differs from upstream's in a case not yet pinned down. Decoding
-/// *upstream-produced* streams works, so the unpacking half is interoperable; the
-/// packing half is not yet.
+/// Both directions interoperate with upstream: streams packed here are readable by
+/// upstream's reader, and streams packed by upstream are readable here. That was not
+/// true until the run layout was corrected — a `0xff` run carries its first word
+/// inline before the count, while a `0x00` run carries only the count.
 #[must_use]
 pub fn write_message_bytes(unpacked: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(unpacked.len());
@@ -289,19 +302,24 @@ fn pack_words(unpacked: &[u8]) -> Vec<u8> {
         }
 
         if word.iter().all(|b| *b != 0) {
-            let mut count = 1usize;
+            // `0xff` runs carry their first word inline, *then* the count of additional
+            // words. A zero run has no such inline word.
+            let mut extra = 0usize;
             let mut end = i + BYTES_PER_WORD;
-            while count < 256 && end + BYTES_PER_WORD <= unpacked.len() {
+            while extra < 255 && end + BYTES_PER_WORD <= unpacked.len() {
                 let next = &unpacked[end..end + BYTES_PER_WORD];
                 if next.contains(&0) {
                     break;
                 }
-                count += 1;
+                extra += 1;
                 end += BYTES_PER_WORD;
             }
             out.push(TAG_UNCOMPRESSED_RUN);
-            out.push(u8::try_from(count - 1).expect("count <= 256"));
-            out.extend_from_slice(&unpacked[i..end]);
+            out.extend_from_slice(&unpacked[i..i + BYTES_PER_WORD]);
+            out.push(u8::try_from(extra).expect("extra <= 255"));
+            if extra > 0 {
+                out.extend_from_slice(&unpacked[i + BYTES_PER_WORD..end]);
+            }
             i = end;
             continue;
         }
@@ -412,8 +430,12 @@ mod tests {
         }
         let packed = write_message_bytes(&unpacked);
         // The four identical words are emitted as one uncompressed run.
+        // An uncompressed run is tag, the inline first word, then the count of
+        // additional words (three more here).
         assert!(
-            packed.windows(2).any(|w| w == [TAG_UNCOMPRESSED_RUN, 3]),
+            packed
+                .windows(10)
+                .any(|w| w[0] == TAG_UNCOMPRESSED_RUN && w[1..9] == [0xaa; 8] && w[9] == 3),
             "expected a four-word uncompressed run: {packed:?}"
         );
         let back = read_message_bytes(&packed, usize::MAX).unwrap();

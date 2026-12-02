@@ -805,10 +805,28 @@ far pointer 可以把列表体放到另一个段。而我在性能优化时让
 |---|---|---|
 | 流式读（`read_stream`） | 85 行 | ✅ |
 | 异步写（`write_queue`） | 348 行 | ✅ 进行中 |
-| packed 编码 | 817 行 | ⬜ 后续 |
+| packed 编码 | 817 行 | ✅ `serialize_packed.rs`，双向互通已验证 |
 | `serialize::read_message`（流式） | 691 行 | ⬜ 后续 |
 
-### 11.1 D7 决策：写队列的并发原语
+### 11.1 packed 编码（已完成）
+
+`capnp/src/serialize_packed.rs`：tag 驱动的字压缩，解码表用 `const` 构建，零 `unsafe`。
+
+**双向互通已验证**：我们打包的流能被上游 reader 读取（`Ok(MessageSize { word_count: 5 })`），
+上游打包的流能被我们解码。
+
+格式细节上踩过一个真坑：**两种 run 的布局不同**。
+
+```
+0x00（零运行）   tag, count                      # 没有内联字
+0xff（非压缩）   tag, 8 字节内联字, count        # count 是「额外」字数
+```
+
+我最初把 `count` 放在内联字之前，导致上游读第一个 payload 字节当作长度，报
+`PackedInputDidNotEndCleanlyOnASegmentBoundary`。`capnp/tests/roundtrip.rs` 的两个
+`packed_*_layout_is_canonical` 测试把期望字节逐字写出，回归时会立刻可见。
+
+### 11.2 D7 决策：写队列的并发原语
 
 **初稿的说法是错的，已更正。** 原文写「用 `mpsc` 可以在无 atomic 下实现同等语义」——
 实测发现 `futures-channel` 的 mpsc **内部就是 `AtomicUsize`**（`mpsc/mod.rs:262,268` 的
