@@ -15,6 +15,12 @@ use crate::wire::{self, BYTES_PER_WORD, Pointer, StructBody};
 pub struct StructReader<'m, 'a> {
     msg: &'m Reader<'a>,
     body: StructBody,
+    /// The segment this struct lives in, cached at construction.
+    ///
+    /// Every field read would otherwise re-index the segment table, which is a `Vec`
+    /// lookup and an error branch per access. The table cannot change after the
+    /// message is parsed, so a copy of the slice is both correct and cheaper.
+    segment: &'a [u8],
 }
 
 impl<'m, 'a> StructReader<'m, 'a> {
@@ -28,6 +34,7 @@ impl<'m, 'a> StructReader<'m, 'a> {
                 data_words: 0,
                 pointer_count: 0,
             },
+            segment: &[],
         }
     }
 
@@ -52,7 +59,8 @@ impl<'m, 'a> StructReader<'m, 'a> {
         if end > segment_words {
             return Err(Error::OutOfBounds);
         }
-        Ok(Self { msg, body })
+        let segment = msg.segment(body.segment_id)?;
+        Ok(Self { msg, body, segment })
     }
 
     /// Resolves the struct described by the pointer at (`segment_id`, `word_index`).
@@ -75,7 +83,8 @@ impl<'m, 'a> StructReader<'m, 'a> {
         budget.descend()?;
         let body = wire::as_struct(msg, segment_id, word_index)?;
         budget.charge(body.data_words + body.pointer_count)?;
-        Ok(Self { msg, body })
+        let segment = msg.segment(body.segment_id)?;
+        Ok(Self { msg, body, segment })
     }
 
     /// Reads an 8-bit data field. Absent fields read as zero.
@@ -151,21 +160,20 @@ impl<'m, 'a> StructReader<'m, 'a> {
     /// Reads `field_index`-th data element of width `N`, or `None` when the field
     /// lies beyond the struct's data section (schema evolution: absent => default).
     fn data_field<const N: usize>(&self, field_index: usize) -> Option<[u8; N]> {
-        let offset = field_index.checked_mul(N)?;
-        if offset.checked_add(N)? > self.body.data_words * BYTES_PER_WORD {
+        // One bounds check covers both "inside the data section" and "inside the
+        // segment", because the reader was validated at construction to fit its
+        // segment: any offset within `data_words` is necessarily within the segment.
+        // Multiplying `field_index` by a small constant cannot overflow before that
+        // comparison, since the comparison itself would fail first.
+        let offset = field_index.saturating_mul(N);
+        let section_bytes = self.body.data_words * BYTES_PER_WORD;
+        if offset > section_bytes || section_bytes - offset < N {
             return None;
         }
-        let start = self
-            .body
-            .word_index
-            .checked_mul(BYTES_PER_WORD)?
-            .checked_add(offset)?;
-        self.msg
-            .segment(self.body.segment_id)
-            .ok()?
-            .get(start..start.checked_add(N)?)?
-            .try_into()
-            .ok()
+        let start = self.body.word_index * BYTES_PER_WORD + offset;
+        // `start + N <= segment.len()` follows from the section check above plus the
+        // construction-time validation, but `get` keeps it honest either way.
+        self.segment.get(start..start + N)?.try_into().ok()
     }
 
     /// Whether pointer field `i` is present (non-null). Does not follow the pointer,
@@ -416,9 +424,11 @@ impl<'m, 'a> StructReader<'m, 'a> {
             pointer_count: list.struct_pointer_count,
         };
         budget.charge(element.data_words + element.pointer_count)?;
+        // Elements live in the same segment as the list, so the cached slice is reused.
         Ok(Self {
             msg: self.msg,
             body: element,
+            segment: self.segment,
         })
     }
 

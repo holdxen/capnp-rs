@@ -1,0 +1,19 @@
+[package]
+name = "capnp-rs-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Our implementation.
+capnp-rs = { package = "capnp", path = "../capnp" }
+
+# Upstream, for comparison only.
+capnp-upstream = { package = "capnp", path = "/Users/zhouguiqing/Documents/Code/Rust/capnproto-rust/capnp" }
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "bench"
+path = "src/main.rs"

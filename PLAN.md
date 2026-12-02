@@ -755,6 +755,46 @@ getter 与动态 `Value` 路径，逐字段比较 id/count/float/bool/text/data/
 
 ---
 
+### 10.3 已知缺陷：group 内嵌套的 union
+
+`Field.discriminantValue` 与 `Field.slot.offset` **共享数据槽 1**（`slot` 是 group，
+共享父存储），但宽度不同（u16 vs u32）。上游用
+`get_data_field_mask::<u16>(1, 0xffff)` 在 16 位粒度读取，`slot.offset` 用
+`get_data_field::<u32>(1)` 在 32 位粒度读取——两者读的是**不同字节**。
+
+我们的实现对普通 struct 的 union 是正确的（`Node.which` 读出 0-5，与上游一致），
+但对 **group 内嵌套的 union**（`Field.ordinal`、`Node.struct` 等）判别值读错
+（`Type.void` 得到 65528 而非 0）。
+
+影响：`schema.capnp` 生成的代码中，这类 union 的 `which` 枚举出现重复判别值，
+**无法编译**。
+
+状态：`capnpc/tests/schema_self.rs::group_union_discriminant_is_currently_wrong`
+用具体数值钉住缺陷；`generated_code_compiles_for_the_full_schema` 标记 `#[ignore]`。
+修复时需故意更新这两处。
+
+### 10.4 性能基准（`bench/`）
+
+`bench` crate 同时依赖本项目与上游，对**同一份字节做同样的访问**。实测 5 轮：
+
+| 场景 | 本项目 | 上游 | 比值 |
+|---|---|---|---|
+| u32 + u64 字段读 | ~2.1 ns/次 | ~1.4 ns/次 | **1.6–2.1x** |
+| u32 + u64 + text 读 | — | — | **1.10–1.25x** |
+| 构建消息（仅本项目） | ~250 ns/次 | 未对比 | — |
+
+解读：
+
+- 标量读每字段慢约 0.7 ns，来自每次访问的**数据区与段边界检查**；上游直接信任裸指针。
+  这就是 `unsafe_code = forbid` 的真实价格。
+- 含文本读取时差距缩到 ~1.1x，因为我们的文本路径反而更省。
+- 绝对值都是纳秒级，只有紧密循环里可测。
+
+测量方法上踩过两个坑（均已修正）：未加 `black_box` 时两侧循环都被常量折叠，得到过
+23,000x 的荒谬比值；只 `black_box` 结果而不 `black_box` 句柄时仍有部分提升，得到过
+7.98x 的假象。当前 bench 同时 `black_box` 句柄与结果，并做**交叉正确性校验**——两侧
+必须读到相同字段值，否则拒绝报告计时。
+
 ## 11. P7 — 异步 I/O
 
 > **状态（2026-12-02）：进行中。D7 已定稿。**
