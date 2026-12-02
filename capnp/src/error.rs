@@ -42,6 +42,16 @@ pub enum Error {
     BuildFailed(&'static str),
     /// The traversal budget was exhausted.
     LimitExceeded,
+    /// A remote peer reported a failure it expects to recur.
+    ///
+    /// The protocol's `Exception.type` separates a method that fails the same way every
+    /// time from one that failed because something was transiently wrong. That
+    /// distinction is the only thing a caller can act on, and it cannot be carried as
+    /// text here: `Error` is `Copy` and shared with the no-heap build. The peer's own
+    /// message is printed at the point it arrives.
+    RemoteRecurring,
+    /// A remote peer reported a failure that may not recur.
+    RemoteTransient,
 }
 
 impl fmt::Display for Error {
@@ -60,6 +70,8 @@ impl fmt::Display for Error {
             }
             Self::NestingLimitExceeded => f.write_str("nesting limit exceeded"),
             Self::BuildFailed(what) => write!(f, "build failed: {what}"),
+            Self::RemoteRecurring => f.write_str("the peer reported a recurring failure"),
+            Self::RemoteTransient => f.write_str("the peer reported a transient failure"),
             Self::LimitExceeded => f.write_str("traversal limit exceeded"),
         }
     }

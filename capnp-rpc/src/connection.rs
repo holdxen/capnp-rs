@@ -250,12 +250,24 @@ impl Cap {
                     let exception = ret.get_exception(budget)?;
                     let reason = exception.get_reason(budget)?;
                     eprintln!("remote exception: {}", String::from_utf8_lossy(reason));
-                    Err(Error::BuildFailed("the peer reported an exception"))
+                    // `Exception.type` defaults to `failed`, which is the one the
+                    // protocol describes as expected to recur; every other type signals
+                    // something that may clear on its own.
+                    Err(
+                        if exception.get_type()
+                            == Some(wire::rpc_capnp::exception::r#type::Type::Failed)
+                        {
+                            Error::RemoteRecurring
+                        } else {
+                            Error::RemoteTransient
+                        },
+                    )
                 }
-                // The call finished without producing results here, because
-                // `sendResultsTo.yourself` sent them elsewhere. An empty message says
-                // "finished" without inventing values a caller might read.
-                Some(ReturnWhich::ResultsSentElsewhere) => {
+                // Both of these say the call finished without results in hand:
+                // `resultsSentElsewhere` because the caller asked for them to be held,
+                // `canceled` because the caller stopped waiting. An empty message says
+                // "finished" without inventing values to read.
+                Some(ReturnWhich::ResultsSentElsewhere | ReturnWhich::Canceled) => {
                     let builder = capnp::message::Builder::new_default();
                     builder.init_root_struct(0, 0)?;
                     Ok(Arc::new(builder.to_bytes()?))
@@ -1138,26 +1150,35 @@ impl Connection {
                     crate::CapTable::from_slots(slots),
                 )
             }
-            Return::Exception { reason, .. } => {
-                // `Error` is `Copy` and shared with the no-heap build, so it cannot
-                // carry the peer's text. Printing it keeps the one thing that says
-                // which call failed, at the cost of it not travelling with the error;
-                // `take_return` has made the same tradeoff since it was written.
+            Return::Exception {
+                reason, retryable, ..
+            } => {
+                // `Error` is `Copy` and shared with the no-heap build, so the peer's
+                // text cannot travel with it; printing it here keeps the one thing that
+                // says which call failed. The *kind* does travel: whether the peer
+                // expects the failure to recur is the one thing a caller can act on.
                 eprintln!("remote exception: {reason}");
-                Err(Error::BuildFailed("the peer reported an exception"))
+                Err(if *retryable {
+                    Error::RemoteTransient
+                } else {
+                    Error::RemoteRecurring
+                })
             }
             // `resultsSentElsewhere` is a **success** with no payload: this question
             // was forwarded with `sendResultsTo.yourself`, so the results went to
             // whoever collects them, not here. Reporting it as an error would turn a
             // completed tail call into a failure.
-            Return::ResultsSentElsewhere { .. } => {
-                // An empty message, since `Results` requires parseable bytes and there
-                // are no bytes to carry: the point is that the call *finished*, and a
-                // caller that needs the values already sent them somewhere it can read.
+            //
+            // `canceled` is also a completion, not a failure: the peer stopped waiting
+            // for this call, which is what it asks for by sending `Finish` first. A
+            // caller that sees it should treat the call as abandoned, so an empty result
+            // is the honest payload — there is nothing to carry and nothing to report.
+            Return::ResultsSentElsewhere { .. } | Return::Canceled { .. } => {
                 let builder = capnp::message::Builder::new_default();
                 builder.init_root_struct(0, 0)?;
                 crate::Results::new(Arc::new(builder.to_bytes()?))
             }
+            // `awaitFromThirdParty` needs a third vat, which this level does not have.
             _ => Err(Error::BuildFailed("the return variant is not supported")),
         };
         let waker = {
@@ -2642,5 +2663,23 @@ mod tests {
             2,
             "the answer belongs to the question that asked to take"
         );
+    }
+
+    /// A remote exception's kind reaches the caller, not just its text.
+    ///
+    /// The protocol separates a failure that recurs from one that may clear, and that
+    /// is the only distinction a caller can act on. The text cannot travel — `Error` is
+    /// `Copy` and shared with the no-heap build — so the kind is what has to survive.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_remote_exception_says_whether_it_recurs() {
+        for (recurring, expected) in [
+            (true, Error::RemoteRecurring),
+            (false, Error::RemoteTransient),
+        ] {
+            let frame = wire::exception_return_typed(1, "boom", recurring).unwrap();
+            let connection = Connection::new(None);
+            let err = connection.capability(0).take_return(&frame).unwrap_err();
+            assert_eq!(err, expected, "recurring={recurring} maps to {expected:?}");
+        }
     }
 }

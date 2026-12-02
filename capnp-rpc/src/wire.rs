@@ -749,6 +749,38 @@ pub fn payload_content_struct<'a>(
     payload.reader.resolve_any_pointer_as_struct(coords, budget)
 }
 
+/// Builds a `Return` carrying an exception whose type says whether it recurs.
+///
+/// `Exception.type == failed` (0) is the one the protocol describes as expected to
+/// recur; any other type signals something that may clear. A caller acts on that
+/// difference, so a test that only ever sees `failed` cannot tell the two paths apart.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn exception_return_typed(
+    question_id: u32,
+    reason: &str,
+    recurring: bool,
+) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        let ret = root.init_struct(0, 2, 1)?;
+        ret.set_u32(0, question_id)?;
+        ret.set_bool_field_mask(32, true, true)?; // releaseParamCaps (default true)
+        ret.set_u16(3, 1)?; // Return.which = exception
+        let exception = ret.init_struct(0, 1, 3)?;
+        exception.set_text(0, reason)?;
+        // `Exception.type` occupies u16 slot 2 (the compiler packs `reason`'s pointer
+        // and the data fields around it); `failed` is 0, `overloaded` 1.
+        // `failed` (0) is the recurring type; anything else is transient, and 1
+        // (`overloaded`) is the one that most often clears on its own.
+        exception.set_u16(2, u16::from(!recurring))?;
+    }
+    encode(&builder)
+}
+
 /// Builds a `Return` carrying an exception.
 ///
 /// The protocol's `Exception.type` defaults to `failed`, which is the one type that
