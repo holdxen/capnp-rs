@@ -18,6 +18,8 @@
 //! other union members are refused with an exception, which is what a partial service
 //! should do rather than guessing.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use calculator_capnp::calculator::expression::ExpressionWhich;
@@ -38,12 +40,18 @@ struct ValueCap {
 }
 
 impl calculator_capnp::calculator::value::Server for ValueCap {
-    fn read(&self, _params: Params) -> Result<Results> {
-        let builder = capnp::message::Builder::new_default();
-        let root = builder.init_root_struct(1, 0)?;
-        let results = calculator_capnp::calculator::value::read_results::Builder { builder: root };
-        results.set_value(self.value)?;
-        Results::new(Arc::new(builder.to_bytes()?))
+    fn read(
+        self: Arc<Self>,
+        _params: Params,
+    ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
+        Box::pin(async move {
+            let builder = capnp::message::Builder::new_default();
+            let root = builder.init_root_struct(1, 0)?;
+            let results =
+                calculator_capnp::calculator::value::read_results::Builder { builder: root };
+            results.set_value(self.value)?;
+            Results::new(Arc::new(builder.to_bytes()?))
+        })
     }
 }
 
@@ -51,52 +59,63 @@ impl calculator_capnp::calculator::value::Server for ValueCap {
 struct Calculator;
 
 impl calculator_capnp::calculator::Server for Calculator {
-    fn evaluate(&self, params: Params) -> Result<Results> {
-        let reader = params.reader()?;
-        let mut budget = Budget::new(1 << 20);
-        let root = reader.root(&mut budget)?;
-        let params = calculator_capnp::calculator::evaluate_params::Reader { reader: root };
-        let expression = params.get_expression(&mut budget)?;
+    fn evaluate(
+        self: Arc<Self>,
+        params: Params,
+    ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
+        Box::pin(async move {
+            let reader = params.reader()?;
+            let mut budget = Budget::new(1 << 20);
+            let root = reader.root(&mut budget)?;
+            let params = calculator_capnp::calculator::evaluate_params::Reader { reader: root };
+            let expression = params.get_expression(&mut budget)?;
 
-        // Only a literal is evaluated; everything else is refused rather than
-        // silently treated as zero.
-        let value = match expression.which() {
-            Some(ExpressionWhich::Literal) => expression.get_literal(),
-            _ => {
-                return Err(Error::BuildFailed(
-                    "only literal expressions are implemented",
+            // Only a literal is evaluated; everything else is refused rather than
+            // silently treated as zero.
+            let value = match expression.which() {
+                Some(ExpressionWhich::Literal) => expression.get_literal(),
+                _ => {
+                    return Err(Error::BuildFailed(
+                        "only literal expressions are implemented",
+                    ));
+                }
+            };
+
+            // The result is a `Value` capability, so the reply carries a table entry and
+            // the peer can call `read` on it — including before this return is observed.
+            let value_cap: Arc<dyn Capability> =
+                Arc::new(calculator_capnp::calculator::value::ServerDispatch::new(
+                    Arc::new(ValueCap { value }),
+                    2,
                 ));
-            }
-        };
 
-        // The result is a `Value` capability, so the reply carries a table entry and
-        // the peer can call `read` on it — including before this return is observed.
-        let value_cap: Arc<dyn Capability> =
-            Arc::new(calculator_capnp::calculator::value::ServerDispatch::new(
-                Arc::new(ValueCap { value }),
-                2,
-            ));
-
-        let builder = capnp::message::Builder::new_default();
-        let root = builder.init_root_struct(0, 1)?;
-        let results = calculator_capnp::calculator::evaluate_results::Builder { builder: root };
-        // Content capability index 0 addresses the table's first entry.
-        results.set_value(0)?;
-        Results::with_cap_table(
-            Arc::new(builder.to_bytes()?),
-            CapTable::from_capabilities(vec![value_cap]),
-        )
+            let builder = capnp::message::Builder::new_default();
+            let root = builder.init_root_struct(0, 1)?;
+            let results = calculator_capnp::calculator::evaluate_results::Builder { builder: root };
+            // Content capability index 0 addresses the table's first entry.
+            results.set_value(0)?;
+            Results::with_cap_table(
+                Arc::new(builder.to_bytes()?),
+                CapTable::from_capabilities(vec![value_cap]),
+            )
+        })
     }
 
     /// Not implemented, and saying so is the honest answer: a `Function` this service
     /// cannot provide would otherwise be a capability that fails on first use.
-    fn def_function(&self, _params: Params) -> Result<Results> {
-        Err(Error::BuildFailed("defFunction is not implemented"))
+    fn def_function(
+        self: Arc<Self>,
+        _params: Params,
+    ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
+        Box::pin(async { Err(Error::BuildFailed("defFunction is not implemented")) })
     }
 
     /// As above: the operator table is a `Function` this example does not build.
-    fn get_operator(&self, _params: Params) -> Result<Results> {
-        Err(Error::BuildFailed("getOperator is not implemented"))
+    fn get_operator(
+        self: Arc<Self>,
+        _params: Params,
+    ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
+        Box::pin(async { Err(Error::BuildFailed("getOperator is not implemented")) })
     }
 }
 

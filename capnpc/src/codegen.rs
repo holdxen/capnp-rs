@@ -561,29 +561,29 @@ fn write_interface(
             let _ = writeln!(out, "        ///");
             let _ = writeln!(
                 out,
-                "        /// `cap_table` describes what each index in the params' `capTable`"
+                "        /// `params` must carry a capability table describing each index"
             );
             let _ = writeln!(
                 out,
-                "        /// names. The order is the wire order: index 0 is the first entry."
+                "        /// its content names; the descriptors are derived from it, so"
+            );
+            let _ = writeln!(
+                out,
+                "        /// the two cannot disagree. See `::capnp_rpc::Params::with_cap_table`."
             );
             let _ = writeln!(out, "        ///");
             let _ = writeln!(out, "        /// # Errors");
             let _ = writeln!(out, "        /// Propagates frame-build and table errors.");
             let _ = writeln!(out, "        pub fn {name}_with_caps(");
             let _ = writeln!(out, "            &self,");
-            let _ = writeln!(out, "            params: &[u8],");
-            let _ = writeln!(
-                out,
-                "            cap_table: &[::capnp_rpc::wire::CapDescriptor],"
-            );
+            let _ = writeln!(out, "            params: &::capnp_rpc::Params,");
             let _ = writeln!(
                 out,
                 "        ) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {{"
             );
             let _ = writeln!(
                 out,
-                "            self.cap.call_with_caps(Self::TYPE_ID, {}, params, cap_table)",
+                "            self.cap.frames_for_params(Self::TYPE_ID, {}, params)",
                 method.ordinal
             );
             let _ = writeln!(out, "        }}");
@@ -695,11 +695,19 @@ fn write_server(
             out,
             "        /// caller sees the message instead of waiting forever."
         );
+        let _ = writeln!(out, "        fn {name}(");
+        let _ = writeln!(out, "            self: ::std::sync::Arc<Self>,");
+        let _ = writeln!(out, "            params: ::capnp_rpc::Params,");
+        let _ = writeln!(out, "        ) -> ::std::pin::Pin<");
+        let _ = writeln!(out, "            Box<");
+        let _ = writeln!(out, "                dyn ::core::future::Future<");
         let _ = writeln!(
             out,
-            "        fn {name}(&self, params: ::capnp_rpc::Params) -> \
-             ::capnp::error::Result<::capnp_rpc::Results>;"
+            "                    Output = ::capnp::error::Result<::capnp_rpc::Results>, "
         );
+        let _ = writeln!(out, "                > + Send + 'static,");
+        let _ = writeln!(out, "            >,");
+        let _ = writeln!(out, "        >;");
     }
     let _ = writeln!(out, "    }}\n");
 
@@ -779,7 +787,7 @@ fn write_server(
         let name = escape_keyword(&to_snake_case(&method.name));
         let _ = writeln!(
             out,
-            "                    {} => <S as Server>::{name}(&*server, params),",
+            "                    {} => <S as Server>::{name}(server, params).await,",
             method.ordinal
         );
     }

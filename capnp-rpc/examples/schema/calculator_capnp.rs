@@ -39,18 +39,18 @@ pub mod calculator {
         }
         /// Starts `evaluate` with the capabilities its params reference.
         ///
-        /// `cap_table` describes what each index in the params' `capTable`
-        /// names. The order is the wire order: index 0 is the first entry.
+        /// `params` must carry a capability table describing each index
+        /// its content names; the descriptors are derived from it, so
+        /// the two cannot disagree. See `::capnp_rpc::Params::with_cap_table`.
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
         #[inline]
         pub fn evaluate_with_caps(
             &self,
-            params: &[u8],
-            cap_table: &[::capnp_rpc::wire::CapDescriptor],
+            params: &::capnp_rpc::Params,
         ) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
-            self.cap.call_with_caps(Self::TYPE_ID, 0, params, cap_table)
+            self.cap.frames_for_params(Self::TYPE_ID, 0, params)
         }
         /// Starts `evaluate`, reporting the question id.
         ///
@@ -91,18 +91,18 @@ pub mod calculator {
         }
         /// Starts `defFunction` with the capabilities its params reference.
         ///
-        /// `cap_table` describes what each index in the params' `capTable`
-        /// names. The order is the wire order: index 0 is the first entry.
+        /// `params` must carry a capability table describing each index
+        /// its content names; the descriptors are derived from it, so
+        /// the two cannot disagree. See `::capnp_rpc::Params::with_cap_table`.
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
         #[inline]
         pub fn def_function_with_caps(
             &self,
-            params: &[u8],
-            cap_table: &[::capnp_rpc::wire::CapDescriptor],
+            params: &::capnp_rpc::Params,
         ) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
-            self.cap.call_with_caps(Self::TYPE_ID, 1, params, cap_table)
+            self.cap.frames_for_params(Self::TYPE_ID, 1, params)
         }
         /// Starts `defFunction`, reporting the question id.
         ///
@@ -178,7 +178,16 @@ pub mod calculator {
         /// # Errors
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
-        fn evaluate(&self, params: ::capnp_rpc::Params) -> ::capnp::error::Result<::capnp_rpc::Results>;
+        fn evaluate(
+            self: ::std::sync::Arc<Self>,
+            params: ::capnp_rpc::Params,
+        ) -> ::std::pin::Pin<
+            Box<
+                dyn ::core::future::Future<
+                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
+                > + Send + 'static,
+            >,
+        >;
         /// Handles `defFunction`.
         ///
         /// `params` is the caller's parameter message; the returned message must
@@ -187,7 +196,16 @@ pub mod calculator {
         /// # Errors
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
-        fn def_function(&self, params: ::capnp_rpc::Params) -> ::capnp::error::Result<::capnp_rpc::Results>;
+        fn def_function(
+            self: ::std::sync::Arc<Self>,
+            params: ::capnp_rpc::Params,
+        ) -> ::std::pin::Pin<
+            Box<
+                dyn ::core::future::Future<
+                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
+                > + Send + 'static,
+            >,
+        >;
         /// Handles `getOperator`.
         ///
         /// `params` is the caller's parameter message; the returned message must
@@ -196,7 +214,16 @@ pub mod calculator {
         /// # Errors
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
-        fn get_operator(&self, params: ::capnp_rpc::Params) -> ::capnp::error::Result<::capnp_rpc::Results>;
+        fn get_operator(
+            self: ::std::sync::Arc<Self>,
+            params: ::capnp_rpc::Params,
+        ) -> ::std::pin::Pin<
+            Box<
+                dyn ::core::future::Future<
+                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
+                > + Send + 'static,
+            >,
+        >;
     }
 
     /// Dispatches protocol calls to a [`Server`].
@@ -240,9 +267,9 @@ pub mod calculator {
                 }
                 let server = self.server.clone();
                 match method {
-                    0 => <S as Server>::evaluate(&*server, params),
-                    1 => <S as Server>::def_function(&*server, params),
-                    2 => <S as Server>::get_operator(&*server, params),
+                    0 => <S as Server>::evaluate(server, params).await,
+                    1 => <S as Server>::def_function(server, params).await,
+                    2 => <S as Server>::get_operator(server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
             })
@@ -689,7 +716,16 @@ pub mod calculator {
         /// # Errors
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
-        fn read(&self, params: ::capnp_rpc::Params) -> ::capnp::error::Result<::capnp_rpc::Results>;
+        fn read(
+            self: ::std::sync::Arc<Self>,
+            params: ::capnp_rpc::Params,
+        ) -> ::std::pin::Pin<
+            Box<
+                dyn ::core::future::Future<
+                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
+                > + Send + 'static,
+            >,
+        >;
     }
 
     /// Dispatches protocol calls to a [`Server`].
@@ -733,7 +769,7 @@ pub mod calculator {
                 }
                 let server = self.server.clone();
                 match method {
-                    0 => <S as Server>::read(&*server, params),
+                    0 => <S as Server>::read(server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
             })
@@ -1140,7 +1176,16 @@ pub mod calculator {
         /// # Errors
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
-        fn call(&self, params: ::capnp_rpc::Params) -> ::capnp::error::Result<::capnp_rpc::Results>;
+        fn call(
+            self: ::std::sync::Arc<Self>,
+            params: ::capnp_rpc::Params,
+        ) -> ::std::pin::Pin<
+            Box<
+                dyn ::core::future::Future<
+                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
+                > + Send + 'static,
+            >,
+        >;
     }
 
     /// Dispatches protocol calls to a [`Server`].
@@ -1184,7 +1229,7 @@ pub mod calculator {
                 }
                 let server = self.server.clone();
                 match method {
-                    0 => <S as Server>::call(&*server, params),
+                    0 => <S as Server>::call(server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
             })

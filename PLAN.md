@@ -943,7 +943,7 @@ RPC 层，从不进入 `capnp`。
 | TCP 传输（无压缩帧） | ✅ | 分段读取，保留帧边界之外的字节 |
 | `capnpc-rust` 插件 | ✅ | `capnp compile -orust:dir` 直接可用，真跑 `capnp` 的回归测试 |
 | codegen 的 Builder | ✅ | setter / init / union 选择；客户端可由 schema 驱动构造请求 |
-| codegen 的 interface | ✅ | 生成 `Client`（方法构造 Call、`take_*` 解析 Return）与 `Server`/`ServerDispatch`（按 ordinal + interface id 分派）；参数含 capability 的方法额外生成 `_with_caps` |
+| codegen 的 interface | ✅ | 生成 `Client`（方法构造 Call、`take_*` 解析 Return）与 `Server`/`ServerDispatch`（async trait、按 ordinal + interface id 分派）；参数含 capability 的方法额外生成 `_with_caps` |
 | interface 类型字段 | ✅ | 作 capability 表索引读写；`calculator.capnp` 的生成结果 `-D warnings` 编译 |
 | `calculator` 端到端 | ✅ | `evaluate` 返回 `Value` cap，pipelined `read` 早于 return 到达，输出 `6.5` |
 
@@ -954,8 +954,10 @@ RPC 层，从不进入 `capnp`。
    E-order（同一引用上的调用按发起顺序投递）由队列顺序保证。
 2. **异步**：`Capability::call` 接收 `Arc<Self>`，返回的 future 是 `'static`，所以
    它能被 `tasks::TaskSet` 持有并被后续 `poll_tasks` 推进。会等待的 capability 不再
-   报错：它被挂起，事件源调用 waker 之后，下一次 `poll_tasks` 就产出 reply。仍未做
-   的是让 `handle` 本身可交错（一次处理一帧仍是设计前提）。
+   报错：它被挂起，事件源调用 waker 之后，下一次 `poll_tasks` 就产出 reply。生成代码
+   的 `Server` 方法也返回 boxed future，因此**服务端可以 await 它刚发出去的回调**——
+   这是双向 RPC 完整的前提（同步 `fn` 在回调答案到达前就必须返回）。仍未做的是让
+   `handle` 本身可交错（一次处理一帧仍是设计前提）。
 3. **`Resolve` / `Release` 之外的 level-1 消息**：`Provide`、`Accept`、`Join` 仍走
    `unimplemented` 回显；`Disembargo` 的 `senderLoopback` 已应答，`accept` 形式回显。
 4. **flow control**：协议的可选优化，不实现也不影响正确性。
@@ -1069,7 +1071,7 @@ RPC 特有的，而是任何 schema 都会遇到：
 | P5 代码生成 | ✅ | reader/builder/client/server + 插件，`schema.capnp` 与 `calculator.capnp` 均 `-D warnings` 编译 |
 | P6 运行时反射 | ✅ | `StructSchema`/`DynamicStruct`/`ListValue`，且**生成代码自带描述** |
 | P7 异步 I/O | ✅ | `read_message_bytes` 分阶段读、`write_queue` 无原子、packed 双向互通 |
-| P8 RPC | ⚠️ level 1 | bootstrap/call/return/finish/release、pipelining（含 transform）、双向 capability（含**参数里的回调**）、descriptor 方向、`Disembargo` 的 senderLoopback 回声；`Provide`/`Accept`/`Join` 与 `Disembargo.accept` 回显 unimplemented |
+| P8 RPC | ⚠️ level 1 | bootstrap/call/return/finish/release、pipelining（含 transform）、双向 capability（**参数里的回调可被服务端 await**）、descriptor 方向、`Disembargo` 的 senderLoopback 回声；`Provide`/`Accept`/`Join` 与 `Disembargo.accept` 回显 unimplemented |
 | P9 稳定化 | ✅ | 混合读 1.06x、`no_std+alloc`、纯 `no_alloc` 读侧、文档零警告、打包验证到发布顺序 |
 
 **两项标记为 ⚠️ 的部分都是范围而非欠账**：

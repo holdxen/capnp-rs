@@ -74,7 +74,16 @@ pub mod hello_world {
         /// # Errors
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
-        fn say_hello(&self, params: ::capnp_rpc::Params) -> ::capnp::error::Result<::capnp_rpc::Results>;
+        fn say_hello(
+            self: ::std::sync::Arc<Self>,
+            params: ::capnp_rpc::Params,
+        ) -> ::std::pin::Pin<
+            Box<
+                dyn ::core::future::Future<
+                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
+                > + Send + 'static,
+            >,
+        >;
     }
 
     /// Dispatches protocol calls to a [`Server`].
@@ -118,7 +127,7 @@ pub mod hello_world {
                 }
                 let server = self.server.clone();
                 match method {
-                    0 => <S as Server>::say_hello(&*server, params),
+                    0 => <S as Server>::say_hello(server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
             })

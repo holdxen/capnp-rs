@@ -113,6 +113,34 @@ impl Cap {
         Ok(frames)
     }
 
+    /// Sends a call whose params carry capabilities, deriving the table from them.
+    ///
+    /// This is what generated code calls: the caller has a [`crate::Params`], which
+    /// already knows its capability table, so making it also spell out descriptors
+    /// states one fact twice — and the two can disagree. [`Self::call_with_caps`]
+    /// remains for callers that want to control the descriptors themselves.
+    ///
+    /// # Errors
+    /// Propagates frame-build errors, table violations, and export-table errors.
+    pub fn frames_for_params(
+        &self,
+        interface_id: u64,
+        method: u16,
+        params: &crate::Params,
+    ) -> Result<Vec<Arc<Vec<u8>>>> {
+        let question = self.connection.questions().allocate(true)?;
+        let descriptors = self.connection.describe_cap_table(params.cap_table())?;
+        let frame = wire::call_with_cap_table(
+            question,
+            self.export_id,
+            interface_id,
+            method,
+            params.bytes(),
+            &descriptors,
+        )?;
+        Ok(vec![frame])
+    }
+
     /// Sends a call and reports the question id it was given.
     ///
     /// The id is what a pipelined call names to address a capability that call will
@@ -256,7 +284,7 @@ impl Capability for Cap {
     ///
     /// [`crate::Params`] holds a [`crate::CapTable`], and each slot has to become a
     /// descriptor naming an export this side owns — a stateful step against the
-    /// connection's export table. [`Self::call_importing`] is that step, and this
+    /// connection's export table. [`Self::call_with_params`] is that step, and this
     /// forwards to it rather than duplicating the logic: a `Params` that carries
     /// capabilities must work here too, because a callee holding a callback will call
     /// it back through exactly this path.
@@ -266,57 +294,30 @@ impl Capability for Cap {
         method: u16,
         params: crate::Params,
     ) -> Pin<Box<dyn Future<Output = Result<crate::Results>> + Send + 'static>> {
-        Box::pin(async move { self.call_importing(interface_id, method, params).await })
+        Box::pin(async move { self.call_with_params(interface_id, method, params).await })
     }
 }
 
 impl Cap {
-    /// Sends a call whose params carry capabilities, waiting for the `Return`.
+    /// Sends a call whose params come as a [`crate::Params`], waiting for the `Return`.
     ///
-    /// ## What makes this different from `call`
-    ///
-    /// The params' indices address `Payload.capTable`, so each table slot has to become
-    /// a descriptor. Which descriptor depends on who hosts the capability:
-    ///
-    /// * A capability the *consumer* already holds — one this side imported from the
-    ///   peer — goes back as `receiverHosted`. Sending it as `senderHosted` would
-    ///   export a handle to a remote object, turning one hop into two.
-    /// * A locally implemented capability is exported here and named `senderHosted`.
-    ///
-    /// The distinction is not cosmetic: the two id spaces are different, so a
-    /// `receiverHosted` id read as a `senderHosted` one resolves to an unrelated object.
+    /// This is the form a caller that already built the payload should reach for: the
+    /// capability table is derived from the params, so nothing has to be spelled out
+    /// twice. A hand-written `CapDescriptor` list and a `CapTable` describing the same
+    /// slots are two statements of one fact, and they can disagree — the wire only
+    /// carries the first.
     ///
     /// # Errors
     /// - [`Error::BuildFailed`] when the frame cannot be built, or the peer answers with
     ///   an exception.
     /// - Propagates export-table errors.
-    pub async fn call_importing(
+    pub async fn call_with_params(
         &self,
         interface_id: u64,
         method: u16,
         params: crate::Params,
     ) -> Result<crate::Results> {
-        let mut descriptors = Vec::with_capacity(params.cap_table().len());
-        for index in 0..params.cap_table().len() {
-            let index = u32::try_from(index).map_err(|_| Error::BuildFailed("index too large"))?;
-            let Some(capability) = params.cap_table().get(index) else {
-                // A null descriptor is a legal table entry, so it stays in place.
-                descriptors.push(wire::CapDescriptor::None);
-                continue;
-            };
-            // A capability that is already an import from this same peer says so
-            // itself: exporting it would turn one hop into two, and the peer would see
-            // a new object rather than the one it already holds.
-            descriptors.push(capability.describe().unwrap_or_else(|| {
-                // Implemented locally, so it has to be exported here. A failure to
-                // export leaves a `none` slot rather than aborting the whole call:
-                // the callee sees "no capability" instead of a wrong object.
-                match self.connection.exports.export(capability.clone()) {
-                    Ok(id) => wire::CapDescriptor::SenderHosted(id),
-                    Err(_) => wire::CapDescriptor::None,
-                }
-            }));
-        }
+        let descriptors = self.connection.describe_cap_table(params.cap_table())?;
         self.call_blocking(interface_id, method, params.bytes(), &descriptors)
             .await
     }
@@ -476,6 +477,45 @@ impl Connection {
     /// Propagates the registry's lock error.
     pub fn register(&self, capability: Arc<dyn Capability>) -> Result<()> {
         self.registry.register(capability)
+    }
+
+    /// Exports `capability` so it can be sent to the peer, returning its descriptor.
+    ///
+    /// This is how an application hands the peer something to call: the descriptor goes
+    /// into a params or results capability table, and the peer's calls come back here.
+    /// Exporting is a stateful step — one entry in the export table per send — which is
+    /// why a caller that just wants to build params uses
+    /// [`CapTable::from_capabilities`](crate::CapTable::from_capabilities) plus
+    /// [`Cap::call_with_params`](Cap::call_with_params) instead of managing ids.
+    ///
+    /// The export lives until the peer releases it, so passing the same capability
+    /// twice yields two exports. Reusing one would confound two reference counts.
+    ///
+    /// # Errors
+    /// Propagates export-table errors.
+    pub fn share(&self, capability: Arc<dyn Capability>) -> Result<wire::CapDescriptor> {
+        self.describe_one(capability)
+    }
+
+    /// The descriptor for one capability, honouring its own self-description.
+    ///
+    /// A capability that answers [`Capability::describe`] is an import of the peer's own
+    /// object, so its descriptor names the peer's id and no export happens. Everything
+    /// else is exported and named as this side's.
+    fn describe_one(&self, capability: Arc<dyn Capability>) -> Result<wire::CapDescriptor> {
+        match capability.describe() {
+            Some(wire::CapDescriptor::ReceiverHosted(id)) => {
+                Ok(wire::CapDescriptor::ReceiverHosted(id))
+            }
+            // A capability that claims another form has no export id to back it; the
+            // only honest description of an import is `receiverHosted`.
+            Some(_) => Err(Error::BuildFailed(
+                "a capability may only describe itself as receiverHosted",
+            )),
+            None => Ok(wire::CapDescriptor::SenderHosted(
+                self.exports.export(capability)?,
+            )),
+        }
     }
 
     /// Opens a question and returns the `Bootstrap` frame to send.
@@ -814,6 +854,33 @@ impl Connection {
             .map_err(|_| Error::BuildFailed("outgoing queue is poisoned"))?
             .push(outcome.reply);
         Ok(())
+    }
+
+    /// The descriptors that send `table`'s entries to the peer.
+    ///
+    /// A `Capability::describe` answer is used verbatim — an import returned to its own
+    /// source must stay one hop away. Everything else is exported here, because the
+    /// peer needs an id it can call back on.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the export table's lock is poisoned.
+    fn describe_cap_table(&self, table: &crate::CapTable) -> Result<Vec<wire::CapDescriptor>> {
+        let mut descriptors = Vec::with_capacity(table.len());
+        for index in 0..table.len() {
+            let index = u32::try_from(index).map_err(|_| Error::BuildFailed("index too large"))?;
+            let Some(capability) = table.get(index) else {
+                // A null descriptor is a legal table entry, so it stays in place.
+                descriptors.push(wire::CapDescriptor::None);
+                continue;
+            };
+            // A failure to describe leaves a `none` slot rather than aborting the whole
+            // call: the callee sees "no capability" instead of a wrong object.
+            descriptors.push(
+                self.describe_one(capability)
+                    .unwrap_or(wire::CapDescriptor::None),
+            );
+        }
+        Ok(descriptors)
     }
 
     /// Advances parked calls and returns the replies that became ready.

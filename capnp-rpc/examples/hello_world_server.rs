@@ -13,6 +13,8 @@
 //! The hand-written version had the reply's group level wrong, which only appeared
 //! against the reference implementation.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use capnp::error::{Error, Result};
@@ -35,21 +37,32 @@ mod hello_world_capnp {
 struct HelloWorld;
 
 impl hello_world_capnp::hello_world::Server for HelloWorld {
-    fn say_hello(&self, params: Params) -> Result<Results> {
-        // `params`' root is `SayHelloParams`, which is what the generated reader expects.
-        let reader = params.reader()?;
-        let mut budget = Budget::new(1 << 20);
-        let root = reader.root(&mut budget)?;
-        let say_hello = hello_world_capnp::hello_world::say_hello_params::Reader { reader: root };
-        let name = read_name(say_hello, &mut budget)?;
+    /// Answers `sayHello`.
+    ///
+    /// The future form is what lets an implementation wait: a method that calls a
+    /// capability it was handed has to await the peer's answer, which arrives on another
+    /// frame. A synchronous `fn` would have to return before that answer existed.
+    fn say_hello(
+        self: Arc<Self>,
+        params: Params,
+    ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
+        Box::pin(async move {
+            // `params`' root is `SayHelloParams`, which is what the generated reader expects.
+            let reader = params.reader()?;
+            let mut budget = Budget::new(1 << 20);
+            let root = reader.root(&mut budget)?;
+            let say_hello =
+                hello_world_capnp::hello_world::say_hello_params::Reader { reader: root };
+            let name = read_name(say_hello, &mut budget)?;
 
-        // `SayHelloResults.reply` is a group, so the results root holds a pointer to
-        // `HelloReply`; the generated builder would express the same shape.
-        let builder = capnp::message::Builder::new_default();
-        let results = builder.init_root_struct(0, 1)?;
-        let reply = results.init_struct(0, 0, 1)?;
-        reply.set_text(0, &format!("Hello, {name}!"))?;
-        Results::new(Arc::new(builder.to_bytes()?))
+            // `SayHelloResults.reply` is a group, so the results root holds a pointer to
+            // `HelloReply`; the generated builder would express the same shape.
+            let builder = capnp::message::Builder::new_default();
+            let results = builder.init_root_struct(0, 1)?;
+            let reply = results.init_struct(0, 0, 1)?;
+            reply.set_text(0, &format!("Hello, {name}!"))?;
+            Results::new(Arc::new(builder.to_bytes()?))
+        })
     }
 }
 

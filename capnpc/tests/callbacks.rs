@@ -49,8 +49,12 @@ fn only_a_params_capability_gets_a_table_argument() {
         "params holding a callback need a table argument:\n{source}"
     );
     assert!(
-        source.contains("cap_table: &[::capnp_rpc::wire::CapDescriptor],"),
-        "the argument is a descriptor list, not a bare index:\n{source}"
+        source.contains("params: &::capnp_rpc::Params,"),
+        "the argument carries the capability table with the payload:\n{source}"
+    );
+    assert!(
+        source.contains("self.cap.frames_for_params(Self::TYPE_ID, 0, params)"),
+        "the call derives descriptors from the params rather than taking them twice:\n{source}"
     );
     assert!(
         !source.contains("pub fn ping_with_caps("),
