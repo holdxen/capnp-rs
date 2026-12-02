@@ -16,3 +16,10 @@ pub mod schema;
 /// Errors surfaced by the code generator.
 pub use capnp::error::Error;
 pub use capnp::error::Result;
+
+/// The compiler driver, re-exported at the crate root.
+///
+/// A `build.rs` calls `capnpc::CompilerCommand::new()`, which is where upstream users
+/// expect to find it. Leaving it only at `capnpc::command::CompilerCommand` means every
+/// migration needs a path edit that has nothing to do with the rewrite.
+pub use command::CompilerCommand;

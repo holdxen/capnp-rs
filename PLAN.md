@@ -1139,6 +1139,24 @@ list 那五处缺陷（§11.10.5）的根因是一条没有写下来的规则：
 读路径早有 `nesting_limit_bounds_pointer_chains` 一类测试，但 **copy 的多层 struct
 嵌套从未被测过**——而 copy 是 RPC 回传结果与 `unimplemented` 回显的必经路径。
 
+### 11.10.12 使用体验上的两处缺失（照上游模块清单核对）
+
+**`generated_code!` 宏**：生成代码不是手写的，不满足 workspace 提升的 lint，于是每个
+`mod` 都要自带一份相同的 `#[allow(...)]` 列表。上游用一行宏把这件事收在一处。已加：
+
+```
+capnp::generated_code!(pub mod thing_capnp);
+```
+
+**`capnpc::CompilerCommand` 的根导出**：它原在 `capnpc::command::CompilerCommand`，而
+上游的 `build.rs` 写的是 `capnpc::CompilerCommand::new()`。照上游写法迁移会得到一个
+与重写无关的路径错误。现在两者都能用。
+
+验证方式：`capnpc/tests/generated_code_macro.rs` 建一个真实的临时 crate——
+`build.rs` 跑 `capnpc`、`lib.rs` 用宏导入、`#[test]` 读写生成的 reader。这是唯一能
+证明宏可用的方式：它的 `include!(concat!(env!("OUT_DIR"), ...))` 只有带 build script
+的 crate 才有 `OUT_DIR`，doctest 里跑不了。
+
 ### 11.10.11 异步 packed 读（`capnp-futures`）
 
 上游有 `capnp-futures::serialize_packed`（817 行）；本实现之前只有未压缩的流式读，
