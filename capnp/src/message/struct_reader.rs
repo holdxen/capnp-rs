@@ -204,19 +204,23 @@ impl<'m, 'a> StructReader<'m, 'a> {
     /// Reads `field_index`-th data element of width `N`, or `None` when the field
     /// lies beyond the struct's data section (schema evolution: absent => default).
     fn data_field<const N: usize>(&self, field_index: usize) -> Option<[u8; N]> {
-        // One bounds check covers both "inside the data section" and "inside the
-        // segment", because the reader was validated at construction to fit its
-        // segment: any offset within `data_words` is necessarily within the segment.
-        // Multiplying `field_index` by a small constant cannot overflow before that
-        // comparison, since the comparison itself would fail first.
+        // One comparison covers both "inside the data section" and "inside the
+        // segment": the handle was validated at construction to fit its segment, so an
+        // offset within `data_words` is necessarily within the segment.
+        //
+        // The subtraction form (`section_bytes - offset`) rather than
+        // `offset + N <= section_bytes` is what lets the compiler fold the later
+        // slice index into the same comparison instead of repeating it. Saturating
+        // multiply keeps a huge `field_index` from wrapping before the check.
         let offset = field_index.saturating_mul(N);
         let section_bytes = self.body.data_words * BYTES_PER_WORD;
         if offset > section_bytes || section_bytes - offset < N {
             return None;
         }
         let start = self.body.word_index * BYTES_PER_WORD + offset;
-        // `start + N <= segment.len()` follows from the section check above plus the
-        // construction-time validation, but `get` keeps it honest either way.
+        // `start + N <= segment.len()` follows from the check above plus the
+        // construction-time validation. The slice index still bounds-checks, and that
+        // is deliberate: it is the single point where the guarantee comes from.
         self.segment.get(start..start + N)?.try_into().ok()
     }
 

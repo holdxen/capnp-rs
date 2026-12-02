@@ -10,13 +10,16 @@ pub mod sample {
 
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_id(self) -> u32 {
             self.reader.get_u32(0)
         }
         #[must_use]
+        #[inline]
         pub fn get_count(self) -> u64 {
             self.reader.get_u64(1)
         }
+        #[inline]
         pub fn get_name(
             self,
             budget: &mut capnp_rs::message::Budget,
@@ -24,6 +27,7 @@ pub mod sample {
             self.reader.get_text(0, budget)
         }
         #[must_use]
+        #[inline]
         pub fn has_name(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -38,11 +42,13 @@ pub mod sample_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }

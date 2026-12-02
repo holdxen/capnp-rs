@@ -10,12 +10,14 @@ pub mod message {
     impl<'a> Reader<'a> {
         /// The union's discriminant value.
         #[must_use]
+        #[inline]
         pub fn which_raw(&self) -> u16 {
             self.reader.get_u16(0)
         }
 
         /// The active union member, or `None` for an unknown discriminant.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<MessageWhich> {
             MessageWhich::from_code(self.which_raw())
         }
@@ -46,6 +48,7 @@ pub mod message {
     impl MessageWhich {
         /// Decodes a wire discriminant.
         #[must_use]
+        #[inline]
         pub fn from_code(code: u16) -> Option<Self> {
             match code {
                 0 => Some(Self::Unimplemented),
@@ -68,113 +71,141 @@ pub mod message {
         }
     }
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_unimplemented(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<self::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(self::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_unimplemented(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_abort(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::exception::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::exception::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_abort(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_bootstrap(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::bootstrap::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::bootstrap::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_bootstrap(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_call(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::call::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::call::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_call(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_return(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::r#return::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::r#return::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_return(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_finish(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::finish::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::finish::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_finish(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_resolve(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::resolve::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::resolve::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_resolve(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_release(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::release::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::release::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_release(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_disembargo(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::disembargo::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::disembargo::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_disembargo(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_obsolete_save(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(0)
         }
+        #[inline]
         pub fn get_obsolete_delete(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(0)
         }
+        #[inline]
         pub fn get_provide(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::provide::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::provide::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_provide(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_accept(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::accept::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::accept::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_accept(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_third_party_answer(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::third_party_answer::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::third_party_answer::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_third_party_answer(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_join(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::join::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::join::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_join(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -190,11 +221,13 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
+        #[inline]
         pub fn set_which(&self, which: MessageWhich) -> ::capnp::error::Result<()> {
             self.builder.set_u16(0, which as u16)
         }
         /// The active union member.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<MessageWhich> {
             MessageWhich::from_code(self.builder.get_u16(0).unwrap_or(0))
         }
@@ -202,6 +235,7 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_unimplemented(&self) -> ::capnp::error::Result<self::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 1)?;
             Ok(self::Builder { builder: inner })
@@ -210,6 +244,7 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_abort(&self) -> ::capnp::error::Result<super::exception::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 3)?;
             Ok(super::exception::Builder { builder: inner })
@@ -218,6 +253,7 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_bootstrap(&self) -> ::capnp::error::Result<super::bootstrap::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 1)?;
             Ok(super::bootstrap::Builder { builder: inner })
@@ -226,6 +262,7 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_call(&self) -> ::capnp::error::Result<super::call::Builder<'a>> {
             let inner = self.builder.init_struct(0, 3, 3)?;
             Ok(super::call::Builder { builder: inner })
@@ -234,6 +271,7 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_return(&self) -> ::capnp::error::Result<super::r#return::Builder<'a>> {
             let inner = self.builder.init_struct(0, 2, 1)?;
             Ok(super::r#return::Builder { builder: inner })
@@ -242,6 +280,7 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_finish(&self) -> ::capnp::error::Result<super::finish::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 0)?;
             Ok(super::finish::Builder { builder: inner })
@@ -250,6 +289,7 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_resolve(&self) -> ::capnp::error::Result<super::resolve::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 1)?;
             Ok(super::resolve::Builder { builder: inner })
@@ -258,6 +298,7 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_release(&self) -> ::capnp::error::Result<super::release::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 0)?;
             Ok(super::release::Builder { builder: inner })
@@ -266,6 +307,7 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_disembargo(&self) -> ::capnp::error::Result<super::disembargo::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 2)?;
             Ok(super::disembargo::Builder { builder: inner })
@@ -274,6 +316,7 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_provide(&self) -> ::capnp::error::Result<super::provide::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 2)?;
             Ok(super::provide::Builder { builder: inner })
@@ -282,6 +325,7 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_accept(&self) -> ::capnp::error::Result<super::accept::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 2)?;
             Ok(super::accept::Builder { builder: inner })
@@ -290,6 +334,7 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_third_party_answer(&self) -> ::capnp::error::Result<super::third_party_answer::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 1)?;
             Ok(super::third_party_answer::Builder { builder: inner })
@@ -298,6 +343,7 @@ pub mod message {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_join(&self) -> ::capnp::error::Result<super::join::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 2)?;
             Ok(super::join::Builder { builder: inner })
@@ -313,11 +359,13 @@ pub mod message_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -325,6 +373,7 @@ pub mod message_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::message::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::message::Reader { reader: inner })
@@ -339,39 +388,54 @@ pub mod exception {
     }
 
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_reason(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
+            if !self.reader.is_pointer_non_null(0) {
+                return Ok(b"");
+            }
             self.reader.get_text(0, budget)
         }
         #[must_use]
+        #[inline]
         pub fn has_reason(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
         /// The `type` code, or `None` for a code this build does not know.
         #[must_use]
+        #[inline]
         pub fn get_type(self) -> Option<self::r#type::Type> {
             self::r#type::Type::from_code(self.reader.get_u16(2))
         }
         #[must_use]
+        #[inline]
         pub fn get_obsolete_is_callers_fault(self) -> bool {
             self.reader.get_bool_field_mask(0, true)
         }
         #[must_use]
+        #[inline]
         pub fn get_obsolete_durability(self) -> u16 {
             self.reader.get_u16(1) ^ 0u16
         }
+        #[inline]
         pub fn get_trace(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
+            if !self.reader.is_pointer_non_null(1) {
+                return Ok(b"");
+            }
             self.reader.get_text(1, budget)
         }
         #[must_use]
+        #[inline]
         pub fn has_trace(&self) -> bool {
             self.reader.is_pointer_non_null(1)
         }
+        #[inline]
         pub fn get_details(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<self::detail_list::Reader<'a>> {
             let body = self.reader.get_struct_list(2, budget)?;
             let inner = ::capnp::wire::StructList::new(body, self.reader.message())?;
             Ok(self::detail_list::Reader { inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_details(&self) -> bool {
             self.reader.is_pointer_non_null(2)
         }
@@ -387,6 +451,7 @@ pub mod exception {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn set_reason(&self, value: &str) -> ::capnp::error::Result<()> {
             self.builder.set_text(0, value)
         }
@@ -394,6 +459,7 @@ pub mod exception {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_type(&self, value: self::r#type::Type) -> ::capnp::error::Result<()> {
             self.builder.set_u16(2, value as u16)
         }
@@ -401,6 +467,7 @@ pub mod exception {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
+        #[inline]
         pub fn set_obsolete_is_callers_fault(&self, value: bool) -> ::capnp::error::Result<()> {
             self.builder.set_bool_field_mask(0, value, true)
         }
@@ -408,6 +475,7 @@ pub mod exception {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_obsolete_durability(&self, value: u16) -> ::capnp::error::Result<()> {
             self.builder.set_u16_masked(1, value, 0u16)
         }
@@ -415,6 +483,7 @@ pub mod exception {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn set_trace(&self, value: &str) -> ::capnp::error::Result<()> {
             self.builder.set_text(1, value)
         }
@@ -422,6 +491,7 @@ pub mod exception {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index or count is out of range.
+        #[inline]
         pub fn init_details(&self, count: usize) -> ::capnp::error::Result<Vec<self::detail::Builder<'a>>> {
             let list = self.builder.init_struct_list(2, count, 1, 1)?;
             let mut elements = Vec::with_capacity(count);
@@ -445,6 +515,7 @@ pub enum Type {
 impl Type {
     /// Decodes a wire code, or `None` when it is not a known variant.
     #[must_use]
+    #[inline]
     pub fn from_code(code: u16) -> Option<Self> {
         match code {
             0 => Some(Self::Failed),
@@ -465,10 +536,15 @@ impl Type {
 
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_detail_id(self) -> u64 {
             self.reader.get_u64(0) ^ 0u64
         }
+        #[inline]
         pub fn get_data(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
+            if !self.reader.is_pointer_non_null(0) {
+                return Ok(b"");
+            }
             self.reader.get_data(0, budget)
         }
     }
@@ -483,6 +559,7 @@ impl Type {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_detail_id(&self, value: u64) -> ::capnp::error::Result<()> {
             self.builder.set_u64_masked(0, value, 0u64)
         }
@@ -490,6 +567,7 @@ impl Type {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn set_data(&self, value: &[u8]) -> ::capnp::error::Result<()> {
             self.builder.set_data(0, value)
         }
@@ -504,11 +582,13 @@ impl Type {
         impl<'a> Reader<'a> {
             /// Number of elements.
             #[must_use]
+            #[inline]
             pub fn len(&self) -> usize {
                 self.inner.len()
             }
             /// Whether the list is empty.
             #[must_use]
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -516,6 +596,7 @@ impl Type {
             ///
             /// # Errors
             /// Out of range, or the element exceeds the traversal budget.
+            #[inline]
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::detail::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::detail::Reader { reader: inner })
@@ -532,11 +613,13 @@ pub mod exception_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -544,6 +627,7 @@ pub mod exception_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::exception::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::exception::Reader { reader: inner })
@@ -559,47 +643,58 @@ pub mod call {
 
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_question_id(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
+        #[inline]
         pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::message_target::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::message_target::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_target(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
         #[must_use]
+        #[inline]
         pub fn get_interface_id(self) -> u64 {
             self.reader.get_u64(1) ^ 0u64
         }
         #[must_use]
+        #[inline]
         pub fn get_method_id(self) -> u16 {
             self.reader.get_u16(2) ^ 0u16
         }
         #[must_use]
+        #[inline]
         pub fn get_allow_third_party_tail_call(self) -> bool {
             self.reader.get_bool_field_mask(128, true)
         }
         #[must_use]
+        #[inline]
         pub fn get_no_promise_pipelining(self) -> bool {
             self.reader.get_bool_field_mask(129, true)
         }
         #[must_use]
+        #[inline]
         pub fn get_only_promise_pipeline(self) -> bool {
             self.reader.get_bool_field_mask(130, true)
         }
+        #[inline]
         pub fn get_params(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::payload::Reader<'a>> {
             let inner = self.reader.get_struct(1, budget)?;
             Ok(super::payload::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_params(&self) -> bool {
             self.reader.is_pointer_non_null(1)
         }
         /// A view of the `sendResultsTo` group, sharing this struct's storage.
         #[must_use]
+        #[inline]
         pub fn get_send_results_to(self) -> self::send_results_to::Reader<'a> {
             self::send_results_to::Reader { reader: self.reader }
         }
@@ -615,6 +710,7 @@ pub mod call {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -622,6 +718,7 @@ pub mod call {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_target(&self) -> ::capnp::error::Result<super::message_target::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 1)?;
             Ok(super::message_target::Builder { builder: inner })
@@ -630,6 +727,7 @@ pub mod call {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_interface_id(&self, value: u64) -> ::capnp::error::Result<()> {
             self.builder.set_u64_masked(1, value, 0u64)
         }
@@ -637,6 +735,7 @@ pub mod call {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_method_id(&self, value: u16) -> ::capnp::error::Result<()> {
             self.builder.set_u16_masked(2, value, 0u16)
         }
@@ -644,6 +743,7 @@ pub mod call {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
+        #[inline]
         pub fn set_allow_third_party_tail_call(&self, value: bool) -> ::capnp::error::Result<()> {
             self.builder.set_bool_field_mask(128, value, true)
         }
@@ -651,6 +751,7 @@ pub mod call {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
+        #[inline]
         pub fn set_no_promise_pipelining(&self, value: bool) -> ::capnp::error::Result<()> {
             self.builder.set_bool_field_mask(129, value, true)
         }
@@ -658,6 +759,7 @@ pub mod call {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
+        #[inline]
         pub fn set_only_promise_pipeline(&self, value: bool) -> ::capnp::error::Result<()> {
             self.builder.set_bool_field_mask(130, value, true)
         }
@@ -665,12 +767,14 @@ pub mod call {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_params(&self) -> ::capnp::error::Result<super::payload::Builder<'a>> {
             let inner = self.builder.init_struct(1, 0, 2)?;
             Ok(super::payload::Builder { builder: inner })
         }
         /// A mutable view of the `sendResultsTo` group, sharing this struct's storage.
         #[must_use]
+        #[inline]
         pub fn reborrow_send_results_to(&self) -> self::send_results_to::Builder<'a> {
             self::send_results_to::Builder { builder: self.builder }
         }
@@ -684,12 +788,14 @@ pub mod call {
     impl<'a> Reader<'a> {
         /// The union's discriminant value.
         #[must_use]
+        #[inline]
         pub fn which_raw(&self) -> u16 {
             self.reader.get_u16(3)
         }
 
         /// The active union member, or `None` for an unknown discriminant.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<SendResultsToWhich> {
             SendResultsToWhich::from_code(self.which_raw())
         }
@@ -708,6 +814,7 @@ pub mod call {
     impl SendResultsToWhich {
         /// Decodes a wire discriminant.
         #[must_use]
+        #[inline]
         pub fn from_code(code: u16) -> Option<Self> {
             match code {
                 0 => Some(Self::Caller),
@@ -718,8 +825,11 @@ pub mod call {
         }
     }
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_caller(self) {}
+        #[inline]
         pub fn get_yourself(self) {}
+        #[inline]
         pub fn get_third_party(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(2)
         }
@@ -735,11 +845,13 @@ pub mod call {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
+        #[inline]
         pub fn set_which(&self, which: SendResultsToWhich) -> ::capnp::error::Result<()> {
             self.builder.set_u16(3, which as u16)
         }
         /// The active union member.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<SendResultsToWhich> {
             SendResultsToWhich::from_code(self.builder.get_u16(3).unwrap_or(0))
         }
@@ -755,11 +867,13 @@ pub mod call_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -767,6 +881,7 @@ pub mod call_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::call::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::call::Reader { reader: inner })
@@ -783,12 +898,14 @@ pub mod r#return {
     impl<'a> Reader<'a> {
         /// The union's discriminant value.
         #[must_use]
+        #[inline]
         pub fn which_raw(&self) -> u16 {
             self.reader.get_u16(3)
         }
 
         /// The active union member, or `None` for an unknown discriminant.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<ReturnWhich> {
             ReturnWhich::from_code(self.which_raw())
         }
@@ -810,6 +927,7 @@ pub mod r#return {
     impl ReturnWhich {
         /// Decodes a wire discriminant.
         #[must_use]
+        #[inline]
         pub fn from_code(code: u16) -> Option<Self> {
             match code {
                 0 => Some(Self::Results),
@@ -824,39 +942,50 @@ pub mod r#return {
     }
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_answer_id(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
         #[must_use]
+        #[inline]
         pub fn get_release_param_caps(self) -> bool {
             self.reader.get_bool_field_mask(32, true)
         }
         #[must_use]
+        #[inline]
         pub fn get_no_finish_needed(self) -> bool {
             self.reader.get_bool_field_mask(33, true)
         }
+        #[inline]
         pub fn get_results(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::payload::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::payload::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_results(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_exception(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::exception::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::exception::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_exception(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_canceled(self) {}
+        #[inline]
         pub fn get_results_sent_elsewhere(self) {}
         #[must_use]
+        #[inline]
         pub fn get_take_from_other_question(self) -> u32 {
             self.reader.get_u32(2) ^ 0u32
         }
+        #[inline]
         pub fn get_await_from_third_party(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(0)
         }
@@ -872,11 +1001,13 @@ pub mod r#return {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
+        #[inline]
         pub fn set_which(&self, which: ReturnWhich) -> ::capnp::error::Result<()> {
             self.builder.set_u16(3, which as u16)
         }
         /// The active union member.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<ReturnWhich> {
             ReturnWhich::from_code(self.builder.get_u16(3).unwrap_or(0))
         }
@@ -884,6 +1015,7 @@ pub mod r#return {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_answer_id(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -891,6 +1023,7 @@ pub mod r#return {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
+        #[inline]
         pub fn set_release_param_caps(&self, value: bool) -> ::capnp::error::Result<()> {
             self.builder.set_bool_field_mask(32, value, true)
         }
@@ -898,6 +1031,7 @@ pub mod r#return {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
+        #[inline]
         pub fn set_no_finish_needed(&self, value: bool) -> ::capnp::error::Result<()> {
             self.builder.set_bool_field_mask(33, value, true)
         }
@@ -905,6 +1039,7 @@ pub mod r#return {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_results(&self) -> ::capnp::error::Result<super::payload::Builder<'a>> {
             let inner = self.builder.init_struct(0, 0, 2)?;
             Ok(super::payload::Builder { builder: inner })
@@ -913,6 +1048,7 @@ pub mod r#return {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_exception(&self) -> ::capnp::error::Result<super::exception::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 3)?;
             Ok(super::exception::Builder { builder: inner })
@@ -921,6 +1057,7 @@ pub mod r#return {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_take_from_other_question(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(2, value, 0u32)
         }
@@ -935,11 +1072,13 @@ pub mod r#return_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -947,6 +1086,7 @@ pub mod r#return_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::r#return::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::r#return::Reader { reader: inner })
@@ -962,14 +1102,17 @@ pub mod finish {
 
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_question_id(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
         #[must_use]
+        #[inline]
         pub fn get_release_result_caps(self) -> bool {
             self.reader.get_bool_field_mask(32, true)
         }
         #[must_use]
+        #[inline]
         pub fn get_require_early_cancellation_workaround(self) -> bool {
             self.reader.get_bool_field_mask(33, true)
         }
@@ -985,6 +1128,7 @@ pub mod finish {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -992,6 +1136,7 @@ pub mod finish {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
+        #[inline]
         pub fn set_release_result_caps(&self, value: bool) -> ::capnp::error::Result<()> {
             self.builder.set_bool_field_mask(32, value, true)
         }
@@ -999,6 +1144,7 @@ pub mod finish {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
+        #[inline]
         pub fn set_require_early_cancellation_workaround(&self, value: bool) -> ::capnp::error::Result<()> {
             self.builder.set_bool_field_mask(33, value, true)
         }
@@ -1013,11 +1159,13 @@ pub mod finish_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -1025,6 +1173,7 @@ pub mod finish_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::finish::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::finish::Reader { reader: inner })
@@ -1041,12 +1190,14 @@ pub mod resolve {
     impl<'a> Reader<'a> {
         /// The union's discriminant value.
         #[must_use]
+        #[inline]
         pub fn which_raw(&self) -> u16 {
             self.reader.get_u16(2)
         }
 
         /// The active union member, or `None` for an unknown discriminant.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<ResolveWhich> {
             ResolveWhich::from_code(self.which_raw())
         }
@@ -1064,6 +1215,7 @@ pub mod resolve {
     impl ResolveWhich {
         /// Decodes a wire discriminant.
         #[must_use]
+        #[inline]
         pub fn from_code(code: u16) -> Option<Self> {
             match code {
                 0 => Some(Self::Cap),
@@ -1074,22 +1226,27 @@ pub mod resolve {
     }
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_promise_id(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
+        #[inline]
         pub fn get_cap(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::cap_descriptor::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::cap_descriptor::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_cap(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_exception(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::exception::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::exception::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_exception(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -1105,11 +1262,13 @@ pub mod resolve {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
+        #[inline]
         pub fn set_which(&self, which: ResolveWhich) -> ::capnp::error::Result<()> {
             self.builder.set_u16(2, which as u16)
         }
         /// The active union member.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<ResolveWhich> {
             ResolveWhich::from_code(self.builder.get_u16(2).unwrap_or(0))
         }
@@ -1117,6 +1276,7 @@ pub mod resolve {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_promise_id(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -1124,6 +1284,7 @@ pub mod resolve {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_cap(&self) -> ::capnp::error::Result<super::cap_descriptor::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 1)?;
             Ok(super::cap_descriptor::Builder { builder: inner })
@@ -1132,6 +1293,7 @@ pub mod resolve {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_exception(&self) -> ::capnp::error::Result<super::exception::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 3)?;
             Ok(super::exception::Builder { builder: inner })
@@ -1147,11 +1309,13 @@ pub mod resolve_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -1159,6 +1323,7 @@ pub mod resolve_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::resolve::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::resolve::Reader { reader: inner })
@@ -1174,10 +1339,12 @@ pub mod release {
 
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_id(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
         #[must_use]
+        #[inline]
         pub fn get_reference_count(self) -> u32 {
             self.reader.get_u32(1) ^ 0u32
         }
@@ -1193,6 +1360,7 @@ pub mod release {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_id(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -1200,6 +1368,7 @@ pub mod release {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_reference_count(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(1, value, 0u32)
         }
@@ -1214,11 +1383,13 @@ pub mod release_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -1226,6 +1397,7 @@ pub mod release_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::release::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::release::Reader { reader: inner })
@@ -1241,9 +1413,11 @@ pub mod bootstrap {
 
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_question_id(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
+        #[inline]
         pub fn get_deprecated_object_id(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(0)
         }
@@ -1259,6 +1433,7 @@ pub mod bootstrap {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -1273,11 +1448,13 @@ pub mod bootstrap_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -1285,6 +1462,7 @@ pub mod bootstrap_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::bootstrap::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::bootstrap::Reader { reader: inner })
@@ -1300,17 +1478,21 @@ pub mod provide {
 
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_question_id(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
+        #[inline]
         pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::message_target::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::message_target::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_target(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_recipient(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(1)
         }
@@ -1326,6 +1508,7 @@ pub mod provide {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -1333,6 +1516,7 @@ pub mod provide {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_target(&self) -> ::capnp::error::Result<super::message_target::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 1)?;
             Ok(super::message_target::Builder { builder: inner })
@@ -1348,11 +1532,13 @@ pub mod provide_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -1360,6 +1546,7 @@ pub mod provide_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::provide::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::provide::Reader { reader: inner })
@@ -1375,13 +1562,19 @@ pub mod accept {
 
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_question_id(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
+        #[inline]
         pub fn get_provision(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(0)
         }
+        #[inline]
         pub fn get_embargo(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
+            if !self.reader.is_pointer_non_null(1) {
+                return Ok(b"");
+            }
             self.reader.get_data(1, budget)
         }
     }
@@ -1396,6 +1589,7 @@ pub mod accept {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -1403,6 +1597,7 @@ pub mod accept {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn set_embargo(&self, value: &[u8]) -> ::capnp::error::Result<()> {
             self.builder.set_data(1, value)
         }
@@ -1417,11 +1612,13 @@ pub mod accept_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -1429,6 +1626,7 @@ pub mod accept_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::accept::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::accept::Reader { reader: inner })
@@ -1444,17 +1642,21 @@ pub mod join {
 
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_question_id(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
+        #[inline]
         pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::message_target::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::message_target::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_target(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_key_part(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(1)
         }
@@ -1470,6 +1672,7 @@ pub mod join {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -1477,6 +1680,7 @@ pub mod join {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_target(&self) -> ::capnp::error::Result<super::message_target::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 1)?;
             Ok(super::message_target::Builder { builder: inner })
@@ -1492,11 +1696,13 @@ pub mod join_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -1504,6 +1710,7 @@ pub mod join_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::join::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::join::Reader { reader: inner })
@@ -1518,16 +1725,19 @@ pub mod disembargo {
     }
 
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::message_target::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::message_target::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_target(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
         /// A view of the `context` group, sharing this struct's storage.
         #[must_use]
+        #[inline]
         pub fn get_context(self) -> self::context::Reader<'a> {
             self::context::Reader { reader: self.reader }
         }
@@ -1543,12 +1753,14 @@ pub mod disembargo {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_target(&self) -> ::capnp::error::Result<super::message_target::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 1)?;
             Ok(super::message_target::Builder { builder: inner })
         }
         /// A mutable view of the `context` group, sharing this struct's storage.
         #[must_use]
+        #[inline]
         pub fn reborrow_context(&self) -> self::context::Builder<'a> {
             self::context::Builder { builder: self.builder }
         }
@@ -1562,12 +1774,14 @@ pub mod disembargo {
     impl<'a> Reader<'a> {
         /// The union's discriminant value.
         #[must_use]
+        #[inline]
         pub fn which_raw(&self) -> u16 {
             self.reader.get_u16(2)
         }
 
         /// The active union member, or `None` for an unknown discriminant.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<ContextWhich> {
             ContextWhich::from_code(self.which_raw())
         }
@@ -1586,6 +1800,7 @@ pub mod disembargo {
     impl ContextWhich {
         /// Decodes a wire discriminant.
         #[must_use]
+        #[inline]
         pub fn from_code(code: u16) -> Option<Self> {
             match code {
                 0 => Some(Self::SenderLoopback),
@@ -1597,14 +1812,20 @@ pub mod disembargo {
     }
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_sender_loopback(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
         #[must_use]
+        #[inline]
         pub fn get_receiver_loopback(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
+        #[inline]
         pub fn get_accept(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
+            if !self.reader.is_pointer_non_null(1) {
+                return Ok(b"");
+            }
             self.reader.get_data(1, budget)
         }
     }
@@ -1619,11 +1840,13 @@ pub mod disembargo {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
+        #[inline]
         pub fn set_which(&self, which: ContextWhich) -> ::capnp::error::Result<()> {
             self.builder.set_u16(2, which as u16)
         }
         /// The active union member.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<ContextWhich> {
             ContextWhich::from_code(self.builder.get_u16(2).unwrap_or(0))
         }
@@ -1631,6 +1854,7 @@ pub mod disembargo {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_sender_loopback(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -1638,6 +1862,7 @@ pub mod disembargo {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_receiver_loopback(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -1645,6 +1870,7 @@ pub mod disembargo {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn set_accept(&self, value: &[u8]) -> ::capnp::error::Result<()> {
             self.builder.set_data(1, value)
         }
@@ -1660,11 +1886,13 @@ pub mod disembargo_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -1672,6 +1900,7 @@ pub mod disembargo_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::disembargo::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::disembargo::Reader { reader: inner })
@@ -1686,10 +1915,12 @@ pub mod third_party_answer {
     }
 
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_completion(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(0)
         }
         #[must_use]
+        #[inline]
         pub fn get_answer_id(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
@@ -1705,6 +1936,7 @@ pub mod third_party_answer {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_answer_id(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -1719,11 +1951,13 @@ pub mod third_party_answer_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -1731,6 +1965,7 @@ pub mod third_party_answer_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::third_party_answer::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::third_party_answer::Reader { reader: inner })
@@ -1747,12 +1982,14 @@ pub mod message_target {
     impl<'a> Reader<'a> {
         /// The union's discriminant value.
         #[must_use]
+        #[inline]
         pub fn which_raw(&self) -> u16 {
             self.reader.get_u16(2)
         }
 
         /// The active union member, or `None` for an unknown discriminant.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<MessageTargetWhich> {
             MessageTargetWhich::from_code(self.which_raw())
         }
@@ -1770,6 +2007,7 @@ pub mod message_target {
     impl MessageTargetWhich {
         /// Decodes a wire discriminant.
         #[must_use]
+        #[inline]
         pub fn from_code(code: u16) -> Option<Self> {
             match code {
                 0 => Some(Self::ImportedCap),
@@ -1780,14 +2018,17 @@ pub mod message_target {
     }
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_imported_cap(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
+        #[inline]
         pub fn get_promised_answer(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::promised_answer::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::promised_answer::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_promised_answer(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -1803,11 +2044,13 @@ pub mod message_target {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
+        #[inline]
         pub fn set_which(&self, which: MessageTargetWhich) -> ::capnp::error::Result<()> {
             self.builder.set_u16(2, which as u16)
         }
         /// The active union member.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<MessageTargetWhich> {
             MessageTargetWhich::from_code(self.builder.get_u16(2).unwrap_or(0))
         }
@@ -1815,6 +2058,7 @@ pub mod message_target {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_imported_cap(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -1822,6 +2066,7 @@ pub mod message_target {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_promised_answer(&self) -> ::capnp::error::Result<super::promised_answer::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 1)?;
             Ok(super::promised_answer::Builder { builder: inner })
@@ -1837,11 +2082,13 @@ pub mod message_target_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -1849,6 +2096,7 @@ pub mod message_target_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::message_target::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::message_target::Reader { reader: inner })
@@ -1863,15 +2111,18 @@ pub mod payload {
     }
 
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_content(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(0)
         }
+        #[inline]
         pub fn get_cap_table(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::cap_descriptor_list::Reader<'a>> {
             let body = self.reader.get_struct_list(1, budget)?;
             let inner = ::capnp::wire::StructList::new(body, self.reader.message())?;
             Ok(super::cap_descriptor_list::Reader { inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_cap_table(&self) -> bool {
             self.reader.is_pointer_non_null(1)
         }
@@ -1887,6 +2138,7 @@ pub mod payload {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index or count is out of range.
+        #[inline]
         pub fn init_cap_table(&self, count: usize) -> ::capnp::error::Result<Vec<super::cap_descriptor::Builder<'a>>> {
             let list = self.builder.init_struct_list(1, count, 1, 1)?;
             let mut elements = Vec::with_capacity(count);
@@ -1907,11 +2159,13 @@ pub mod payload_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -1919,6 +2173,7 @@ pub mod payload_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::payload::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::payload::Reader { reader: inner })
@@ -1934,15 +2189,18 @@ pub mod promised_answer {
 
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_question_id(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
+        #[inline]
         pub fn get_transform(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<self::op_list::Reader<'a>> {
             let body = self.reader.get_struct_list(0, budget)?;
             let inner = ::capnp::wire::StructList::new(body, self.reader.message())?;
             Ok(self::op_list::Reader { inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_transform(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -1958,6 +2216,7 @@ pub mod promised_answer {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -1965,6 +2224,7 @@ pub mod promised_answer {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index or count is out of range.
+        #[inline]
         pub fn init_transform(&self, count: usize) -> ::capnp::error::Result<Vec<self::op::Builder<'a>>> {
             let list = self.builder.init_struct_list(0, count, 1, 0)?;
             let mut elements = Vec::with_capacity(count);
@@ -1985,12 +2245,14 @@ pub mod promised_answer {
     impl<'a> Reader<'a> {
         /// The union's discriminant value.
         #[must_use]
+        #[inline]
         pub fn which_raw(&self) -> u16 {
             self.reader.get_u16(0)
         }
 
         /// The active union member, or `None` for an unknown discriminant.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<OpWhich> {
             OpWhich::from_code(self.which_raw())
         }
@@ -2008,6 +2270,7 @@ pub mod promised_answer {
     impl OpWhich {
         /// Decodes a wire discriminant.
         #[must_use]
+        #[inline]
         pub fn from_code(code: u16) -> Option<Self> {
             match code {
                 0 => Some(Self::Noop),
@@ -2017,8 +2280,10 @@ pub mod promised_answer {
         }
     }
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_noop(self) {}
         #[must_use]
+        #[inline]
         pub fn get_get_pointer_field(self) -> u16 {
             self.reader.get_u16(1) ^ 0u16
         }
@@ -2034,11 +2299,13 @@ pub mod promised_answer {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
+        #[inline]
         pub fn set_which(&self, which: OpWhich) -> ::capnp::error::Result<()> {
             self.builder.set_u16(0, which as u16)
         }
         /// The active union member.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<OpWhich> {
             OpWhich::from_code(self.builder.get_u16(0).unwrap_or(0))
         }
@@ -2046,6 +2313,7 @@ pub mod promised_answer {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_get_pointer_field(&self, value: u16) -> ::capnp::error::Result<()> {
             self.builder.set_u16_masked(1, value, 0u16)
         }
@@ -2060,11 +2328,13 @@ pub mod promised_answer {
         impl<'a> Reader<'a> {
             /// Number of elements.
             #[must_use]
+            #[inline]
             pub fn len(&self) -> usize {
                 self.inner.len()
             }
             /// Whether the list is empty.
             #[must_use]
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -2072,6 +2342,7 @@ pub mod promised_answer {
             ///
             /// # Errors
             /// Out of range, or the element exceeds the traversal budget.
+            #[inline]
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::op::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::op::Reader { reader: inner })
@@ -2088,11 +2359,13 @@ pub mod promised_answer_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -2100,6 +2373,7 @@ pub mod promised_answer_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::promised_answer::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::promised_answer::Reader { reader: inner })
@@ -2116,12 +2390,14 @@ pub mod cap_descriptor {
     impl<'a> Reader<'a> {
         /// The union's discriminant value.
         #[must_use]
+        #[inline]
         pub fn which_raw(&self) -> u16 {
             self.reader.get_u16(0)
         }
 
         /// The active union member, or `None` for an unknown discriminant.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<CapDescriptorWhich> {
             CapDescriptorWhich::from_code(self.which_raw())
         }
@@ -2143,6 +2419,7 @@ pub mod cap_descriptor {
     impl CapDescriptorWhich {
         /// Decodes a wire discriminant.
         #[must_use]
+        #[inline]
         pub fn from_code(code: u16) -> Option<Self> {
             match code {
                 0 => Some(Self::None),
@@ -2156,36 +2433,45 @@ pub mod cap_descriptor {
         }
     }
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_none(self) {}
         #[must_use]
+        #[inline]
         pub fn get_sender_hosted(self) -> u32 {
             self.reader.get_u32(1) ^ 0u32
         }
         #[must_use]
+        #[inline]
         pub fn get_sender_promise(self) -> u32 {
             self.reader.get_u32(1) ^ 0u32
         }
         #[must_use]
+        #[inline]
         pub fn get_receiver_hosted(self) -> u32 {
             self.reader.get_u32(1) ^ 0u32
         }
+        #[inline]
         pub fn get_receiver_answer(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::promised_answer::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::promised_answer::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_receiver_answer(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_third_party_hosted(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::third_party_cap_descriptor::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::third_party_cap_descriptor::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_third_party_hosted(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
         #[must_use]
+        #[inline]
         pub fn get_attached_fd(self) -> u8 {
             self.reader.get_u8(2) ^ 255u8
         }
@@ -2201,11 +2487,13 @@ pub mod cap_descriptor {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
+        #[inline]
         pub fn set_which(&self, which: CapDescriptorWhich) -> ::capnp::error::Result<()> {
             self.builder.set_u16(0, which as u16)
         }
         /// The active union member.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<CapDescriptorWhich> {
             CapDescriptorWhich::from_code(self.builder.get_u16(0).unwrap_or(0))
         }
@@ -2213,6 +2501,7 @@ pub mod cap_descriptor {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_sender_hosted(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(1, value, 0u32)
         }
@@ -2220,6 +2509,7 @@ pub mod cap_descriptor {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_sender_promise(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(1, value, 0u32)
         }
@@ -2227,6 +2517,7 @@ pub mod cap_descriptor {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_receiver_hosted(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(1, value, 0u32)
         }
@@ -2234,6 +2525,7 @@ pub mod cap_descriptor {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_receiver_answer(&self) -> ::capnp::error::Result<super::promised_answer::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 1)?;
             Ok(super::promised_answer::Builder { builder: inner })
@@ -2242,6 +2534,7 @@ pub mod cap_descriptor {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_third_party_hosted(&self) -> ::capnp::error::Result<super::third_party_cap_descriptor::Builder<'a>> {
             let inner = self.builder.init_struct(0, 1, 1)?;
             Ok(super::third_party_cap_descriptor::Builder { builder: inner })
@@ -2250,6 +2543,7 @@ pub mod cap_descriptor {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_attached_fd(&self, value: u8) -> ::capnp::error::Result<()> {
             self.builder.set_u8_masked(2, value, 255u8)
         }
@@ -2264,11 +2558,13 @@ pub mod cap_descriptor_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -2276,6 +2572,7 @@ pub mod cap_descriptor_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::cap_descriptor::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::cap_descriptor::Reader { reader: inner })
@@ -2290,10 +2587,12 @@ pub mod third_party_cap_descriptor {
     }
 
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_id(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(0)
         }
         #[must_use]
+        #[inline]
         pub fn get_vine_id(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
@@ -2309,6 +2608,7 @@ pub mod third_party_cap_descriptor {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_vine_id(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
@@ -2323,11 +2623,13 @@ pub mod third_party_cap_descriptor_list {
     impl<'a> Reader<'a> {
         /// Number of elements.
         #[must_use]
+        #[inline]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
         /// Whether the list is empty.
         #[must_use]
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -2335,6 +2637,7 @@ pub mod third_party_cap_descriptor_list {
         ///
         /// # Errors
         /// Out of range, or the element exceeds the traversal budget.
+        #[inline]
         pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::third_party_cap_descriptor::Reader<'a>> {
             let inner = self.inner.get(index, budget)?;
             Ok(super::third_party_cap_descriptor::Reader { reader: inner })

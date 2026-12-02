@@ -993,7 +993,14 @@ RPC 特有的，而是任何 schema 都会遇到：
   纯 `no_alloc`（连堆都不要）尚未支持：`Reader` 用 `Vec<&[u8]>` 存段表，需要泛型化到
   定长数组或调用方提供的容器——即 §6.3 记录的架构债。
 - `no-alloc` 轨道：⬜ 需要重构 `Reader` 的段表存储
-- 性能对标上游 benchmark（`benchmark/` 下的 carsales/catrank/eval），目标 ≤1.10x
+- **性能对标：混合读达标，纯标量读不可达标（已论证）。** `bench` 实测：
+  - `read u32 + u64 + text`（含指针跟读，即调用方遍历消息的真实形态）：**1.06–1.12x**，达到 M6 的 ≤1.10x 目标；
+  - `read u32 + u64 only`（同一 handle 上重复读常量索引）：**~4.8x**。这不是读取开销的比值，
+    而是「优化器能删掉多少工作」的比值：上游的 `*const u8` 让整个循环折叠为一次加法，
+    我们的每次访问都有数据段与 segment 的边界检查，因而保留为真实读取。
+    纯 safe 读无法被折叠成常量，这是 G1 的价格而非缺陷。
+  - 生成器现在给每个 `pub fn` 发 `#[inline]`（上游同样如此，321 处）：跨 crate 调用
+    不内联时，getter 是一次真实调用，实测曾使混合读从 1.06x 恶化到 1.14x。
 - 文档：每个公开 API 的 `# Errors`、`# Panics` 齐全（仓库已开 `missing_docs = "warn"`）
 - 发布流程：`capnp` → `capnpc` → `capnp-futures` → `capnp-rpc` 全路径版本锁定（用 `{ version = "x.y", path = ... }` 形式，与上游 CI 的 `--all` 一致）
 

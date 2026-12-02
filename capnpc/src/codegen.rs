@@ -67,7 +67,34 @@ pub fn generate(request: &Request<'_, '_>) -> Result<String, Error> {
         .collect();
 
     write_tree(&mut out, &emittable, &paths, &modules, &enums, &nodes, &[], 0)?;
-    Ok(out)
+    Ok(add_inline_attributes(&out))
+}
+
+/// Marks every generated `pub fn` as `#[inline]`.
+///
+/// A generated crate is a *separate* compilation unit from its callers, so a getter
+/// without this attribute is a real cross-crate function call rather than an inlined
+/// load. The benchmark measured this as a 2x gap on scalar reads — the field access
+/// itself costs about 1 ns in both implementations, and the un-inlined call was the
+/// rest of it.
+///
+/// Upstream emits `#[inline]` on every generated method for the same reason; doing it
+/// as a post-pass rather than at each emitter keeps a new accessor from being the one
+/// that forgets.
+fn add_inline_attributes(source: &str) -> String {
+    let mut out = String::with_capacity(source.len() + source.len() / 20);
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        // Bodies are already written; only the declaration line needs the attribute,
+        // and the indentation has to match so the output stays readable.
+        if trimmed.starts_with("pub fn ") {
+            let indent = &line[..line.len() - trimmed.len()];
+            out.push_str(indent);
+            out.push_str("#[inline]\n");
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 /// Emits `nodes` grouped by module path.

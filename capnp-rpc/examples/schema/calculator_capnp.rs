@@ -10,11 +10,13 @@ pub mod calculator {
     impl Client {
         /// Wraps a capability the peer exported.
         #[must_use]
+        #[inline]
         pub fn new(cap: ::capnp_rpc::connection::Cap) -> Self {
             Self { cap }
         }
         /// The export id this client calls.
         #[must_use]
+        #[inline]
         pub fn export_id(&self) -> u32 {
             self.cap.export_id()
         }
@@ -31,6 +33,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
+        #[inline]
         pub fn evaluate(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 0, params)
         }
@@ -41,6 +44,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
+        #[inline]
         pub fn evaluate_with_question(&self, params: &[u8]) -> ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {
             self.cap.call_with_question(Self::TYPE_ID, 0, params)
         }
@@ -51,6 +55,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates parse errors, and a remote exception.
+        #[inline]
         pub fn take_evaluate(&self, frame: &[u8]) -> ::capnp::error::Result<::std::sync::Arc<Vec<u8>>> {
             self.cap.take_return(frame)
         }
@@ -65,6 +70,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
+        #[inline]
         pub fn def_function(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 1, params)
         }
@@ -75,6 +81,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
+        #[inline]
         pub fn def_function_with_question(&self, params: &[u8]) -> ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {
             self.cap.call_with_question(Self::TYPE_ID, 1, params)
         }
@@ -85,6 +92,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates parse errors, and a remote exception.
+        #[inline]
         pub fn take_def_function(&self, frame: &[u8]) -> ::capnp::error::Result<::std::sync::Arc<Vec<u8>>> {
             self.cap.take_return(frame)
         }
@@ -99,6 +107,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
+        #[inline]
         pub fn get_operator(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 2, params)
         }
@@ -109,6 +118,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
+        #[inline]
         pub fn get_operator_with_question(&self, params: &[u8]) -> ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {
             self.cap.call_with_question(Self::TYPE_ID, 2, params)
         }
@@ -119,6 +129,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates parse errors, and a remote exception.
+        #[inline]
         pub fn take_get_operator(&self, frame: &[u8]) -> ::capnp::error::Result<::std::sync::Arc<Vec<u8>>> {
             self.cap.take_return(frame)
         }
@@ -169,6 +180,7 @@ pub mod calculator {
     impl<S: Server> ServerDispatch<S> {
         /// A dispatcher for `server`, reporting `id` to the connection.
         #[must_use]
+        #[inline]
         pub fn new(server: ::std::sync::Arc<S>, id: u64) -> Self {
             Self { server, id }
         }
@@ -212,12 +224,14 @@ pub mod calculator {
     impl<'a> Reader<'a> {
         /// The union's discriminant value.
         #[must_use]
+        #[inline]
         pub fn which_raw(&self) -> u16 {
             self.reader.get_u16(4)
         }
 
         /// The active union member, or `None` for an unknown discriminant.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<ExpressionWhich> {
             ExpressionWhich::from_code(self.which_raw())
         }
@@ -237,6 +251,7 @@ pub mod calculator {
     impl ExpressionWhich {
         /// Decodes a wire discriminant.
         #[must_use]
+        #[inline]
         pub fn from_code(code: u16) -> Option<Self> {
             match code {
                 0 => Some(Self::Literal),
@@ -249,6 +264,7 @@ pub mod calculator {
     }
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_literal(self) -> f64 {
             self.reader.get_f64_masked(0, 0x0000000000000000u64)
         }
@@ -256,19 +272,23 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::NotACapability`] when the slot holds something else.
+        #[inline]
         pub fn get_previous_result(self) -> ::capnp::error::Result<u32> {
             self.reader.get_capability(0)
         }
         #[must_use]
+        #[inline]
         pub fn has_previous_result(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
         #[must_use]
+        #[inline]
         pub fn get_parameter(self) -> u32 {
             self.reader.get_u32(0) ^ 0u32
         }
         /// A view of the `call` group, sharing this struct's storage.
         #[must_use]
+        #[inline]
         pub fn get_call(self) -> self::call::Reader<'a> {
             self::call::Reader { reader: self.reader }
         }
@@ -284,11 +304,13 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
+        #[inline]
         pub fn set_which(&self, which: ExpressionWhich) -> ::capnp::error::Result<()> {
             self.builder.set_u16(4, which as u16)
         }
         /// The active union member.
         #[must_use]
+        #[inline]
         pub fn which(&self) -> Option<ExpressionWhich> {
             ExpressionWhich::from_code(self.builder.get_u16(4).unwrap_or(0))
         }
@@ -296,6 +318,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_literal(&self, value: f64) -> ::capnp::error::Result<()> {
             self.builder.set_f64_masked(0, value, 0x0000000000000000u64)
         }
@@ -303,6 +326,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn set_previous_result(&self, index: u32) -> ::capnp::error::Result<()> {
             self.builder.set_capability(0, index)
         }
@@ -310,11 +334,13 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_parameter(&self, value: u32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value, 0u32)
         }
         /// A mutable view of the `call` group, sharing this struct's storage.
         #[must_use]
+        #[inline]
         pub fn reborrow_call(&self) -> self::call::Builder<'a> {
             self::call::Builder { builder: self.builder }
         }
@@ -330,19 +356,23 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::NotACapability`] when the slot holds something else.
+        #[inline]
         pub fn get_function(self) -> ::capnp::error::Result<u32> {
             self.reader.get_capability(0)
         }
         #[must_use]
+        #[inline]
         pub fn has_function(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
+        #[inline]
         pub fn get_params(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::super::expression_list::Reader<'a>> {
             let body = self.reader.get_struct_list(1, budget)?;
             let inner = ::capnp::wire::StructList::new(body, self.reader.message())?;
             Ok(super::super::expression_list::Reader { inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_params(&self) -> bool {
             self.reader.is_pointer_non_null(1)
         }
@@ -358,6 +388,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn set_function(&self, index: u32) -> ::capnp::error::Result<()> {
             self.builder.set_capability(0, index)
         }
@@ -365,6 +396,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index or count is out of range.
+        #[inline]
         pub fn init_params(&self, count: usize) -> ::capnp::error::Result<Vec<super::Builder<'a>>> {
             let list = self.builder.init_struct_list(1, count, 2, 2)?;
             let mut elements = Vec::with_capacity(count);
@@ -386,11 +418,13 @@ pub mod calculator {
         impl<'a> Reader<'a> {
             /// Number of elements.
             #[must_use]
+            #[inline]
             pub fn len(&self) -> usize {
                 self.inner.len()
             }
             /// Whether the list is empty.
             #[must_use]
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -398,6 +432,7 @@ pub mod calculator {
             ///
             /// # Errors
             /// Out of range, or the element exceeds the traversal budget.
+            #[inline]
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::expression::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::expression::Reader { reader: inner })
@@ -412,11 +447,13 @@ pub mod calculator {
     }
 
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_expression(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::expression::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::expression::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_expression(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -432,6 +469,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_expression(&self) -> ::capnp::error::Result<super::expression::Builder<'a>> {
             let inner = self.builder.init_struct(0, 2, 2)?;
             Ok(super::expression::Builder { builder: inner })
@@ -447,11 +485,13 @@ pub mod calculator {
         impl<'a> Reader<'a> {
             /// Number of elements.
             #[must_use]
+            #[inline]
             pub fn len(&self) -> usize {
                 self.inner.len()
             }
             /// Whether the list is empty.
             #[must_use]
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -459,6 +499,7 @@ pub mod calculator {
             ///
             /// # Errors
             /// Out of range, or the element exceeds the traversal budget.
+            #[inline]
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::evaluate_params::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::evaluate_params::Reader { reader: inner })
@@ -475,11 +516,13 @@ pub mod calculator {
     impl Client {
         /// Wraps a capability the peer exported.
         #[must_use]
+        #[inline]
         pub fn new(cap: ::capnp_rpc::connection::Cap) -> Self {
             Self { cap }
         }
         /// The export id this client calls.
         #[must_use]
+        #[inline]
         pub fn export_id(&self) -> u32 {
             self.cap.export_id()
         }
@@ -496,6 +539,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
+        #[inline]
         pub fn read(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 0, params)
         }
@@ -506,6 +550,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
+        #[inline]
         pub fn read_with_question(&self, params: &[u8]) -> ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {
             self.cap.call_with_question(Self::TYPE_ID, 0, params)
         }
@@ -516,6 +561,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates parse errors, and a remote exception.
+        #[inline]
         pub fn take_read(&self, frame: &[u8]) -> ::capnp::error::Result<::std::sync::Arc<Vec<u8>>> {
             self.cap.take_return(frame)
         }
@@ -548,6 +594,7 @@ pub mod calculator {
     impl<S: Server> ServerDispatch<S> {
         /// A dispatcher for `server`, reporting `id` to the connection.
         #[must_use]
+        #[inline]
         pub fn new(server: ::std::sync::Arc<S>, id: u64) -> Self {
             Self { server, id }
         }
@@ -606,11 +653,13 @@ pub mod calculator {
             impl<'a> Reader<'a> {
                 /// Number of elements.
                 #[must_use]
+                #[inline]
                 pub fn len(&self) -> usize {
                     self.inner.len()
                 }
                 /// Whether the list is empty.
                 #[must_use]
+                #[inline]
                 pub fn is_empty(&self) -> bool {
                     self.inner.is_empty()
                 }
@@ -618,6 +667,7 @@ pub mod calculator {
                 ///
                 /// # Errors
                 /// Out of range, or the element exceeds the traversal budget.
+                #[inline]
                 pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::read_params::Reader<'a>> {
                     let inner = self.inner.get(index, budget)?;
                     Ok(super::read_params::Reader { reader: inner })
@@ -633,6 +683,7 @@ pub mod calculator {
 
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_value(self) -> f64 {
             self.reader.get_f64_masked(0, 0x0000000000000000u64)
         }
@@ -648,6 +699,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_value(&self, value: f64) -> ::capnp::error::Result<()> {
             self.builder.set_f64_masked(0, value, 0x0000000000000000u64)
         }
@@ -662,11 +714,13 @@ pub mod calculator {
             impl<'a> Reader<'a> {
                 /// Number of elements.
                 #[must_use]
+                #[inline]
                 pub fn len(&self) -> usize {
                     self.inner.len()
                 }
                 /// Whether the list is empty.
                 #[must_use]
+                #[inline]
                 pub fn is_empty(&self) -> bool {
                     self.inner.is_empty()
                 }
@@ -674,6 +728,7 @@ pub mod calculator {
                 ///
                 /// # Errors
                 /// Out of range, or the element exceeds the traversal budget.
+                #[inline]
                 pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::read_results::Reader<'a>> {
                     let inner = self.inner.get(index, budget)?;
                     Ok(super::read_results::Reader { reader: inner })
@@ -693,10 +748,12 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::NotACapability`] when the slot holds something else.
+        #[inline]
         pub fn get_value(self) -> ::capnp::error::Result<u32> {
             self.reader.get_capability(0)
         }
         #[must_use]
+        #[inline]
         pub fn has_value(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -712,6 +769,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn set_value(&self, index: u32) -> ::capnp::error::Result<()> {
             self.builder.set_capability(0, index)
         }
@@ -726,11 +784,13 @@ pub mod calculator {
         impl<'a> Reader<'a> {
             /// Number of elements.
             #[must_use]
+            #[inline]
             pub fn len(&self) -> usize {
                 self.inner.len()
             }
             /// Whether the list is empty.
             #[must_use]
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -738,6 +798,7 @@ pub mod calculator {
             ///
             /// # Errors
             /// Out of range, or the element exceeds the traversal budget.
+            #[inline]
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::evaluate_results::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::evaluate_results::Reader { reader: inner })
@@ -753,14 +814,17 @@ pub mod calculator {
 
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_param_count(self) -> i32 {
             (self.reader.get_u32(0) ^ 0u32) as i32
         }
+        #[inline]
         pub fn get_body(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::expression::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::expression::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_body(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -776,6 +840,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_param_count(&self, value: i32) -> ::capnp::error::Result<()> {
             self.builder.set_u32_masked(0, value as u32, 0u32)
         }
@@ -783,6 +848,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_body(&self) -> ::capnp::error::Result<super::expression::Builder<'a>> {
             let inner = self.builder.init_struct(0, 2, 2)?;
             Ok(super::expression::Builder { builder: inner })
@@ -798,11 +864,13 @@ pub mod calculator {
         impl<'a> Reader<'a> {
             /// Number of elements.
             #[must_use]
+            #[inline]
             pub fn len(&self) -> usize {
                 self.inner.len()
             }
             /// Whether the list is empty.
             #[must_use]
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -810,6 +878,7 @@ pub mod calculator {
             ///
             /// # Errors
             /// Out of range, or the element exceeds the traversal budget.
+            #[inline]
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::def_function_params::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::def_function_params::Reader { reader: inner })
@@ -826,11 +895,13 @@ pub mod calculator {
     impl Client {
         /// Wraps a capability the peer exported.
         #[must_use]
+        #[inline]
         pub fn new(cap: ::capnp_rpc::connection::Cap) -> Self {
             Self { cap }
         }
         /// The export id this client calls.
         #[must_use]
+        #[inline]
         pub fn export_id(&self) -> u32 {
             self.cap.export_id()
         }
@@ -847,6 +918,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
+        #[inline]
         pub fn call(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 0, params)
         }
@@ -857,6 +929,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
+        #[inline]
         pub fn call_with_question(&self, params: &[u8]) -> ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {
             self.cap.call_with_question(Self::TYPE_ID, 0, params)
         }
@@ -867,6 +940,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// Propagates parse errors, and a remote exception.
+        #[inline]
         pub fn take_call(&self, frame: &[u8]) -> ::capnp::error::Result<::std::sync::Arc<Vec<u8>>> {
             self.cap.take_return(frame)
         }
@@ -899,6 +973,7 @@ pub mod calculator {
     impl<S: Server> ServerDispatch<S> {
         /// A dispatcher for `server`, reporting `id` to the connection.
         #[must_use]
+        #[inline]
         pub fn new(server: ::std::sync::Arc<S>, id: u64) -> Self {
             Self { server, id }
         }
@@ -938,10 +1013,12 @@ pub mod calculator {
     }
 
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_params(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<::capnp::wire::ListBody> {
             self.reader.get_primitive_list(0, budget)
         }
         #[must_use]
+        #[inline]
         pub fn has_params(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -957,6 +1034,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index or count is out of range.
+        #[inline]
         pub fn init_params(&self, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
             self.builder.init_list(0, ::capnp::wire::ElementSize::EightBytes, count)
         }
@@ -971,11 +1049,13 @@ pub mod calculator {
             impl<'a> Reader<'a> {
                 /// Number of elements.
                 #[must_use]
+                #[inline]
                 pub fn len(&self) -> usize {
                     self.inner.len()
                 }
                 /// Whether the list is empty.
                 #[must_use]
+                #[inline]
                 pub fn is_empty(&self) -> bool {
                     self.inner.is_empty()
                 }
@@ -983,6 +1063,7 @@ pub mod calculator {
                 ///
                 /// # Errors
                 /// Out of range, or the element exceeds the traversal budget.
+                #[inline]
                 pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::call_params::Reader<'a>> {
                     let inner = self.inner.get(index, budget)?;
                     Ok(super::call_params::Reader { reader: inner })
@@ -998,6 +1079,7 @@ pub mod calculator {
 
     impl<'a> Reader<'a> {
         #[must_use]
+        #[inline]
         pub fn get_value(self) -> f64 {
             self.reader.get_f64_masked(0, 0x0000000000000000u64)
         }
@@ -1013,6 +1095,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_value(&self, value: f64) -> ::capnp::error::Result<()> {
             self.builder.set_f64_masked(0, value, 0x0000000000000000u64)
         }
@@ -1027,11 +1110,13 @@ pub mod calculator {
             impl<'a> Reader<'a> {
                 /// Number of elements.
                 #[must_use]
+                #[inline]
                 pub fn len(&self) -> usize {
                     self.inner.len()
                 }
                 /// Whether the list is empty.
                 #[must_use]
+                #[inline]
                 pub fn is_empty(&self) -> bool {
                     self.inner.is_empty()
                 }
@@ -1039,6 +1124,7 @@ pub mod calculator {
                 ///
                 /// # Errors
                 /// Out of range, or the element exceeds the traversal budget.
+                #[inline]
                 pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::call_results::Reader<'a>> {
                     let inner = self.inner.get(index, budget)?;
                     Ok(super::call_results::Reader { reader: inner })
@@ -1058,10 +1144,12 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::NotACapability`] when the slot holds something else.
+        #[inline]
         pub fn get_func(self) -> ::capnp::error::Result<u32> {
             self.reader.get_capability(0)
         }
         #[must_use]
+        #[inline]
         pub fn has_func(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -1077,6 +1165,7 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn set_func(&self, index: u32) -> ::capnp::error::Result<()> {
             self.builder.set_capability(0, index)
         }
@@ -1091,11 +1180,13 @@ pub mod calculator {
         impl<'a> Reader<'a> {
             /// Number of elements.
             #[must_use]
+            #[inline]
             pub fn len(&self) -> usize {
                 self.inner.len()
             }
             /// Whether the list is empty.
             #[must_use]
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -1103,6 +1194,7 @@ pub mod calculator {
             ///
             /// # Errors
             /// Out of range, or the element exceeds the traversal budget.
+            #[inline]
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::def_function_results::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::def_function_results::Reader { reader: inner })
@@ -1122,6 +1214,7 @@ pub enum Operator {
 impl Operator {
     /// Decodes a wire code, or `None` when it is not a known variant.
     #[must_use]
+    #[inline]
     pub fn from_code(code: u16) -> Option<Self> {
         match code {
             0 => Some(Self::Add),
@@ -1143,6 +1236,7 @@ impl Operator {
     impl<'a> Reader<'a> {
         /// The `op` code, or `None` for a code this build does not know.
         #[must_use]
+        #[inline]
         pub fn get_op(self) -> Option<super::operator::Operator> {
             super::operator::Operator::from_code(self.reader.get_u16(0))
         }
@@ -1158,6 +1252,7 @@ impl Operator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
+        #[inline]
         pub fn set_op(&self, value: super::operator::Operator) -> ::capnp::error::Result<()> {
             self.builder.set_u16(0, value as u16)
         }
@@ -1172,11 +1267,13 @@ impl Operator {
         impl<'a> Reader<'a> {
             /// Number of elements.
             #[must_use]
+            #[inline]
             pub fn len(&self) -> usize {
                 self.inner.len()
             }
             /// Whether the list is empty.
             #[must_use]
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -1184,6 +1281,7 @@ impl Operator {
             ///
             /// # Errors
             /// Out of range, or the element exceeds the traversal budget.
+            #[inline]
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::get_operator_params::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::get_operator_params::Reader { reader: inner })
@@ -1202,10 +1300,12 @@ impl Operator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::NotACapability`] when the slot holds something else.
+        #[inline]
         pub fn get_func(self) -> ::capnp::error::Result<u32> {
             self.reader.get_capability(0)
         }
         #[must_use]
+        #[inline]
         pub fn has_func(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -1221,6 +1321,7 @@ impl Operator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn set_func(&self, index: u32) -> ::capnp::error::Result<()> {
             self.builder.set_capability(0, index)
         }
@@ -1235,11 +1336,13 @@ impl Operator {
         impl<'a> Reader<'a> {
             /// Number of elements.
             #[must_use]
+            #[inline]
             pub fn len(&self) -> usize {
                 self.inner.len()
             }
             /// Whether the list is empty.
             #[must_use]
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -1247,6 +1350,7 @@ impl Operator {
             ///
             /// # Errors
             /// Out of range, or the element exceeds the traversal budget.
+            #[inline]
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::get_operator_results::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::get_operator_results::Reader { reader: inner })
@@ -1264,11 +1368,13 @@ pub mod hello_world {
     impl Client {
         /// Wraps a capability the peer exported.
         #[must_use]
+        #[inline]
         pub fn new(cap: ::capnp_rpc::connection::Cap) -> Self {
             Self { cap }
         }
         /// The export id this client calls.
         #[must_use]
+        #[inline]
         pub fn export_id(&self) -> u32 {
             self.cap.export_id()
         }
@@ -1285,6 +1391,7 @@ pub mod hello_world {
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
+        #[inline]
         pub fn say_hello(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 0, params)
         }
@@ -1295,6 +1402,7 @@ pub mod hello_world {
         ///
         /// # Errors
         /// Propagates frame-build and table errors.
+        #[inline]
         pub fn say_hello_with_question(&self, params: &[u8]) -> ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {
             self.cap.call_with_question(Self::TYPE_ID, 0, params)
         }
@@ -1305,6 +1413,7 @@ pub mod hello_world {
         ///
         /// # Errors
         /// Propagates parse errors, and a remote exception.
+        #[inline]
         pub fn take_say_hello(&self, frame: &[u8]) -> ::capnp::error::Result<::std::sync::Arc<Vec<u8>>> {
             self.cap.take_return(frame)
         }
@@ -1337,6 +1446,7 @@ pub mod hello_world {
     impl<S: Server> ServerDispatch<S> {
         /// A dispatcher for `server`, reporting `id` to the connection.
         #[must_use]
+        #[inline]
         pub fn new(server: ::std::sync::Arc<S>, id: u64) -> Self {
             Self { server, id }
         }
@@ -1376,6 +1486,7 @@ pub mod hello_world {
     }
 
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_name(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
             if !self.reader.is_pointer_non_null(0) {
                 return Ok(b"");
@@ -1383,6 +1494,7 @@ pub mod hello_world {
             self.reader.get_text(0, budget)
         }
         #[must_use]
+        #[inline]
         pub fn has_name(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -1398,6 +1510,7 @@ pub mod hello_world {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn set_name(&self, value: &str) -> ::capnp::error::Result<()> {
             self.builder.set_text(0, value)
         }
@@ -1412,11 +1525,13 @@ pub mod hello_world {
         impl<'a> Reader<'a> {
             /// Number of elements.
             #[must_use]
+            #[inline]
             pub fn len(&self) -> usize {
                 self.inner.len()
             }
             /// Whether the list is empty.
             #[must_use]
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -1424,6 +1539,7 @@ pub mod hello_world {
             ///
             /// # Errors
             /// Out of range, or the element exceeds the traversal budget.
+            #[inline]
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::hello_request::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::hello_request::Reader { reader: inner })
@@ -1438,11 +1554,13 @@ pub mod hello_world {
     }
 
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_request(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::hello_request::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::hello_request::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_request(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -1458,6 +1576,7 @@ pub mod hello_world {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_request(&self) -> ::capnp::error::Result<super::hello_request::Builder<'a>> {
             let inner = self.builder.init_struct(0, 0, 1)?;
             Ok(super::hello_request::Builder { builder: inner })
@@ -1473,11 +1592,13 @@ pub mod hello_world {
         impl<'a> Reader<'a> {
             /// Number of elements.
             #[must_use]
+            #[inline]
             pub fn len(&self) -> usize {
                 self.inner.len()
             }
             /// Whether the list is empty.
             #[must_use]
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -1485,6 +1606,7 @@ pub mod hello_world {
             ///
             /// # Errors
             /// Out of range, or the element exceeds the traversal budget.
+            #[inline]
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::say_hello_params::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::say_hello_params::Reader { reader: inner })
@@ -1499,6 +1621,7 @@ pub mod hello_world {
     }
 
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_message(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
             if !self.reader.is_pointer_non_null(0) {
                 return Ok(b"");
@@ -1506,6 +1629,7 @@ pub mod hello_world {
             self.reader.get_text(0, budget)
         }
         #[must_use]
+        #[inline]
         pub fn has_message(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -1521,6 +1645,7 @@ pub mod hello_world {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn set_message(&self, value: &str) -> ::capnp::error::Result<()> {
             self.builder.set_text(0, value)
         }
@@ -1535,11 +1660,13 @@ pub mod hello_world {
         impl<'a> Reader<'a> {
             /// Number of elements.
             #[must_use]
+            #[inline]
             pub fn len(&self) -> usize {
                 self.inner.len()
             }
             /// Whether the list is empty.
             #[must_use]
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -1547,6 +1674,7 @@ pub mod hello_world {
             ///
             /// # Errors
             /// Out of range, or the element exceeds the traversal budget.
+            #[inline]
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::hello_reply::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::hello_reply::Reader { reader: inner })
@@ -1561,11 +1689,13 @@ pub mod hello_world {
     }
 
     impl<'a> Reader<'a> {
+        #[inline]
         pub fn get_reply(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::hello_reply::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
             Ok(super::hello_reply::Reader { reader: inner })
         }
         #[must_use]
+        #[inline]
         pub fn has_reply(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
@@ -1581,6 +1711,7 @@ pub mod hello_world {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        #[inline]
         pub fn init_reply(&self) -> ::capnp::error::Result<super::hello_reply::Builder<'a>> {
             let inner = self.builder.init_struct(0, 0, 1)?;
             Ok(super::hello_reply::Builder { builder: inner })
@@ -1596,11 +1727,13 @@ pub mod hello_world {
         impl<'a> Reader<'a> {
             /// Number of elements.
             #[must_use]
+            #[inline]
             pub fn len(&self) -> usize {
                 self.inner.len()
             }
             /// Whether the list is empty.
             #[must_use]
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -1608,6 +1741,7 @@ pub mod hello_world {
             ///
             /// # Errors
             /// Out of range, or the element exceeds the traversal budget.
+            #[inline]
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::say_hello_results::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::say_hello_results::Reader { reader: inner })
