@@ -92,14 +92,14 @@ pub fn copy_object_as_root(
         return Err(Error::NotACapability);
     }
 
-    let target = wire::follow(src, segment_id, ptr_word)?;
-    let describing = if raw.kind() == Kind::Far {
-        Pointer::decode(src.word(target.tag_segment_id, target.tag_word_index)?)
-    } else {
-        raw
-    };
+    let (target, describing) = resolve_described(src, segment_id, ptr_word, raw)?;
 
     match describing.kind() {
+        // A root struct takes its *own* size from the object, not from a slot, so it
+        // cannot go through `emit_described`'s `init_struct(slot, ..)` path: there is no
+        // slot, and `init_root_struct` has to be told the shape directly. That is the
+        // whole reason this arm is spelled out — the charge and body copy below must
+        // stay in step with `emit_described`, and a test covers both paths' accounting.
         Kind::Struct => {
             budget.descend()?;
             let data_words = describing.struct_data_words();
@@ -119,6 +119,8 @@ pub fn copy_object_as_root(
             )
         }
         Kind::List => {
+            // A list needs one pointer slot at the root, and its body shape is decided
+            // by the list itself — so the shared emitter can do this part.
             budget.descend()?;
             let root = dst.init_root_struct(0, 1)?;
             let size = describing.list_element_size();
@@ -130,6 +132,91 @@ pub fn copy_object_as_root(
         }
         Kind::Other | Kind::Far => Err(Error::NotACapability),
     }
+}
+
+/// Emits an already-resolved object into a destination struct slot.
+///
+/// The caller has already resolved `describing` and reserved the destination word, so
+/// this is the part that differs not at all between a message root and a nested field:
+/// a struct copies its body, a list dispatches on its element size. Both entry points
+/// (root and field) used to spell this out separately, which is how the struct-body
+/// charge came to be written twice and tested once.
+///
+/// # Errors
+/// Out-of-bounds and limit errors from the copy.
+fn emit_described(
+    dst: &StructBuilder<'_>,
+    slot: usize,
+    src: &Reader<'_>,
+    target: wire::Target,
+    describing: Pointer,
+    budget: &mut Budget,
+) -> Result<()> {
+    match describing.kind() {
+        Kind::Struct => {
+            budget.descend()?;
+            let data_words = describing.struct_data_words();
+            let pointer_count = describing.struct_pointer_count();
+            budget.charge(data_words + pointer_count)?;
+            let child = dst.init_struct(slot, data_words, pointer_count)?;
+            copy_struct_body(
+                &child,
+                src,
+                StructBody {
+                    segment_id: target.segment_id,
+                    word_index: target.word_index,
+                    data_words,
+                    pointer_count,
+                },
+                budget,
+            )
+        }
+        Kind::List => {
+            budget.descend()?;
+            let size = describing.list_element_size();
+            if size == ElementSize::InlineComposite {
+                copy_struct_list(dst, slot, src, &target, budget)
+            } else {
+                copy_plain_list(dst, slot, src, &target, describing, budget)
+            }
+        }
+        Kind::Other => Err(Error::NotACapability),
+        Kind::Far => Err(Error::OutOfBounds),
+    }
+}
+
+/// Resolves the object a pointer describes, returning its body and the pointer that
+/// describes it.
+///
+/// ## Why the describing pointer is not just the slot's pointer
+///
+/// [`wire::follow`] resolves far pointers and returns the *location* of the described
+/// body, but for an inline-composite list that location is the body's tag — itself a
+/// struct pointer. Reading the kind from there would copy every struct list as a single
+/// struct. The pointer that says "this is a list" is the original slot pointer, or for a
+/// far pointer the landing pad's, so the two are resolved separately here.
+///
+/// This lives in one place because three entry points (root copy, field copy, nested
+/// element copy) need the identical rule, and a version written per call site is how a
+/// double-far list once got copied as a struct in only one of them.
+///
+/// # Errors
+/// Out-of-bounds, invalid-pointer, and limit errors from `follow`.
+fn resolve_described(
+    src: &Reader<'_>,
+    segment_id: usize,
+    ptr_word: usize,
+    raw: Pointer,
+) -> Result<(wire::Target, Pointer)> {
+    let target = wire::follow(src, segment_id, ptr_word)?;
+    let describing = if raw.kind() == Kind::Far {
+        // The landing pad carries the description for a far pointer; `follow` already
+        // validated that it exists and reported its coordinates.
+        Pointer::decode(src.word(target.tag_segment_id, target.tag_word_index)?)
+    } else {
+        raw
+    };
+    Ok((target, describing))
 }
 
 /// Copies one pointer word's object into `dst` slot `slot`.
@@ -169,58 +256,8 @@ fn copy_pointer(
         return Ok(());
     }
 
-    // `follow` resolves far pointers and validates the described body's bounds. It
-    // returns the *describing* pointer, which for an inline-composite list is the
-    // body's tag — a struct pointer. The pointer that says "this is a list" is the
-    // original one (or, for a far pointer, the landing pad's), so the kind has to
-    // come from there or every struct list would be copied as a struct.
-    let target = wire::follow(src, segment_id, ptr_word)?;
-    let describing = Pointer::decode(src.word(segment_id, ptr_word)?);
-    let describing = if describing.kind() == Kind::Far {
-        // `follow` returns the landing pad for a single far pointer; that pad is the
-        // describing pointer and keeps the list kind.
-        Pointer::decode(src.word(target.tag_segment_id, target.tag_word_index)?)
-    } else {
-        describing
-    };
-
-    match describing.kind() {
-        Kind::Struct => {
-            budget.descend()?;
-            let data_words = describing.struct_data_words();
-            let pointer_count = describing.struct_pointer_count();
-            budget.charge(data_words + pointer_count)?;
-
-            // The declared shape is reproduced exactly: a copy that trimmed it would
-            // change what the receiver can read.
-            let child = dst.init_struct(slot, data_words, pointer_count)?;
-            copy_struct_body(
-                &child,
-                src,
-                StructBody {
-                    segment_id: target.segment_id,
-                    word_index: target.word_index,
-                    data_words,
-                    pointer_count,
-                },
-                budget,
-            )
-        }
-        Kind::List => {
-            budget.descend()?;
-            let size = describing.list_element_size();
-            if size == ElementSize::InlineComposite {
-                copy_struct_list(dst, slot, src, &target, budget)
-            } else {
-                copy_plain_list(dst, slot, src, &target, describing, budget)
-            }
-        }
-        Kind::Other => {
-            // Unreachable: the capability case was handled above.
-            Err(Error::NotACapability)
-        }
-        Kind::Far => Err(Error::OutOfBounds),
-    }
+    let (target, describing) = resolve_described(src, segment_id, ptr_word, raw)?;
+    emit_described(dst, slot, src, target, describing, budget)
 }
 
 /// Copies a struct body: data words verbatim, then each pointer slot.
@@ -732,6 +769,36 @@ mod tests {
             13,
             "a 3-word struct with no pointers must charge exactly 3"
         );
+    }
+
+    /// The root-copy path charges for the struct body too, and for the same amount.
+    ///
+    /// `copy_object_as_root` spells out its struct arm rather than going through
+    /// `emit_described` (a root struct's shape comes from the object, not a slot), so the
+    /// two paths' accounting can drift apart. This pins the root path to the same
+    /// rule the field path is tested against.
+    #[test]
+    fn copying_an_object_as_a_root_charges_the_same() {
+        let builder = Builder::new_default();
+        builder.init_root_struct(3, 0).unwrap();
+        let src_bytes = builder.to_bytes().unwrap();
+        let src = Reader::new(&src_bytes).unwrap();
+
+        let mut budget = Budget::new(16);
+        let dst = Builder::new_default();
+        copy_object_as_root(&dst, &src, 0, 0, &mut budget).expect("the copy succeeds");
+        assert_eq!(
+            budget.remaining(),
+            13,
+            "a 3-word struct must charge exactly 3 on the root path as well"
+        );
+
+        // The copied root is a struct of the source's shape.
+        let dst_bytes = dst.to_bytes().unwrap();
+        let dst = Reader::new(&dst_bytes).unwrap();
+        let mut read = Budget::new(64);
+        let root = dst.root(&mut read).unwrap();
+        assert_eq!(root.data_size_words(), 3);
     }
 
     #[test]

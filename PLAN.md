@@ -20,7 +20,7 @@
 | 读侧 `Send + Sync` | 编译期断言覆盖全部公开读句柄；多线程共享读有测试 |
 | 零拷贝读取 | text / data / u8 list 直接返回 segment 切片，不分配 |
 | wire 格式互通 | **与 C++ 官方向两个方向都跑通** `Hello, Rust!`；8 个 C++ 布局字节级对照测试 |
-| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 95 个测试） |
+| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 96 个测试） |
 | RPC | level 1 完整，含 `Resolve`/`senderPromise`、pipelining、双向 capability、参数回调、tail call |
 | 代码生成 | reader / builder / client / server + `capnp` 插件 + `generated_code!` 宏，真实 schema 全绿 |
 | `no_std` | `no_std + alloc` 与纯 `no_alloc` 读侧两条轨道都通过 |
@@ -1320,6 +1320,32 @@ let describing = if describing.kind() == Kind::Far {
 空 struct 自指那条最终**没有写测试**，原因记在代码里：非自指的空 struct 不推进 `next_word`，
 `check` 收尾的「遍历必须消费完整段」条件在任何段长下都会拒绝它。所以把规则改成 `Ok(true)`
 不产生可观测差异——这是**等价变异**，不是测试缺口。区分这两者是变异测试的核心价值。
+
+### 11.6.11 收敛重复的 wire 编码
+
+三轮反向检查共发现四处「同一段逻辑在两三个入口各写一遍」，每次都导致「修了一处、漏了
+另一处」的测试盲区。这一轮把它收敛掉一部分：
+
+| 位置 | 处理 |
+|---|---|
+| inline-composite tag 编码（2 处） | 上轮已收敛为 `write_inline_composite_tag` |
+| `{select}` 发射（2 处） | **保留**：两个分支语义不同（struct 元素 / primitive 元素），必须各发一次 |
+| 指针解析（`follow` + far 分支，2 处） | 收敛为 `resolve_described` |
+| list 分支 + 计费（2 处） | 收敛为 `emit_described` |
+| struct 分支的计费（2 处） | **保留**：根 struct 的尺寸由对象自身决定 |
+
+保留的两处都不是懒惰：`{select}` 的两处对应生成代码里两个真的不同的分支；struct 根的
+`init_root_struct(data_words, pointer_count)` 与字段的 `init_struct(slot, ..)` 是两种
+不同的分配操作——用闭包参数化能统一，但会引入 `StructBody<'_>` 的生命周期参数并让调用
+处变难读，收益不抵成本。这一处改为**加注释说明为何必须分开**，并补一条测试覆盖它的计费，
+让「分开」变成有据可查的决定而不是疏漏。
+
+顺带修掉一处真实的冗余：`copy_pointer` 把指针 word 读了**两次**（一次存 `raw`，一次重读
+`describing`）。`resolve_described` 接收 `raw` 后第二次读消失。
+
+**验证**：收敛后一处变异即可命中所有调用方（此前需要分开变异两处）。两条计费路径各自的
+变异仍分别被测试抓到——`a_bare_struct_charges_exactly_its_own_words`（字段路径）与
+`copying_an_object_as_a_root_charges_the_same`（根路径）。
 
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
