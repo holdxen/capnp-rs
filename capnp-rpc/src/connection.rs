@@ -49,8 +49,7 @@ pub struct Connection {
     pipeline: PipelineTable,
     /// Calls whose futures are still running.
     tasks: crate::tasks::TaskTable,
-    /// Replies that became ready while another frame was being handled.
-    done: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+
     /// The capability a `Bootstrap` returns.
     bootstrap: Option<Arc<dyn Capability>>,
     /// Locally available capabilities, consulted when a `Call` names an export.
@@ -466,7 +465,7 @@ impl Connection {
             exports: ExportTable::new(),
             pipeline: PipelineTable::new(),
             tasks: crate::tasks::TaskTable::new(),
-            done: Arc::new(Mutex::new(Vec::new())),
+
             bootstrap,
             registry: Registry::new(),
             outbound: Arc::new(Mutex::new(Vec::new())),
@@ -848,13 +847,11 @@ impl Connection {
             }
             return Ok(());
         }
-        self.done
-            .lock()
-            .map_err(|_| Error::BuildFailed("outgoing queue is poisoned"))?
-            .push(outcome.reply);
-        // The transport may be waiting on `next_outbound`; nothing else would wake it,
-        // because this reply was produced by a task, not by an inbound frame.
-        self.wake.notify_waiters();
+        // One queue for everything the connection wants sent. Keeping replies in a
+        // second queue meant `next_outbound` had to drain both and could still miss
+        // one; there is no reason for the split — a reply and a callback's call go to
+        // the same place.
+        self.queue_outbound(outcome.reply)?;
         Ok(())
     }
 
@@ -959,18 +956,14 @@ impl Connection {
     ///   answer id is no longer open.
     pub fn poll_tasks(&self) -> Result<Vec<Arc<Vec<u8>>>> {
         // Calls now run in their own tokio tasks, so there is nothing to advance here.
-        // What they produced is already queued; the transport takes it.
-        let mut out = Vec::new();
-        if let Ok(mut queued) = self.done.lock() {
-            out.append(&mut queued);
-        }
-        if let Ok(mut queued) = self.outbound.lock() {
-            out.append(&mut queued);
-        }
-        if !out.is_empty() {
+        // What they produced is already queued; this only empties the queue.
+        let queued = self.take_outbound()?;
+        if !queued.is_empty() {
+            // A waiter that registered before this drain would otherwise sleep on: the
+            // notification it wants was for these frames.
             self.wake.notify_waiters();
         }
-        Ok(out)
+        Ok(queued)
     }
 
     /// Takes the frames `Capability::call` queued, without advancing any task.
@@ -1001,9 +994,20 @@ impl Connection {
             // Registering before checking is what makes this race-free: a frame queued
             // between the check and the await would otherwise be waited on forever.
             let notified = self.wake.notified();
-            let queued = self.poll_tasks().ok()?;
-            if let Some(frame) = queued.into_iter().next() {
-                return Some(frame);
+            let mut queued = self.poll_tasks().ok()?;
+            if !queued.is_empty() {
+                // Only the first goes out now. The rest go back to the front of the
+                // queue: a drain that produced three frames used to send one and drop
+                // two, which is why a burst of answers could stall a connection.
+                let first = queued.remove(0);
+                if !queued.is_empty() {
+                    self.outbound
+                        .lock()
+                        .map_err(|_| Error::BuildFailed("outbound queue is poisoned"))
+                        .ok()?
+                        .splice(0..0, queued);
+                }
+                return Some(first);
             }
             notified.await;
         }
@@ -2681,5 +2685,70 @@ mod tests {
             let err = connection.capability(0).take_return(&frame).unwrap_err();
             assert_eq!(err, expected, "recurring={recurring} maps to {expected:?}");
         }
+    }
+
+    /// A burst of queued frames is delivered one at a time, not sampled.
+    ///
+    /// `next_outbound` takes a single frame per call, so its drain has to put the rest
+    /// back. It used to take the first and drop the others, which is invisible in tests
+    /// that queue one frame at a time and fatal in a burst — a server answering several
+    /// pipelined calls at once would send one and silently lose the rest.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_burst_of_frames_is_delivered_in_order() {
+        let connection = Connection::new(None);
+        let mut expected = Vec::new();
+        for value in 0..5u32 {
+            let frame = wire::results_return(
+                1,
+                &{
+                    let builder = capnp::message::Builder::new_default();
+                    let root = builder.init_root_struct(1, 0).unwrap();
+                    root.set_u32(0, value).unwrap();
+                    builder.to_bytes().unwrap()
+                },
+                &[],
+            )
+            .unwrap();
+            connection.queue_outbound(frame.clone()).unwrap();
+            expected.push(frame);
+        }
+
+        for (index, want) in expected.iter().enumerate() {
+            let got = connection
+                .next_outbound()
+                .await
+                .expect("the frame is still queued");
+            assert_eq!(&got, want, "frame {index} arrived in order");
+        }
+    }
+
+    /// A frame queued before anyone waits is still delivered.
+    ///
+    /// `notify_waiters` only wakes waiters that are already registered, so a notification
+    /// that fires before `next_outbound` is polled would be lost if the queue were not
+    /// checked first. That ordering is the whole reason `next_outbound` registers the
+    /// notification and *then* drains.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_frame_queued_before_waiting_is_not_lost() {
+        let connection = Connection::new(None);
+        let frame = wire::results_return(
+            1,
+            &{
+                let builder = capnp::message::Builder::new_default();
+                let root = builder.init_root_struct(1, 0).unwrap();
+                root.set_u32(0, 0x77).unwrap();
+                builder.to_bytes().unwrap()
+            },
+            &[],
+        )
+        .unwrap();
+        // Enqueued with no waiter in sight.
+        connection.queue_outbound(frame.clone()).unwrap();
+
+        let got = connection
+            .next_outbound()
+            .await
+            .expect("the frame was waiting");
+        assert_eq!(got, frame);
     }
 }

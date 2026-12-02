@@ -1025,6 +1025,26 @@ RPC 特有的，而是任何 schema 都会遇到：
 **如果将来某处需要跨 await 持锁**，那一处必须换成 `tokio::sync::Mutex`，而不是放宽
 这条规则。这个判断依赖「临界区很短」这个事实，所以每次在临界区里加东西都要重新检查。
 
+### 11.10.2 出站队列的两处丢帧（已修）
+
+`next_outbound` 曾经从 `poll_tasks()` 的 `Vec` 里只取第一个元素，**其余直接丢弃**。
+一次唤醒若产生多帧（比如服务端同时答复几个 pipelined 调用），就只发出一帧、其余消失。
+这在「一次只排一帧」的测试里完全不可见，在突发情形下致命。
+
+同一时期有两个队列：`done`（spawned task 的答复）与 `outbound`（`Cap` 调用产生的帧）。
+`next_outbound` 需要同时排空两者，任何一处遗漏都会少一帧。现在合并为一个
+`outbound`，并统一由 `queue_outbound` 入队、`take_outbound` 出队。
+
+修法的两个要点：
+
+1. **不丢余帧**：取第一帧后，把其余帧（保持原顺序）插回队首。
+2. **通知不丢**：`Notify::notify_waiters` 只唤醒**已注册**的等待者，不存 permit。
+   所以 `next_outbound` 必须先 `notified()` 再排空队列——若先查后注册，中间那帧的
+   通知会落空，等待者睡到下一个事件。这个顺序有注释，也有测试。
+
+守护测试：`a_burst_of_frames_is_delivered_in_order`（五帧按序送达）与
+`a_frame_queued_before_waiting_is_not_lost`（无人等待时先入队的帧仍能取到）。
+
 ### 11.11 RPC 的性能画像（2026-12-03 实测）
 
 `bench/src/rpc_bench.rs` 测一次完整 call（best of 5，每次 1000 轮，release，
