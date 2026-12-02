@@ -9,7 +9,7 @@ use super::element::ElementSize;
 use super::list::ListBody;
 use crate::error::{Error, Result};
 use crate::message::{Budget, Reader, StructReader};
-use crate::wire::Pointer;
+use crate::wire::{Kind, Pointer};
 
 /// Whether `list` can be read as a list of pointers.
 ///
@@ -347,6 +347,91 @@ impl<'l, 'a> EnumList<'l, 'a> {
     }
 }
 
+/// A list of capabilities, addressed by their message-table indices.
+///
+/// ## Why indices and not handles
+///
+/// A capability pointer holds no object: it holds an index into the table that travels
+/// with the message, and the RPC layer is what turns that index into something callable.
+/// Handing back the index keeps this crate free of any notion of a capability transport,
+/// exactly as [`StructReader::get_capability`] does for a single field — and it means
+/// reading this list needs no lock, no `Arc`, and no `unsafe`.
+///
+/// ## A null element
+///
+/// The wire allows an element to be a null pointer, and that is the canonical encoding
+/// of "capability zero". `get` reports it as `0`, matching the single-field accessor;
+/// `try_get` reports it as `None` for a caller that would rather separate a written
+/// null from a written index.
+#[derive(Clone, Copy, Debug)]
+pub struct CapabilityList<'l, 'a> {
+    list: ListBody,
+    msg: &'l Reader<'a>,
+}
+
+impl<'l, 'a> CapabilityList<'l, 'a> {
+    /// Validates that `list` is a list of pointers.
+    ///
+    /// # Errors
+    /// Returns [`Error::NotAList`] when the element layout cannot hold pointers.
+    pub fn new(list: ListBody, msg: &'l Reader<'a>) -> Result<Self> {
+        if !is_pointer_list(&list) {
+            return Err(Error::NotAList);
+        }
+        Ok(Self { list, msg })
+    }
+
+    /// Number of elements.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.list.element_count
+    }
+
+    /// Whether the list is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.list.element_count == 0
+    }
+
+    /// Table index of element `index`; a null element reads as index `0`.
+    ///
+    /// # Errors
+    /// - [`Error::OutOfBounds`] when the index is out of range.
+    /// - [`Error::NotACapability`] when the element is a pointer to something else.
+    pub fn get(&self, index: usize) -> Result<u32> {
+        let ptr_word = self
+            .list
+            .pointer_element_start(index)
+            .ok_or(Error::OutOfBounds)?;
+        Ok(self.lookup(ptr_word)?.unwrap_or(0))
+    }
+
+    /// Table index of element `index`, or `None` when out of range or null.
+    ///
+    /// # Errors
+    /// [`Error::NotACapability`] when the element is a pointer to something else.
+    pub fn try_get(&self, index: usize) -> Result<Option<u32>> {
+        let Some(ptr_word) = self.list.pointer_element_start(index) else {
+            return Ok(None);
+        };
+        self.lookup(ptr_word)
+    }
+
+    fn lookup(&self, ptr_word: usize) -> Result<Option<u32>> {
+        let ptr = Pointer::decode(self.msg.word(self.list.segment_id, ptr_word)?);
+        match ptr.kind() {
+            Kind::Other => Ok(Some(ptr.cap_index())),
+            _ if ptr.is_null() => Ok(None),
+            _ => Err(Error::NotACapability),
+        }
+    }
+
+    /// Iterates over the table indices, reporting a non-capability element as an error.
+    pub fn iter(&self) -> impl Iterator<Item = Result<u32>> + '_ {
+        (0..self.len()).map(move |i| self.get(i))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,5 +554,47 @@ mod tests {
             Some(Error::NotAList)
         );
         assert_eq!(ListList::new(bytes_list, &msg).err(), Some(Error::NotAList));
+        assert_eq!(
+            CapabilityList::new(bytes_list, &msg).err(),
+            Some(Error::NotAList)
+        );
+    }
+
+    #[test]
+    fn capability_list_reads_table_indices() {
+        // word 0: the list pointer itself; words 1-3: the three elements. A capability
+        // element is a plain index word, so nothing else has to be allocated.
+        let mut words = [0u64; 4];
+        words[0] = super::Pointer::encode(1 << 2 | 1, 3 | (3 << 3));
+        words[1] = super::Pointer::capability(5).to_word();
+        words[2] = super::Pointer::capability(9).to_word();
+        // words[3] stays zero: the canonical "no capability".
+        let bytes = one_segment(&words, 4);
+
+        let msg = Reader::new(&bytes).unwrap();
+        let list = CapabilityList::new(body(ElementSize::Pointer, 3, 1), &msg).unwrap();
+        assert_eq!(list.get(0).unwrap(), 5);
+        assert_eq!(list.get(1).unwrap(), 9);
+        assert_eq!(list.get(2).unwrap(), 0, "a null element reads as index 0");
+        assert_eq!(list.try_get(2).unwrap(), None, "and is absent when asked");
+        assert_eq!(list.len(), 3);
+        assert_eq!(list.get(3), Err(Error::OutOfBounds));
+        assert_eq!(list.try_get(3).unwrap(), None);
+    }
+
+    #[test]
+    fn capability_list_reports_a_non_capability_element() {
+        // A one-element list whose only slot holds a struct pointer, not an index.
+        let mut words = [0u64; 3];
+        words[0] = super::Pointer::encode(1 << 2 | 1, 1 | (1 << 3));
+        // kind = Struct, offset = 0, one data word, no pointers: a non-null struct
+        // pointer. Reading it as an index would silently return 0.
+        words[1] = super::Pointer::encode(0, 1);
+        let bytes = one_segment(&words, 3);
+
+        let msg = Reader::new(&bytes).unwrap();
+        let list = CapabilityList::new(body(ElementSize::Pointer, 1, 1), &msg).unwrap();
+        assert_eq!(list.get(0), Err(Error::NotACapability));
+        assert_eq!(list.try_get(0), Err(Error::NotACapability));
     }
 }

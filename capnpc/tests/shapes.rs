@@ -41,7 +41,7 @@ mod tests {
     #[test]
     fn scalars_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 11).unwrap();
+        let root = builder.init_root_struct(5, 12).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_u8_field(200).unwrap();
         shapes.set_i32_field(-7).unwrap();
@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn non_zero_defaults_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 11).unwrap();
+        let root = builder.init_root_struct(5, 12).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_u16_default(0).unwrap();
         shapes.set_i64_default(0).unwrap();
@@ -95,7 +95,7 @@ mod tests {
 
         // And an untouched message must report the defaults, not zero.
         let fresh = Builder::new_default();
-        let root = fresh.init_root_struct(5, 11).unwrap();
+        let root = fresh.init_root_struct(5, 12).unwrap();
         let empty = super::shapes_capnp::shapes::Builder { builder: root };
         // Leave everything unset.
         let _ = empty;
@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn a_group_shares_the_parent_storage() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 11).unwrap();
+        let root = builder.init_root_struct(5, 12).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let details = shapes.reborrow_details();
         details.set_count(42).unwrap();
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn struct_and_nested_lists_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 11).unwrap();
+        let root = builder.init_root_struct(5, 12).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
 
         let children = shapes.init_children(3).unwrap();
@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn typed_lists_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 11).unwrap();
+        let root = builder.init_root_struct(5, 12).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
 
         // `List(Text)`: each element is a pointer to a byte list.
@@ -329,7 +329,7 @@ mod tests {
             (3, "missing"),
         ] {
             let builder = Builder::new_default();
-            let root = builder.init_root_struct(5, 11).unwrap();
+            let root = builder.init_root_struct(5, 12).unwrap();
             let shapes = super::shapes_capnp::shapes::Builder { builder: root };
             let choice = shapes.reborrow_choice();
 
@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn an_interface_field_round_trips_its_index() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 11).unwrap();
+        let root = builder.init_root_struct(5, 12).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_target(0).unwrap();
         let bytes = builder.to_bytes().unwrap();
@@ -392,6 +392,87 @@ mod tests {
             "the index the sender wrote"
         );
         assert!(shapes.has_target(), "the slot is not null");
+    }
+
+    /// A list of interfaces: every element is a table index, and a written null reads
+    /// back as index zero — the same value the single-field accessor reports.
+    #[test]
+    fn an_interface_list_round_trips_its_indices() {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(5, 12).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+        let list = shapes.init_targets(3).unwrap();
+        shapes.builder.set_pointer_list_capability(list, 0, 5).unwrap();
+        shapes.builder.set_pointer_list_capability(list, 1, 7).unwrap();
+        // Element 2 is left untouched: a freshly allocated list is all zero words, so it
+        // must read as the canonical "no capability".
+        let bytes = builder.to_bytes().unwrap();
+
+        let (reader, mut budget) = read(&bytes);
+        let root = reader.root(&mut budget).unwrap();
+        let shapes = super::shapes_capnp::shapes::Reader { reader: root };
+        let targets = shapes.get_targets(&mut budget).expect("a capability list");
+        assert_eq!(targets.len(), 3, "every element survived");
+        assert_eq!(targets.get(0).unwrap(), 5);
+        assert_eq!(targets.get(1).unwrap(), 7);
+        assert_eq!(targets.get(2).unwrap(), 0, "an unwritten element is index 0");
+        assert_eq!(
+            targets.try_get(2).unwrap(),
+            None,
+            "a null element is distinguishable when asked"
+        );
+        assert!(shapes.has_targets(), "the slot is not null");
+        assert_eq!(
+            targets.iter().map(|r| r.unwrap()).collect::<Vec<_>>(),
+            vec![5, 7, 0],
+            "the iterator agrees with the element accessor"
+        );
+    }
+
+    /// An empty interface list is legal and distinct from an unset one only by
+    /// `has_targets`, exactly as for every other list field.
+    #[test]
+    fn an_empty_interface_list_reads_as_no_elements() {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(5, 12).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+        let list = shapes.init_targets(0).unwrap();
+        assert!(list.is_empty());
+        let bytes = builder.to_bytes().unwrap();
+
+        let (reader, mut budget) = read(&bytes);
+        let root = reader.root(&mut budget).unwrap();
+        let shapes = super::shapes_capnp::shapes::Reader { reader: root };
+        let targets = shapes.get_targets(&mut budget).expect("a capability list");
+        assert!(targets.is_empty());
+        assert!(shapes.has_targets(), "an allocated empty list is not null");
+    }
+
+    /// A capability list rejected an element that is a pointer, not an index.
+    #[test]
+    fn a_pointer_in_a_capability_list_is_reported() {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(5, 12).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+        let list = shapes.init_targets(2).unwrap();
+        shapes.builder.set_pointer_list_capability(list, 0, 3).unwrap();
+        // Write a *text* into element 1: same pointer slot, wrong kind, so the reader
+        // must report it rather than decode a bogus index.
+        shapes.builder.set_pointer_list_text(list, 1, "not a capability").unwrap();
+        let bytes = builder.to_bytes().unwrap();
+
+        let (reader, mut budget) = read(&bytes);
+        let root = reader.root(&mut budget).unwrap();
+        let shapes = super::shapes_capnp::shapes::Reader { reader: root };
+        let targets = shapes.get_targets(&mut budget).unwrap();
+        assert_eq!(targets.get(0).unwrap(), 3);
+        assert!(
+            matches!(
+                targets.get(1),
+                Err(::capnp::error::Error::NotACapability)
+            ),
+            "a non-capability element must not decode as an index"
+        );
     }
 }
 "#;

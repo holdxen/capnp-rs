@@ -1716,6 +1716,16 @@ fn write_list_accessor(
             "get_enum_list",
             "::capnp::wire::EnumList",
         ),
+        // A capability element is a table index, not an object to follow: the view
+        // hands back indices and the RPC layer resolves them, which is the same
+        // division as for a single interface field.
+        Type::Interface(_) => typed_list(
+            out,
+            &method,
+            offset,
+            "get_capability_list",
+            "::capnp::wire::CapabilityList",
+        ),
         // A primitive element has no typed view over the raw body, and `ListBody` is
         // not a generic wrapper.
         _ => primitives_list(out, &method, offset),

@@ -50,6 +50,11 @@ struct Shapes {
   # An interface field: the wire carries a capability table index.
   target @14 :Target;
 
+  # A list of interfaces. Elements are pointer words holding table indices, so this is
+  # the one list shape whose element is neither a value to decode nor a location to
+  # follow — a raw `ListBody` would leave the caller no way to read an index.
+  targets @23 :List(Target);
+
   enum Kind {
     first @0;
     second @1;

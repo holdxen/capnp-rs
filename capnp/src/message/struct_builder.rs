@@ -469,13 +469,36 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
             .write_bytes_at(self.segment_id, byte_start, bytes)
     }
 
+    /// Writes a capability-table index to element `index` of a pointer-element list.
+    ///
+    /// A capability element is a pointer word whose low half is the kind bits and whose
+    /// high half is the index — no allocation, so this is a plain word write. Index zero
+    /// is also the canonical "no capability", matching what [`Self::set_capability`]
+    /// writes for a single field.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when `list` is not a pointer-element list.
+    /// - [`Error::OutOfBounds`] when `index` is past the list.
+    pub fn set_pointer_list_capability(
+        &self,
+        list: crate::wire::ListBody,
+        index: usize,
+        cap_index: u32,
+    ) -> Result<()> {
+        let ptr_word = Self::pointer_list_slot(&list, index)?;
+        self.arena.write_word(
+            self.segment_id,
+            ptr_word,
+            crate::wire::Pointer::capability(cap_index).to_word(),
+        )
+    }
+
     /// The word index of element `index` in a pointer-element list.
     ///
     /// # Errors
     /// - [`Error::NotAList`] when `list` is not a pointer-element list.
     /// - [`Error::OutOfBounds`] when `index` is past the list.
-    fn pointer_list_slot(list: &crate::wire::ListBody, index: usize) -> Result<usize> {
-        if list.element_size != crate::wire::ElementSize::Pointer {
+    fn pointer_list_slot(list: &crate::wire::ListBody, index: usize) -> Result<usize> {        if list.element_size != crate::wire::ElementSize::Pointer {
             return Err(Error::NotAList);
         }
         if index >= list.element_count {

@@ -467,6 +467,23 @@ impl<'m, 'a> StructReader<'m, 'a> {
         wire::EnumList::new(list, self.msg)
     }
 
+    /// Follows pointer field `i` as a list of capabilities, yielding table indices.
+    ///
+    /// The elements are pointer words, and each holds a capability index rather than a
+    /// location — the same value [`Self::get_capability`] returns for a single field.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when the elements cannot hold pointers.
+    /// - Resolution and limit errors.
+    pub fn get_capability_list(
+        &self,
+        i: usize,
+        budget: &mut Budget,
+    ) -> Result<wire::CapabilityList<'m, 'a>> {
+        let list = self.get_primitive_list(i, budget)?;
+        wire::CapabilityList::new(list, self.msg)
+    }
+
     /// Follows pointer field `i` as a struct list.
     ///
     /// Struct lists are inline-composite lists, so the returned [`wire::ListBody`]

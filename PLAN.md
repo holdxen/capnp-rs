@@ -20,7 +20,7 @@
 | 读侧 `Send + Sync` | 编译期断言覆盖全部公开读句柄；多线程共享读有测试 |
 | 零拷贝读取 | text / data / u8 list 直接返回 segment 切片，不分配 |
 | wire 格式互通 | **与 C++ 官方向两个方向都跑通** `Hello, Rust!`；8 个 C++ 布局字节级对照测试 |
-| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 79 个测试） |
+| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 82 个测试） |
 | RPC | level 1 完整，含 `Resolve`/`senderPromise`、pipelining、双向 capability、参数回调、tail call |
 | 代码生成 | reader / builder / client / server + `capnp` 插件 + `generated_code!` 宏，真实 schema 全绿 |
 | `no_std` | `no_std + alloc` 与纯 `no_alloc` 读侧两条轨道都通过 |
@@ -1108,6 +1108,26 @@ primitive（走另一条分支），要么根本没有 `List(Text)`/`List(List)`
 
 第二处的形状值得记：生成器产出的类型不满足运行时 API 的 trait 约束。这类缺口在「生成
 代码能编译」的测试里看不出来——因为那个测试从不调用 `EnumList::get`。
+
+### 11.6.4 形状覆盖（第三轮）：`List(Interface)`
+
+第三轮只补一种形状，因为它是**唯一**一种「元素既不是值、也不是可跟随的位置」的列表：
+
+| 问题 | 性质 |
+|---|---|
+| `Type::Interface` 在 `write_list_accessor` 落到 `_ => primitives_list` | 生成器：`List(Interface)` 字段的 getter 只返回 raw `ListBody`，调用者拿到一个 body 却没有任何按索引读 capability 的入口 |
+| 没有 capability 列表的读取视图 | 运行时 API 缺口：新增 `wire::CapabilityList` |
+| 没有 capability 列表的写入入口 | 运行时 API 缺口：新增 `StructBuilder::set_pointer_list_capability` |
+
+`element_size_of` 把 `Type::Interface` 归到 `ElementSize::Pointer` 这次是**对的**——与
+11.6.3 的 enum 相反。上游的 `capability_list` 也是用 `Pointer` 元素读，因为 capability
+元素就是一个指针 word。同一个 `match` 臂里，enum 错了、interface 对了，区别在**上游
+怎么表示它们**：enum 的元素是 u16 编码，interface 的元素是指针索引。
+
+`CapabilityList` 交回的是 `u32` 索引而非可调用对象，与 `get_capability` 的单字段读法
+一致：把索引解析成 capability 是 RPC 层的事，`capnp` 不该知道能力传输是什么。这也让
+读取路径**不含锁、不含 `Arc`、不含 `unsafe`**，与 D8 一致。null 元素读作索引 `0`
+（wire 上「无 capability」的规范编码），`try_get` 报告为 `None` 供需要区分的调用者。
 
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
