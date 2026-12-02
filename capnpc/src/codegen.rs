@@ -28,12 +28,20 @@ pub fn generate(request: &Request<'_, '_>) -> Result<String, Error> {
     out.push_str("#![allow(clippy::all)]\n\n");
 
     for node in &nodes {
-        if node.kind != NodeKind::Struct {
-            continue;
-        }
         let name = short_name(node);
-        write_struct(&mut out, node, &name)?;
-        out.push('\n');
+        match node.kind {
+            NodeKind::Struct => {
+                write_struct(&mut out, node, &name)?;
+                out.push('\n');
+            }
+            NodeKind::Enum => {
+                write_enum(&mut out, node, &name);
+                out.push('\n');
+            }
+            // Interfaces, consts and annotations need capabilities or value
+            // tables, which arrive with later stages.
+            NodeKind::File | NodeKind::Interface | NodeKind::Const | NodeKind::Annotation => {}
+        }
     }
     Ok(out)
 }
@@ -60,6 +68,13 @@ fn write_struct(out: &mut String, node: &Node, name: &str) -> Result<(), Error> 
     let _ = writeln!(out, "    }}\n");
     let _ = writeln!(out, "    impl<'a> Reader<'a> {{");
 
+    // A struct with a union exposes the discriminant, and a `which()` helper that
+    // names the active member. Both are read-only: writing a union needs builder
+    // support, which is a later stage.
+    if node.discriminant_count > 0 {
+        write_union_support(out, node);
+    }
+
     for field in sorted_fields(node) {
         write_accessors(out, field)?;
     }
@@ -69,11 +84,128 @@ fn write_struct(out: &mut String, node: &Node, name: &str) -> Result<(), Error> 
     Ok(())
 }
 
+/// Emits a Rust enum mirroring a Cap'n Proto enum.
+///
+/// Cap'n Proto enums are `u16` codes. A message may carry a code with no matching
+/// variant (a newer writer), so generated accessors must surface that possibility
+/// rather than panicking -- `from_code` returns `None` for unknown codes.
+fn write_enum(out: &mut String, node: &Node, name: &str) {
+    let _ = writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]");
+    let _ = writeln!(out, "#[repr(u16)]");
+    let _ = writeln!(out, "pub enum {name} {{");
+    for e in &node.enumerants {
+        let variant = to_variant_name(&e.name);
+        let _ = writeln!(out, "    {variant} = {},", e.code_order);
+    }
+    let _ = writeln!(out, "}}\n");
+
+    let _ = writeln!(out, "impl {name} {{");
+    let _ = writeln!(
+        out,
+        "    /// Decodes a wire code, or `None` when it is not a known variant."
+    );
+    let _ = writeln!(out, "    #[must_use]");
+    let _ = writeln!(out, "    pub fn from_code(code: u16) -> Option<Self> {{");
+    let _ = writeln!(out, "        match code {{");
+    for e in &node.enumerants {
+        let variant = to_variant_name(&e.name);
+        let _ = writeln!(
+            out,
+            "            {} => Some(Self::{variant}),",
+            e.code_order
+        );
+    }
+    let _ = writeln!(out, "            _ => None,");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
+}
+
+/// `PhoneNumber` -> `PhoneNumber`, `some_value` -> `SomeValue`.
+fn to_variant_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut capitalize = true;
+    for ch in name.chars() {
+        if ch == '_' {
+            capitalize = true;
+        } else if capitalize {
+            out.push(ch.to_ascii_uppercase());
+            capitalize = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Source order, which is what `codeOrder` records.
 fn sorted_fields(node: &Node) -> Vec<&Field> {
     let mut fields: Vec<&Field> = node.fields.iter().collect();
     fields.sort_by_key(|f| f.code_order);
     fields
+}
+
+/// Emits the discriminant accessors for a struct that declares a union.
+fn write_union_support(out: &mut String, node: &Node) {
+    let offset = node.discriminant_offset;
+    let _ = writeln!(out, "        /// The union's discriminant value.");
+    let _ = writeln!(out, "        #[must_use]");
+    let _ = writeln!(out, "        pub fn which_raw(&self) -> u16 {{");
+    let _ = writeln!(out, "            self.reader.get_u16({offset})");
+    let _ = writeln!(out, "        }}");
+
+    // Members of the union are the fields carrying a real discriminant value.
+    let members: Vec<&Field> = node
+        .fields
+        .iter()
+        .filter(|f| f.discriminant_value != u16::MAX)
+        .collect();
+    if members.is_empty() {
+        return;
+    }
+    let enum_name = format!("{}Which", short_name(node));
+    let _ = writeln!(
+        out,
+        "\n        /// The active union member, or `None` for an unknown discriminant."
+    );
+    let _ = writeln!(out, "        #[must_use]");
+    let _ = writeln!(out, "        pub fn which(&self) -> Option<{enum_name}> {{");
+    let _ = writeln!(out, "            {enum_name}::from_code(self.which_raw())");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    }}");
+    // Close the module-level enum we are about to emit after the impl block: emit it
+    // as a sibling item by reopening the impl below.
+    let _ = writeln!(out, "\n    /// Union member selector.");
+    let _ = writeln!(out, "    #[derive(Clone, Copy, Debug, PartialEq, Eq)]");
+    let _ = writeln!(out, "    #[repr(u16)]");
+    let _ = writeln!(out, "    pub enum {enum_name} {{");
+    for f in &members {
+        let variant = to_variant_name(&f.name);
+        let _ = writeln!(out, "        {variant} = {},", f.discriminant_value);
+    }
+    let _ = writeln!(out, "    }}\n");
+    let _ = writeln!(out, "    impl {enum_name} {{");
+    let _ = writeln!(out, "        /// Decodes a wire discriminant.");
+    let _ = writeln!(out, "        #[must_use]");
+    let _ = writeln!(
+        out,
+        "        pub fn from_code(code: u16) -> Option<Self> {{"
+    );
+    let _ = writeln!(out, "            match code {{");
+    for f in &members {
+        let variant = to_variant_name(&f.name);
+        let _ = writeln!(
+            out,
+            "                {} => Some(Self::{variant}),",
+            f.discriminant_value
+        );
+    }
+    let _ = writeln!(out, "                _ => None,");
+    let _ = writeln!(out, "            }}");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "    impl<'a> Reader<'a> {{");
 }
 
 /// Getter bodies, chosen by whether the field follows a pointer.

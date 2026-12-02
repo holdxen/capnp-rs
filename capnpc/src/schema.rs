@@ -66,6 +66,10 @@ mod node_field {
     pub const DATA_WORD_COUNT: usize = 7;
     /// Data slot 4.
     pub const POINTER_COUNT: usize = 8;
+    /// Data slot 5 (low half): number of union discriminants.
+    pub const DISCRIMINANT_COUNT: usize = 11;
+    /// Data slot 6 (low half): discriminant offset, in `u16` units.
+    pub const DISCRIMINANT_OFFSET: usize = 12;
 
     /// Pointer slot 0: `displayName`.
     pub const DISPLAY_NAME: usize = 0;
@@ -97,6 +101,17 @@ mod field_field {
     pub const TYPE: usize = 2;
     /// Pointer slot 3: `slot.defaultValue`.
     pub const DEFAULT_VALUE: usize = 3;
+}
+
+/// Data- and pointer-section slots of `Enumerant`.
+#[allow(dead_code)] // documents the full wire layout; not every slot is read yet
+mod enumerant_field {
+    /// Data slot 0: `codeOrder`.
+    pub const CODE_ORDER: usize = 0;
+    /// Pointer slot 0: `name`.
+    pub const NAME: usize = 0;
+    /// Pointer slot 1: `annotations`.
+    pub const ANNOTATIONS: usize = 1;
 }
 
 /// Data- and pointer-section slots of `Type`.
@@ -167,6 +182,21 @@ pub struct Node {
     pub pointer_count: u16,
     /// Fields of a struct.
     pub fields: Vec<Field>,
+    /// Enumerants of an enum, in numeric order.
+    pub enumerants: Vec<Enumerant>,
+    /// Union discriminant count, for structs with a union (`Node.struct`).
+    pub discriminant_count: u16,
+    /// Union discriminant offset, in `u16` units, for structs with a union.
+    pub discriminant_offset: u32,
+}
+
+/// An enum member.
+#[derive(Debug, Clone)]
+pub struct Enumerant {
+    /// Member name as written in the schema.
+    pub name: String,
+    /// Position in the source.
+    pub code_order: u16,
 }
 
 /// A struct field's slot information.
@@ -281,6 +311,30 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
         Vec::new()
     };
 
+    let enumerants = if kind == NodeKind::Enum {
+        let list = node.get_struct_list(node_field::ENUMERANTS, budget)?;
+        let mut enumerants = Vec::with_capacity(list.element_count);
+        for i in 0..list.element_count {
+            let e = node.get_struct_from_list(list, i, budget)?;
+            enumerants.push(read_enumerant(e, budget)?);
+        }
+        enumerants
+    } else {
+        Vec::new()
+    };
+
+    // Present only for structs that declare a union.
+    let discriminant_count = if kind == NodeKind::Struct {
+        node.get_u16(node_field::DISCRIMINANT_COUNT)
+    } else {
+        0
+    };
+    let discriminant_offset = if kind == NodeKind::Struct {
+        node.get_u32(node_field::DISCRIMINANT_OFFSET)
+    } else {
+        0
+    };
+
     Ok(Node {
         id,
         display_name,
@@ -290,6 +344,9 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
         data_word_count,
         pointer_count,
         fields,
+        enumerants,
+        discriminant_count,
+        discriminant_offset,
     })
 }
 
@@ -310,6 +367,16 @@ fn read_field(f: capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> R
         ty,
         discriminant_value,
     })
+}
+
+/// Reads one `Enumerant`.
+fn read_enumerant(
+    e: capnp::message::StructReader<'_, '_>,
+    budget: &mut Budget,
+) -> Result<Enumerant> {
+    let name = text(&e, enumerant_field::NAME, budget)?;
+    let code_order = e.get_u16(enumerant_field::CODE_ORDER);
+    Ok(Enumerant { name, code_order })
 }
 
 /// Reads a `Type` located in pointer slot `field` of `container`.

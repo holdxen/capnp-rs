@@ -5,6 +5,10 @@
 //! That exercises the entire pipeline — and the assertion that matters is that the
 //! emitted code compiles against the runtime.
 
+// Test scaffolding builds hand-written wire words, so narrow casts are deliberate.
+#![allow(clippy::cast_possible_truncation)]
+#![allow(clippy::explicit_auto_deref)]
+
 use capnp::message::{Builder, Reader};
 use capnpc::codegen;
 use capnpc::schema::Request;
@@ -234,6 +238,174 @@ capnp = {{ path = "{}" }}
     assert!(
         status.success(),
         "generated source must compile against the runtime (see {} )",
+        dir.display()
+    );
+}
+
+/// An enum node generates a `#[repr(u16)]` enum plus a total `from_code`.
+#[test]
+fn generates_enum_from_a_self_built_request() {
+    let builder = Builder::new_default();
+    let req = builder.init_root_struct(1, 4).unwrap();
+    // 5 pointer slots: displayName, nestedNodes, annotations, fields, enumerants.
+    let nodes = req.init_struct_list(0, 1, 5, 5).unwrap();
+
+    let e = req.get_struct_element(nodes, 0).unwrap();
+    e.set_u64(0, 0xea7e_0001).unwrap();
+    e.set_text(0, "PhoneType").unwrap();
+    e.set_u16(0, 2).unwrap(); // NodeKind::Enum
+
+    // enumerants list: 3 members.
+    let enums = e.init_struct_list(4, 3, 1, 2).unwrap();
+    for (i, name) in ["mobile", "home", "work"].iter().enumerate() {
+        let m = e.get_struct_element(enums, i).unwrap();
+        m.set_text(0, *name).unwrap();
+        m.set_u16(0, i as u16).unwrap();
+    }
+
+    let bytes = builder.to_bytes().unwrap();
+    let reader = Reader::new(&bytes).unwrap();
+    let request = Request::read(&reader).unwrap();
+    let source = codegen::generate(&request).unwrap();
+
+    assert!(source.contains("pub enum PhoneType"), "{source}");
+    assert!(source.contains("#[repr(u16)]"), "{source}");
+    assert!(source.contains("Mobile = 0"), "{source}");
+    assert!(source.contains("Home = 1"), "{source}");
+    assert!(source.contains("Work = 2"), "{source}");
+    // Unknown codes must decode to None rather than panic.
+    assert!(source.contains("_ => None"), "{source}");
+}
+
+/// The generated enum must compile and behave: known codes map to variants,
+/// unknown codes map to `None` rather than panicking.
+#[test]
+fn generated_enum_compiles_and_behaves() {
+    let builder = Builder::new_default();
+    let req = builder.init_root_struct(1, 4).unwrap();
+    let nodes = req.init_struct_list(0, 1, 5, 5).unwrap();
+    let e = req.get_struct_element(nodes, 0).unwrap();
+    e.set_u64(0, 0xea7e_0002).unwrap();
+    e.set_text(0, "Shape").unwrap();
+    e.set_u16(0, 2).unwrap();
+    let enums = e.init_struct_list(4, 2, 1, 2).unwrap();
+    for (i, name) in ["circle", "square"].iter().enumerate() {
+        let m = e.get_struct_element(enums, i).unwrap();
+        m.set_text(0, *name).unwrap();
+        m.set_u16(0, i as u16).unwrap();
+    }
+    let bytes = builder.to_bytes().unwrap();
+    let reader = Reader::new(&bytes).unwrap();
+    let request = Request::read(&reader).unwrap();
+    let source = codegen::generate(&request).unwrap();
+
+    let dir = std::env::temp_dir().join("capnpc_enum_compile_test");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let manifest = format!(
+        r#"[package]
+name = "enum-compile-test"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+capnp = {{ path = "{}" }}
+"#,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("capnp")
+            .display()
+    );
+    std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+    // Exercise the generated enum in the same crate so its shape is checked.
+    let test_module = format!(
+        "{source}\n\n#[cfg(test)]\nmod checks {{\n    use super::Shape;\n    \
+         #[test]\n    fn known_and_unknown() {{\n        \
+         assert_eq!(Shape::from_code(0), Some(Shape::Circle));\n        \
+         assert_eq!(Shape::from_code(1), Some(Shape::Square));\n        \
+         assert_eq!(Shape::from_code(9), None);\n    }}\n}}\n"
+    );
+    std::fs::write(dir.join("src/lib.rs"), test_module).unwrap();
+
+    let status = std::process::Command::new(env!("CARGO"))
+        .args(["test", "--quiet"])
+        .current_dir(&dir)
+        .status()
+        .expect("spawn cargo");
+    assert!(
+        status.success(),
+        "generated enum must compile and pass its checks"
+    );
+}
+
+/// A struct with a union must emit the discriminant accessor and a selector enum.
+/// The emitted source is compiled, because the impl-block split around the union
+/// support is exactly the kind of thing that can produce invalid Rust.
+#[test]
+fn generates_union_and_compiles() {
+    let builder = Builder::new_default();
+    let req = builder.init_root_struct(1, 4).unwrap();
+    let nodes = req.init_struct_list(0, 1, 7, 5).unwrap();
+    let s = req.get_struct_element(nodes, 0).unwrap();
+    s.set_u64(0, 0xea7e_0003).unwrap();
+    s.set_text(0, "Choice").unwrap();
+    s.set_u16(0, 1).unwrap(); // struct
+    s.set_u16(7, 1).unwrap(); // data words
+    s.set_u16(8, 2).unwrap(); // pointers
+    s.set_u16(11, 2).unwrap(); // discriminantCount
+    s.set_u32(12, 0).unwrap(); // discriminantOffset
+
+    // Two union members: circle(radius) and square(size).
+    let fields = s.init_struct_list(3, 2, 3, 3).unwrap();
+    for (i, (name, disc)) in [("radius", 0u16), ("size", 1u16)].iter().enumerate() {
+        let f = s.get_struct_element(fields, i).unwrap();
+        f.set_text(0, *name).unwrap();
+        f.set_u16(1, i as u16).unwrap();
+        f.set_u16(3, *disc).unwrap(); // discriminantValue
+        f.set_u32(4, 1).unwrap(); // offset
+        let t = f.init_struct(2, 2, 1).unwrap();
+        t.set_u16(0, 8).unwrap(); // uint32
+    }
+
+    let bytes = builder.to_bytes().unwrap();
+    let reader = Reader::new(&bytes).unwrap();
+    let request = Request::read(&reader).unwrap();
+    let source = codegen::generate(&request).unwrap();
+
+    assert!(source.contains("pub fn which_raw"), "{source}");
+    assert!(source.contains("pub enum ChoiceWhich"), "{source}");
+    assert!(source.contains("Radius = 0"), "{source}");
+    assert!(source.contains("Size = 1"), "{source}");
+
+    // Compile it: an impl block that opens and closes in the wrong order would fail.
+    let dir = std::env::temp_dir().join("capnpc_union_compile_test");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let manifest = format!(
+        r#"[package]
+name = "union-compile-test"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+capnp = {{ path = "{}" }}
+"#,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("capnp")
+            .display()
+    );
+    std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+    std::fs::write(dir.join("src/lib.rs"), &source).unwrap();
+
+    let status = std::process::Command::new(env!("CARGO"))
+        .args(["build", "--quiet"])
+        .current_dir(&dir)
+        .status()
+        .expect("spawn cargo");
+    assert!(
+        status.success(),
+        "generated union source must compile; see {}\n{source}",
         dir.display()
     );
 }
