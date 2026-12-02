@@ -98,8 +98,11 @@ impl<A: Allocator> Builder<A> {
         table[..4].copy_from_slice(&count_bytes);
         // Segment 0's size goes in bytes 4..8; the rest follow as packed 4-byte entries.
         let mut entry = 4;
-        for segment in segments.iter() {
-            let bytes = u32::try_from(segment.len())
+        for id in 0..seg_count {
+            // Emit only the words actually used: capacity beyond the cursor is
+            // reserved scratch space, not message content.
+            let used = self.arena.used_words(id);
+            let bytes = u32::try_from(used)
                 .map_err(|_| Error::BuildFailed("segment too large"))?
                 .to_le_bytes();
             if entry + 4 > table.len() {
@@ -111,8 +114,9 @@ impl<A: Allocator> Builder<A> {
         out.extend_from_slice(&table);
 
         // Segment bodies.
-        for segment in segments.iter() {
-            for word in segment.words() {
+        for id in 0..seg_count {
+            let used = self.arena.used_words(id);
+            for word in segments[id].words().iter().take(used) {
                 out.extend_from_slice(word.as_bytes());
             }
         }
@@ -122,9 +126,9 @@ impl<A: Allocator> Builder<A> {
     /// Serialized size in words, including the segment table.
     #[must_use]
     pub fn size_in_words(&self) -> usize {
-        let segments = self.arena.segments();
-        let body: usize = segments.iter().map(Segment::len).sum();
-        let table = (1 + segments.len()).div_ceil(2).max(1);
+        let seg_count = self.arena.segment_count();
+        let body: usize = (0..seg_count).map(|id| self.arena.used_words(id)).sum();
+        let table = (1 + seg_count).div_ceil(2).max(1);
         body + table
     }
 
@@ -133,6 +137,14 @@ impl<A: Allocator> Builder<A> {
     pub fn into_parts(self) -> (Vec<Segment>, A) {
         self.arena.into_parts()
     }
+
+    /// The message's bytes, as a flat buffer including the segment table.
+    ///
+    /// # Errors
+    /// When the message has no segments.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        self.to_flat_bytes()
+    }
 }
 
 impl Builder<HeapAllocator> {
@@ -140,13 +152,5 @@ impl Builder<HeapAllocator> {
     #[must_use]
     pub fn new_default() -> Self {
         Self::new(HeapAllocator)
-    }
-
-    /// The message's bytes.
-    ///
-    /// # Errors
-    /// When the message has no segments.
-    pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        self.to_flat_bytes()
     }
 }

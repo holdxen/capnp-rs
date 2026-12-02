@@ -10,11 +10,14 @@ pub use cursor::Cursor;
 pub use reader::{Reader, SEGMENTS_COUNT_LIMIT};
 pub use struct_builder::StructBuilder;
 pub use struct_reader::StructReader;
-pub use word::{Allocator, HeapAllocator, Segment, Word};
+pub use word::{
+    Allocator, HeapAllocator, ScratchSpaceAllocator, Segment, SingleSegmentAllocator, Word,
+};
 
 pub mod arena;
 mod budget;
 pub mod builder;
+pub mod canonical;
 mod cursor;
 mod reader;
 mod struct_builder;

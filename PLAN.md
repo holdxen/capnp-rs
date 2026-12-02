@@ -458,7 +458,9 @@ list 的 `element_count` 都是错的（等于字数）。此前的测试没能�
 | primitive list builder | — | ✅ `init_list` |
 | struct list builder（含 tag 编码） | — | ✅ `init_struct_list` / `get_struct_element` |
 | 分配游标（dense placement） | `private/arena.rs` 分配器 | ✅ `Arena::reserve` / `reserve_until` |
-| capability / canonicalize | — | ⬜ 后续 |
+| capability | — | ⬜ 待 P8 |
+| `SingleSegmentAllocator` / `ScratchSpaceAllocator` | 各约 40 行 | ✅ `message/word.rs` |
+| canonicalize（写侧规范化） | `set_root_canonical` | ✅ `message/canonical.rs` |
 | `ScratchSpaceHeapAllocator` / `SingleSegmentAllocator` | 各约 40 行 | ⬜ 后续 |
 
 **端到端验证**：`tests/roundtrip.rs` 用写侧构造消息、读侧解析回来，12 个测试覆盖
@@ -477,6 +479,12 @@ list 的 `element_count` 都是错的（等于字数）。此前的测试没能�
 **struct list 的 tag 编码**是最容易错的地方（P3 曾在读侧踩过同一坑）：列表指针的高半字存
 **字数**（不含 tag），而 tag 的低半字存**元素数**。`struct_list_roundtrip` 现在端到端验证
 这条往返。
+
+**canonicalize 的关键实现细节**：canonical 形式禁止两个区段出现尾部零字。仅仅「紧凑放置」
+不够——源 struct 可能声明了 3 个指针槽却只用 2 个，或声明 2 个数据字但最后一个是 0。
+因此 `trimmed_shape()` 会扫描源 struct，找出**最后一个非零数据字**和**最后一个非空指针槽**，
+据此决定目标尺寸。缺了这一步，canonicalize 的输出会被自家的 `is_canonical()` 拒绝
+（这个失败在测试里真的发生了）。
 
 ### 8.2 D5 决策：builder 架构
 

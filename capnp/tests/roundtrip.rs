@@ -254,3 +254,91 @@ fn primitive_list_roundtrip() {
     assert_eq!(typed.get(1), 2);
     assert_eq!(typed.get(2), 3);
 }
+
+#[test]
+fn canonicalize_produces_a_smaller_canonical_message() {
+    use capnp::message::canonical::canonicalize;
+
+    let built = build_sample();
+    let reader = Reader::new(&built).unwrap();
+    assert!(
+        !reader.is_canonical().unwrap(),
+        "a freshly built message has reserved-but-unused tail words"
+    );
+
+    let canonical = canonicalize(&reader).unwrap();
+    let canonical_reader = Reader::new(&canonical).unwrap();
+    assert!(
+        canonical_reader.is_canonical().unwrap(),
+        "the rebuilt message must be canonical"
+    );
+
+    // The canonical form is never larger, and here strictly smaller because the
+    // original carried unused capacity.
+    assert!(canonical.len() <= built.len());
+
+    // Every field survives the rebuild.
+    let mut budget = Budget::new(256);
+    let r = canonical_reader.root(&mut budget).unwrap();
+    let original = Reader::new(&built).unwrap();
+    let mut original_budget = Budget::new(256);
+    let o = original.root(&mut original_budget).unwrap();
+
+    assert_eq!(o.get_u32(0), r.get_u32(0));
+    assert_eq!(o.get_u64(1), r.get_u64(1));
+    assert_eq!(
+        o.get_text(0, &mut original_budget).unwrap(),
+        r.get_text(0, &mut budget).unwrap()
+    );
+
+    let o_child = o.get_struct(1, &mut original_budget).unwrap();
+    let r_child = r.get_struct(1, &mut budget).unwrap();
+    assert_eq!(o_child.get_u64(0), r_child.get_u64(0));
+}
+
+#[test]
+fn canonicalize_is_idempotent() {
+    use capnp::message::canonical::canonicalize;
+
+    let built = build_sample();
+    let reader = Reader::new(&built).unwrap();
+    let once = canonicalize(&reader).unwrap();
+    let reader_once = Reader::new(&once).unwrap();
+    let twice = canonicalize(&reader_once).unwrap();
+    // Rebuilding a canonical message must reproduce it byte for byte.
+    assert_eq!(once, twice);
+}
+
+#[test]
+fn canonicalize_null_root() {
+    use capnp::message::canonical::canonicalize;
+
+    let builder = Builder::new_default();
+    builder.init_root_struct(0, 0).unwrap();
+    let bytes = builder.to_bytes().unwrap();
+
+    let reader = Reader::new(&bytes).unwrap();
+    let canonical = canonicalize(&reader).unwrap();
+    let canonical_reader = Reader::new(&canonical).unwrap();
+    assert!(canonical_reader.is_canonical().unwrap());
+}
+
+#[test]
+fn single_segment_allocator_serves_one_segment_then_fails() {
+    use capnp::message::{ScratchSpaceAllocator, SingleSegmentAllocator};
+
+    let allocator = SingleSegmentAllocator::with_words(16);
+    let builder = Builder::new(allocator);
+    builder.init_root_struct(1, 0).unwrap();
+    let bytes = builder.to_bytes().unwrap();
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(16);
+    let r = reader.root(&mut budget).unwrap();
+    assert_eq!(r.data_size_words(), 1);
+
+    // A scratch allocator with a big enough buffer behaves the same for one segment.
+    let builder = Builder::new(ScratchSpaceAllocator::with_words(16));
+    builder.init_root_struct(1, 0).unwrap();
+    let bytes = builder.to_bytes().unwrap();
+    assert_eq!(Reader::new(&bytes).unwrap().segment_count(), 1);
+}

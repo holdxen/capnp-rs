@@ -307,6 +307,16 @@ impl<A: Allocator> Arena<A> {
         self.segments.borrow()
     }
 
+    /// Words actually placed in segment `id` (the allocation high-water mark).
+    ///
+    /// Serialization uses this rather than the segment's capacity, so a message
+    /// carrying reserved-but-unused tail words can still be emitted tightly. That is
+    /// what lets canonicalization produce byte-minimal output.
+    #[must_use]
+    pub fn used_words(&self, id: usize) -> usize {
+        self.used.borrow().get(id).copied().unwrap_or(0)
+    }
+
     /// Returns the allocator, after moving all segments out.
     #[must_use]
     pub fn into_parts(self) -> (Vec<Segment>, A) {

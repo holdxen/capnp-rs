@@ -36,6 +36,25 @@ impl<'m, 'a> StructReader<'m, 'a> {
         Self::from_pointer(msg, budget, 0, 0)
     }
 
+    /// Builds a handle for an already-resolved body.
+    ///
+    /// Used by canonicalization, which locates bodies while following pointers and
+    /// then needs a handle to copy them.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the body does not fit its segment.
+    pub(crate) fn from_body(msg: &'m Reader<'a>, body: StructBody) -> Result<Self> {
+        let segment_words = msg.segment(body.segment_id)?.len() / BYTES_PER_WORD;
+        let end = body
+            .word_index
+            .checked_add(body.data_words + body.pointer_count)
+            .ok_or(Error::OutOfBounds)?;
+        if end > segment_words {
+            return Err(Error::OutOfBounds);
+        }
+        Ok(Self { msg, body })
+    }
+
     /// Resolves the struct described by the pointer at (`segment_id`, `word_index`).
     ///
     /// # Errors

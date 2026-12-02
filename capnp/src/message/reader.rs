@@ -100,6 +100,29 @@ impl<'a> Reader<'a> {
         self.table_bytes + self.segments.iter().map(|s| s.len()).sum::<usize>()
     }
 
+    /// Reads `len` bytes starting at `word_index` of `segment_id`.
+    ///
+    /// Canonicalization needs the source message's raw words, and going through a
+    /// checked accessor keeps bounds checking in one place.
+    ///
+    /// # Errors
+    /// [`Error::BadSegment`] or [`Error::OutOfBounds`].
+    pub(crate) fn arena_bytes(
+        &self,
+        segment_id: usize,
+        word_index: usize,
+        len: usize,
+    ) -> Result<Vec<u8>> {
+        let start = word_index
+            .checked_mul(BYTES_PER_WORD)
+            .ok_or(Error::OutOfBounds)?;
+        let end = start.checked_add(len).ok_or(Error::OutOfBounds)?;
+        self.segment(segment_id)?
+            .get(start..end)
+            .map(<[u8]>::to_vec)
+            .ok_or(Error::OutOfBounds)
+    }
+
     /// Number of segments in this message.
     #[must_use]
     pub fn segment_count(&self) -> usize {

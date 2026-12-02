@@ -350,6 +350,36 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
             .write_bytes_at(self.segment_id, byte_start, bytes)
     }
 
+    /// Overwrites this struct's data section with `bytes` (one word per 8 bytes).
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when `bytes` exceeds the data section.
+    pub(crate) fn write_data_words(&self, bytes: &[u8]) -> Result<()> {
+        let cap = self.data_words * BYTES_PER_WORD;
+        if bytes.len() > cap {
+            return Err(Error::OutOfBounds);
+        }
+        let offset = self.word_index * BYTES_PER_WORD;
+        self.arena
+            .write_bytes_at(self.segment_id, offset, bytes)
+            .map_err(|_| Error::OutOfBounds)
+    }
+
+    /// Overwrites a list body previously created by `init_list`.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when `bytes` exceeds the body.
+    pub(crate) fn write_list_body(&self, list: crate::wire::ListBody, bytes: &[u8]) -> Result<()> {
+        let cap = list.body_words_usize() * BYTES_PER_WORD;
+        if bytes.len() > cap {
+            return Err(Error::OutOfBounds);
+        }
+        let offset = list.word_index * BYTES_PER_WORD;
+        self.arena
+            .write_bytes_at(list.segment_id, offset, bytes)
+            .map_err(|_| Error::OutOfBounds)
+    }
+
     /// Marks pointer field `i` as null, releasing nothing (the words stay allocated).
     ///
     /// # Errors

@@ -61,6 +61,14 @@ pub struct Segment {
     words: Vec<Word>,
 }
 
+impl core::fmt::Debug for Segment {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Segment")
+            .field("len", &self.words.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Segment {
     /// A segment of `len` zeroed words.
     #[must_use]
@@ -112,6 +120,104 @@ pub trait Allocator {
     /// # Errors
     /// Returns an error when the requested size cannot be satisfied.
     fn allocate_segment(&mut self, min_words: usize) -> crate::error::Result<Segment>;
+}
+
+/// An allocator that hands out exactly one segment of fixed size, then refuses.
+///
+/// Useful when the caller owns a preallocated buffer (a fixed-size arena, a stack
+/// frame, a bump region) and wants the message to place all its objects there.
+/// The second call is an error rather than a panic, so the caller decides how to
+/// report exhaustion.
+#[derive(Debug)]
+pub struct SingleSegmentAllocator {
+    /// `None` once the buffer has been handed out.
+    segment: Option<Segment>,
+}
+
+impl SingleSegmentAllocator {
+    /// Wraps a pre-sized segment. It must already be zeroed, which [`Segment`]
+    /// guarantees by construction.
+    #[must_use]
+    pub fn new(segment: Segment) -> Self {
+        Self {
+            segment: Some(segment),
+        }
+    }
+
+    /// A single-segment allocator with `words` zeroed words.
+    #[must_use]
+    pub fn with_words(words: usize) -> Self {
+        Self::new(Segment::zeroed(words))
+    }
+
+    /// Words available in the buffer.
+    #[must_use]
+    pub fn capacity_words(&self) -> usize {
+        self.segment.as_ref().map_or(0, Segment::len)
+    }
+}
+
+impl Allocator for SingleSegmentAllocator {
+    fn allocate_segment(&mut self, min_words: usize) -> crate::error::Result<Segment> {
+        let segment = self.segment.take().ok_or(crate::error::Error::BuildFailed(
+            "single-segment allocator already exhausted",
+        ))?;
+        if segment.len() < min_words {
+            return Err(crate::error::Error::BuildFailed(
+                "single-segment buffer too small",
+            ));
+        }
+        Ok(segment)
+    }
+}
+
+/// An allocator that serves the first allocation from a scratch buffer, then falls
+/// back to the heap once that buffer is used up.
+///
+/// This mirrors upstream's `ScratchSpaceHeapAllocator`: small messages typically fit
+/// entirely in the scratch space and never touch the allocator.
+#[derive(Debug, Default)]
+pub struct ScratchSpaceAllocator {
+    /// `None` once the scratch buffer has been handed out.
+    scratch: Option<Segment>,
+    heap: HeapAllocator,
+}
+
+impl ScratchSpaceAllocator {
+    /// Uses `scratch` for the first segment.
+    #[must_use]
+    pub fn new(scratch: Segment) -> Self {
+        Self {
+            scratch: Some(scratch),
+            heap: HeapAllocator,
+        }
+    }
+
+    /// A scratch space of `words` zeroed words.
+    #[must_use]
+    pub fn with_words(words: usize) -> Self {
+        Self::new(Segment::zeroed(words))
+    }
+
+    /// Whether the scratch buffer is still available.
+    #[must_use]
+    pub fn has_scratch(&self) -> bool {
+        self.scratch.is_some()
+    }
+}
+
+impl Allocator for ScratchSpaceAllocator {
+    fn allocate_segment(&mut self, min_words: usize) -> crate::error::Result<Segment> {
+        if let Some(scratch) = self.scratch.take() {
+            if scratch.len() >= min_words {
+                return Ok(scratch);
+            }
+            // Too small: keep it available so a later, smaller request could use it,
+            // but serve this one from the heap.
+            self.scratch = Some(scratch);
+        }
+        self.heap.allocate_segment(min_words)
+    }
 }
 
 /// The default allocator: a fresh zeroed heap segment per request.
