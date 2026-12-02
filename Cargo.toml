@@ -6,6 +6,7 @@ members = [
     "capnp-futures",
     "capnp-rpc",
     "bench",
+    "capnp/tests/nostd",
 ]
 
 [workspace.package]

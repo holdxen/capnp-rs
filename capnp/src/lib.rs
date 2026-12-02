@@ -11,6 +11,11 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(feature = "std"), no_std)]
 
+// The runtime can work without the standard library as long as a heap is available:
+// segments, decoded messages and generated buffers all live in `Vec`s.
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
 /// Number of bytes in one Cap'n Proto word.
 pub const BYTES_PER_WORD: usize = 8;
 
@@ -24,4 +29,6 @@ pub mod wire;
 
 #[cfg(feature = "std")]
 pub mod serialize;
+
+#[cfg(feature = "alloc")]
 pub mod serialize_packed;

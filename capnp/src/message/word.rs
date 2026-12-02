@@ -5,6 +5,9 @@
 //! Making those conditions *type-level* instead of *promise-level* is what lets this
 //! crate forbid `unsafe` entirely (decision D6).
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 /// One Cap'n Proto word: 8 bytes, aligned to 8.
 ///
 /// The alignment is why messages can be built from a `Vec<Word>` and read back

@@ -15,6 +15,8 @@
 //! pointers are rejected rather than silently dropped, because the capability table
 //! arrives with P8.
 
+use alloc::vec::Vec;
+
 use crate::error::{Error, Result};
 use crate::message::builder::Builder;
 use crate::message::reader::Reader;

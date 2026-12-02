@@ -7,6 +7,9 @@
 use super::arena::Arena;
 use super::struct_builder::StructBuilder;
 use super::word::{Allocator, HeapAllocator, Segment};
+use alloc::vec;
+use alloc::vec::Vec;
+
 use crate::error::{Error, Result};
 use crate::wire::{BYTES_PER_WORD, Kind};
 

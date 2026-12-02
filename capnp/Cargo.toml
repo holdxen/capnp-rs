@@ -17,7 +17,12 @@ authors.workspace = true
 
 [features]
 default = ["std"]
-std = []
+
+# `std` implies a heap: messages, decoded buffers and generated code all live in
+# `Vec`s, so the runtime cannot run without one.
+std = ["alloc"]
+
+# Heap available but no standard library (`no_std` + `alloc`).
 alloc = []
 
 # Reading a shared message from several threads without atomics or locks.

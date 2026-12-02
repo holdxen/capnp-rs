@@ -24,6 +24,7 @@
 //! hands out a `RefMut<[u8]>` view of message memory; writing anything else while
 //! that view is alive panics with `already borrowed`.
 
+use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use super::word::{Allocator, Segment, Word};

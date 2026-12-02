@@ -30,6 +30,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # The runtime supports `no_std + alloc`; a `std` leak would fail here.
+      - name: Test without std
+        run: |
+          cargo test -p capnp-nostd-test
+          cargo check -p capnp --no-default-features --features alloc
+
       - name: Build
         run: cargo build --workspace --all-targets
 

@@ -11,6 +11,8 @@
 //!
 //! Reference: <https://capnproto.org/encoding.html#packing>
 
+use alloc::vec::Vec;
+
 use crate::error::{Error, Result};
 
 use crate::wire::BYTES_PER_WORD;

@@ -11,6 +11,8 @@
 
 use super::arena::Arena;
 use super::word::Allocator;
+use alloc::vec::Vec;
+
 use crate::error::{Error, Result};
 use crate::wire::{BYTES_PER_WORD, Kind, Pointer};
 

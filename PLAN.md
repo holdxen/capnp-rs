@@ -857,7 +857,11 @@ far pointer 可以把列表体放到另一个段。而我在性能优化时让
 
 ## 12. P9 — 稳定化
 
-- `no_std` / `no-alloc` 轨道（架构上 P1/P2 已预留，此处补 feature 矩阵与测试）
+- **`no_std + alloc` 轨道：已完成。** `std` 现在隐含 `alloc`；`capnp/tests/nostd/` 是一个独立的
+  `#![no_std]` crate，编译并运行消息与 packed 的往返测试。CI 增加了这条检查。
+  纯 `no_alloc`（连堆都不要）尚未支持：`Reader` 用 `Vec<&[u8]>` 存段表，需要泛型化到
+  定长数组或调用方提供的容器——即 §6.3 记录的架构债。
+- `no-alloc` 轨道：⬜ 需要重构 `Reader` 的段表存储
 - 性能对标上游 benchmark（`benchmark/` 下的 carsales/catrank/eval），目标 ≤1.10x
 - 文档：每个公开 API 的 `# Errors`、`# Panics` 齐全（仓库已开 `missing_docs = "warn"`）
 - 发布流程：`capnp` → `capnpc` → `capnp-futures` → `capnp-rpc` 全路径版本锁定（用 `{ version = "x.y", path = ... }` 形式，与上游 CI 的 `--all` 一致）

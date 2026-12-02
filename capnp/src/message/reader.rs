@@ -3,6 +3,8 @@
 //! This is deliberately a skeleton: it parses the segment table and hands out a
 //! root handle, but field accessors and list/union support come later.
 
+use alloc::vec::Vec;
+
 use crate::BYTES_PER_WORD;
 use crate::error::{Error, Result};
 
