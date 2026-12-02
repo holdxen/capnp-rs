@@ -47,7 +47,7 @@ pub fn generate(request: &Request<'_, '_>) -> Result<String, Error> {
     // as standalone types would duplicate the parent's layout under a second name.
     let emittable: Vec<&Node> = nodes
         .iter()
-        .filter(|n| matches!(n.kind, NodeKind::Struct | NodeKind::Enum))
+        .filter(|n| matches!(n.kind, NodeKind::Struct | NodeKind::Enum | NodeKind::Interface))
         .collect();
 
     // A field whose type is an enum node needs to know the enum was emitted (and
@@ -105,6 +105,7 @@ fn write_tree(
             }
             NodeKind::Struct => write_struct(out, node, prefix, paths, modules, enums, all)?,
             NodeKind::Enum => write_enum(out, node, prefix),
+            NodeKind::Interface => write_interface(out, node, prefix, modules, all)?,
             _ => {}
         }
     }
@@ -356,6 +357,120 @@ fn write_struct_list_body(out: &mut String, element: &str, depth: usize) {
     );
     let _ = writeln!(out, "{indent}    }}");
     let _ = writeln!(out, "{indent}}}");
+}
+
+/// Emits a client for an interface.
+///
+/// ## What a generated call does
+///
+/// A method call is three steps: assemble the params with the schema's builder, send a
+/// `Call`, and interpret the `Return`. The first and last use generated types, so the
+/// only thing left in this file is the envelope — which `capnp_rpc::wire` already owns.
+///
+/// ## Why the client holds a `Cap`
+///
+/// A generated client wraps `capnp_rpc::connection::Cap`, which pairs a connection with
+/// the export id the peer named. Keeping the transport out of the generated code means
+/// the same client works over a socket, over two in-process connections, or over
+/// anything that carries frames.
+#[allow(clippy::unnecessary_wraps)] // matches the other emitters' uniform shape
+fn write_interface(
+    out: &mut String,
+    node: &Node,
+    path: &[String],
+    modules: &[(u64, String)],
+    _all: &[Node],
+) -> Result<(), Error> {
+    let _ = writeln!(out, "    /// A client for this interface.");
+    let _ = writeln!(out, "    #[derive(Clone, Debug)]");
+    let _ = writeln!(out, "    pub struct Client {{");
+    let _ = writeln!(
+        out,
+        "        cap: ::capnp_rpc::connection::Cap,"
+    );
+    let _ = writeln!(out, "    }}\n");
+    let _ = writeln!(out, "    impl Client {{");
+    let _ = writeln!(out, "        /// Wraps a capability the peer exported.");
+    let _ = writeln!(out, "        #[must_use]");
+    let _ = writeln!(
+        out,
+        "        pub fn new(cap: ::capnp_rpc::connection::Cap) -> Self {{"
+    );
+    let _ = writeln!(out, "            Self {{ cap }}");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "        /// The export id this client calls.");
+    let _ = writeln!(out, "        #[must_use]");
+    let _ = writeln!(out, "        pub fn export_id(&self) -> u32 {{");
+    let _ = writeln!(out, "            self.cap.export_id()");
+    let _ = writeln!(out, "        }}");
+
+    // The interface's type id is its node id: that is what `Call.interfaceId` carries
+    // and what the peer validates.
+    let type_id = node.id;
+    let _ = writeln!(out, "        /// This interface's schema id, as `Call.interfaceId` carries it.");
+    let _ = writeln!(
+        out,
+        "        pub const TYPE_ID: u64 = {type_id:#x};"
+    );
+
+    for method in &node.methods {
+        let name = escape_keyword(&to_snake_case(&method.name));
+        // The params struct's module, so the caller can build the request.
+        let params_builder = struct_module(method.param_struct, modules, path);
+        let results_reader = struct_module(method.result_struct, modules, path);
+        let _ = writeln!(out, "        /// Starts `{}`.", method.name);
+        let _ = writeln!(out, "        ///");
+        let _ = writeln!(
+            out,
+            "        /// `params` is a complete message whose root is the parameter struct,"
+        );
+        let _ = writeln!(
+            out,
+            "        /// normally built with `{params_builder}::Builder`. The call copies it, so the"
+        );
+        let _ = writeln!(out, "        /// caller keeps ownership.");
+        let _ = writeln!(out, "        ///");
+        let _ = writeln!(out, "        /// Returns the frames the transport must write; the peer answers with");
+        let _ = writeln!(out, "        /// a `Return`, which `take_{name}` interprets.");
+        let _ = writeln!(out, "        ///");
+        let _ = writeln!(out, "        /// # Errors");
+        let _ = writeln!(out, "        /// Propagates frame-build and table errors.");
+        let _ = writeln!(
+            out,
+            "        pub fn {name}(&self, params: &[u8]) -> \
+             ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {{"
+        );
+        let _ = writeln!(out, "            self.cap.call(Self::TYPE_ID, {}, params)", method.ordinal);
+        let _ = writeln!(out, "        }}");
+        let _ = writeln!(out, "        /// Reads `{}`'s results.", method.name);
+        let _ = writeln!(out, "        ///");
+        let _ = writeln!(
+            out,
+            "        /// Returns the results message, whose root is `{results_reader}::Reader`'s"
+        );
+        let _ = writeln!(
+            out,
+            "        /// shape. The bytes are owned, so the caller parses and reads at leisure."
+        );
+        let _ = writeln!(out, "        ///");
+        let _ = writeln!(out, "        /// # Errors");
+        let _ = writeln!(out, "        /// Propagates parse errors, and a remote exception.");
+        let _ = writeln!(
+            out,
+            "        pub fn take_{name}(&self, frame: &[u8]) -> \
+             ::capnp::error::Result<::std::sync::Arc<Vec<u8>>> {{"
+        );
+        let _ = writeln!(out, "            self.cap.take_return(frame)");
+        let _ = writeln!(out, "        }}");
+    }
+
+    let _ = writeln!(out, "    }}");
+    Ok(())
+}
+
+/// The module expression for a struct node's `Builder`/`Reader`.
+fn struct_module(id: u64, modules: &[(u64, String)], self_path: &[String]) -> String {
+    module_of(id, modules, self_path)
 }
 
 /// Emits a Rust enum mirroring a Cap'n Proto enum.

@@ -55,6 +55,98 @@ pub struct Connection {
     registry: Registry,
 }
 
+/// A capability the peer exported, addressable through one connection.
+///
+/// ## Why calls return frames
+///
+/// The connection does no I/O: a transport owns the socket and decides when to read and
+/// write. So a call hands back the frames its dispatch produced, and the transport
+/// writes them. The alternative — a `Cap` holding the socket — would put I/O policy in
+/// the protocol layer and make the in-process tests impossible.
+#[derive(Clone)]
+pub struct Cap {
+    connection: Connection,
+    export_id: u32,
+}
+
+impl core::fmt::Debug for Cap {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Cap")
+            .field("export_id", &self.export_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Cap {
+    /// The export id this capability names.
+    #[must_use]
+    pub fn export_id(&self) -> u32 {
+        self.export_id
+    }
+
+    /// Sends a call, returning the frames the transport must write.
+    ///
+    /// `params` must be a complete message whose root is the method's parameter struct;
+    /// generated code builds it with the schema's own `Builder` types.
+    ///
+    /// # Errors
+    /// Propagates frame-build errors and table violations.
+    pub fn call(&self, interface_id: u64, method: u16, params: &[u8]) -> Result<Vec<Arc<Vec<u8>>>> {
+        let question = self.connection.questions().allocate(true)?;
+        let frame = wire::call_with_params(
+            question,
+            self.export_id,
+            interface_id,
+            method,
+            params,
+        )?;
+        Ok(vec![frame])
+    }
+
+    /// Interprets a `Return` addressed to a call this handle sent.
+    ///
+    /// Returns the results message, whose root is the method's result struct.
+    ///
+    /// # Errors
+    /// - Propagates parse errors.
+    /// - [`Error::BuildFailed`] when the peer answered with an exception, a cancellation,
+    ///   or a variant this level does not carry.
+    pub fn take_return(&self, frame: &[u8]) -> Result<Arc<Vec<u8>>> {
+        wire::with_return(frame, |ret, budget| {
+            use wire::rpc_capnp::r#return::ReturnWhich;
+            match ret.which() {
+                Some(ReturnWhich::Results) => {
+                    let payload = ret.get_results(budget)?;
+                    // The results message is copied out so its root is the result
+                    // struct, matching what generated readers expect.
+                    let coords = payload
+                        .get_content()?
+                        .ok_or(Error::BuildFailed("the return carries no results"))?;
+                    let mut out_budget = capnp::message::Budget::default_limits();
+                    let builder = capnp::message::Builder::new_default();
+                    // `content` is an `AnyPointer`; copying the object it names into a
+                    // fresh message makes it the root.
+                    capnp::message::copy::copy_object_as_root(
+                        &builder,
+                        payload.reader.message(),
+                        coords.0,
+                        coords.1,
+                        &mut out_budget,
+                    )?;
+                    Ok(Arc::new(builder.to_bytes()?))
+                }
+                Some(ReturnWhich::Exception) => {
+                    let exception = ret.get_exception(budget)?;
+                    let reason = exception.get_reason(budget)?;
+                    eprintln!("remote exception: {}", String::from_utf8_lossy(reason));
+                    Err(Error::BuildFailed("the peer reported an exception"))
+                }
+                _ => Err(Error::BuildFailed("the return variant is not supported")),
+            }
+        })
+    }
+}
+
 /// The result of starting a call.
 enum Dispatched {
     /// The call completed. The reply is ready, and the answer table has been updated.
@@ -101,6 +193,20 @@ impl Connection {
     /// Makes the connection answer `Bootstrap` with `capability`.
     pub fn set_bootstrap(&mut self, capability: Arc<dyn Capability>) {
         self.bootstrap = Some(capability);
+    }
+
+    /// A handle to a capability the peer exported, for calling through this connection.
+    ///
+    /// Each generated interface client wraps one of these, so a method call becomes
+    /// "build params, send a `Call`, take the first `Return` that arrives". The
+    /// connection has to be driven by the caller's transport at the same time, which is
+    /// why this returns the frames to send rather than sending them itself.
+    #[must_use]
+    pub fn capability(&self, export_id: u32) -> Cap {
+        Cap {
+            connection: self.clone(),
+            export_id,
+        }
     }
 
     /// The question table, for a caller that sends its own frames.

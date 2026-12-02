@@ -80,4 +80,24 @@ interface Greeting {
         source.contains("pub fn get_request"),
         "the params accessor is generated"
     );
+
+    // An interface must generate a client. Without one a caller hand-builds the `Call`
+    // envelope and re-derives the interface id, which is the guesswork the generator
+    // exists to remove.
+    assert!(
+        source.contains("pub struct Client {"),
+        "interfaces must generate a client"
+    );
+    assert!(
+        source.contains("Self::TYPE_ID"),
+        "the interface id must come from the schema"
+    );
+    assert!(
+        source.contains("pub fn greet("),
+        "interface methods must be generated"
+    );
+    assert!(
+        source.contains("pub fn take_greet("),
+        "and so must the return interpreter"
+    );
 }

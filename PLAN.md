@@ -943,6 +943,7 @@ RPC 层，从不进入 `capnp`。
 | TCP 传输（无压缩帧） | ✅ | 分段读取，保留帧边界之外的字节 |
 | `capnpc-rust` 插件 | ✅ | `capnp compile -orust:dir` 直接可用，真跑 `capnp` 的回归测试 |
 | codegen 的 Builder | ✅ | setter / init / union 选择；客户端可由 schema 驱动构造请求 |
+| codegen 的 interface | ✅ | 生成 `Client`：方法构造 Call、`take_*` 解析 Return，`TYPE_ID` 来自 schema |
 
 仍未实现（按阻塞关系排列）：
 

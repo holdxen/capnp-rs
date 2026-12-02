@@ -378,6 +378,53 @@ pub fn call_frame(
     encode(&builder)
 }
 
+/// Builds a `Call` around an already-built params message.
+///
+/// This is the entry point a schema-driven client uses: the caller assembles its
+/// parameter struct with generated builders, and this wraps it in the protocol envelope.
+/// Keeping the two apart means the envelope's offsets live in one place and the params
+/// shaping lives in the generated code.
+///
+/// # Errors
+/// - Propagates parse errors when `params` is not a message.
+/// - [`Error::LimitExceeded`] when the copy exceeds the traversal budget.
+pub fn call_with_params(
+    question_id: u32,
+    target_export: u32,
+    interface_id: u64,
+    method: u16,
+    params: &[u8],
+) -> Result<Arc<Vec<u8>>> {
+    let src = capnp::message::Reader::new(params)?;
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+
+        let call = root.init_struct(0, 3, 3)?;
+        call.set_u32(0, question_id)?;
+        // `interfaceId` is data slot 1 as a u64. Leaving it zero makes a reference
+        // implementation answer "requested interface not implemented", which is how a
+        // missing field shows up when the peer validates it.
+        call.set_u64(1, interface_id)?;
+        call.set_u16(2, method)?;
+        call.set_u16(3, 0)?; // sendResultsTo.caller
+
+        let target = call.init_struct(0, 1, 1)?;
+        target.set_u16(2, 0)?; // importedCap
+        target.set_u32(0, target_export)?;
+
+        // `params` -> `Payload`; the content slot takes the params message's root object
+        // so the callee's `root()` is its parameter struct, with no wrapper level.
+        let payload = call.init_struct(1, 0, 2)?;
+        let mut budget = capnp::message::Budget::default_limits();
+        capnp::message::copy::copy_pointer_at(&payload, 0, &src, 0, 0, &mut budget)?;
+        // `capTable` is a `List(CapDescriptor)`; empty because these params hold none.
+        let _ = payload.init_struct_list(1, 0, 1, 1)?;
+    }
+    encode(&builder)
+}
+
 /// Builds a `Call` whose params are the `HelloWorld.sayHello` arguments.
 ///
 /// This exists for the interoperability example: it sends a **real** params struct, so

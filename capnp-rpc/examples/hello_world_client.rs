@@ -5,21 +5,19 @@
 //! direction is wrong when implementations disagree — a mismatch in what we *send*
 //! looks different from one in what we *read*.
 //!
-//! ## Both halves are generated
+//! ## Everything is generated
 //!
-//! The request is assembled with the generated `Builder` types and the reply is read
-//! with the generated `Reader` types, so no offset, group level or pointer slot in this
-//! file comes from a hand-written guess. That is the point of the generator: the schema
-//! is the single source of the wire shape.
+//! The client, the request builder and the reply reader all come from
+//! `schema/hello_world_capnp.rs`, so no offset, group level or capability id in this file
+//! is a hand-written guess. What remains here is transport plumbing: connect, bootstrap,
+//! move frames. That division is the point of the generator — the schema owns the wire
+//! shape, the library owns the protocol, and the application owns neither.
 
 use capnp::error::{Error, Result};
 use capnp_rpc::connection::Connection;
 use capnp_rpc::tcp::TcpTransport;
 use capnp_rpc::wire;
-
-/// The generated `HelloWorld` interface id. A `Call` that omits it is answered with
-/// "requested interface not implemented" by any implementation that validates it.
-const HELLO_WORLD_INTERFACE_ID: u64 = 0x8010_72b8_b640_fa59;
+use capnp::message::Budget;
 
 #[allow(clippy::all, clippy::pedantic, dead_code, missing_docs)]
 mod hello_world_capnp {
@@ -47,46 +45,41 @@ fn main() -> Result<()> {
     }
     let export_id = bootstrap_export(&reply)?;
 
-    // `sayHello`'s question must be allocated before the reply arrives, or the
-    // connection has nowhere to record the return.
-    let question = transport.connection().questions().allocate(true)?;
-    let call = wire::hello_call_frame(question, export_id, HELLO_WORLD_INTERFACE_ID, "Rust")?;
-    transport.write_frame(&call)?;
+    // Every step from here is generated: `Client::say_hello` builds the `Call` envelope
+    // and `take_say_hello` interprets the `Return`.
+    let client = hello_world_capnp::hello_world::Client::new(
+        transport.connection().capability(export_id),
+    );
+
+    // `sayHello`'s params, assembled by the generated builder: `init_request` creates
+    // the nested `HelloRequest` and `set_name` writes its text.
+    let params_builder = capnp::message::Builder::new_default();
+    {
+        let params = params_builder.init_root_struct(0, 1)?;
+        let say_hello =
+            hello_world_capnp::hello_world::say_hello_params::Builder { builder: params };
+        let request = say_hello.init_request()?;
+        request.set_name("Rust")?;
+    }
+    let params = params_builder.to_bytes()?;
+
+    for frame in client.say_hello(&params)? {
+        transport.write_frame(&frame)?;
+    }
 
     let reply = transport.read_frame()?.ok_or(Error::Truncated)?;
     for finish in transport.connection().handle(&reply)? {
         transport.write_frame(&finish)?;
     }
 
-
-    wire::with_return(&reply, |ret, budget| {
-        use wire::rpc_capnp::r#return::ReturnWhich;
-        match ret.which() {
-            Some(ReturnWhich::Results) => {
-
-                let payload = ret.get_results(budget)?;
-
-                let results = wire::payload_content_struct(&payload, budget)?;
-
-                // `SayHelloResults.reply` is a group, and a group gets its own struct
-                // level on the wire: the results body holds a pointer to `HelloReply`,
-                // whose slot 0 is the text. The extra level is the step a hand-written
-                // accessor gets wrong — a group reads like a field in the schema but
-                // behaves like a nested struct in the message.
-                let reply = results.get_struct(0, budget)?;
-                let message = reply.get_text(0, budget)?;
-                println!("{}", String::from_utf8_lossy(message));
-                Ok(())
-            }
-            Some(ReturnWhich::Exception) => {
-                let exception = ret.get_exception(budget)?;
-                let reason = exception.get_reason(budget)?;
-                eprintln!("server exception: {}", String::from_utf8_lossy(reason));
-                Err(Error::BuildFailed("the server reported an exception"))
-            }
-            _ => Err(Error::BuildFailed("unexpected return variant")),
-        }
-    })
+    let results = client.take_say_hello(&reply)?;
+    let reader = capnp::message::Reader::new(&results)?;
+    let mut budget = Budget::new(1 << 20);
+    let root = reader.root(&mut budget)?;
+    let say_hello = hello_world_capnp::hello_world::say_hello_results::Reader { reader: root };
+    let show = say_hello.get_reply(&mut budget)?;
+    println!("{}", String::from_utf8_lossy(show.get_message(&mut budget)?));
+    Ok(())
 }
 
 /// The export id the bootstrap return named in its capability table.

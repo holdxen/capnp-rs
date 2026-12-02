@@ -81,9 +81,14 @@ mod node_field {
     pub const ANNOTATIONS: usize = 2;
     /// Pointer slot 3: `struct.fields`.
     pub const FIELDS: usize = 3;
-    /// Pointer slot 3: `enum.enumerants`. It shares this slot with `struct.fields`:
-    /// `Node`'s kind-specific groups are a union, so both live in the same word.
+    /// Pointer slot 3: `enum.enumerants`. It shares this slot with `struct.fields` and
+    /// `interface.methods`: `Node`'s kind-specific groups are a union, so they all live
+    /// in the same word.
     pub const ENUMERANTS: usize = 3;
+    /// Pointer slot 3: `interface.methods`, sharing the union word above.
+    pub const METHODS: usize = 3;
+    /// Pointer slot 4: `interface.superclasses`.
+    pub const SUPERCLASSES: usize = 4;
 }
 
 /// Data- and pointer-section slots of `Field`.
@@ -124,6 +129,18 @@ mod enumerant_field {
     pub const NAME: usize = 0;
     /// Pointer slot 1: `annotations`.
     pub const ANNOTATIONS: usize = 1;
+}
+
+/// Data- and pointer-section slots of `Method`.
+mod method_field {
+    /// Data slot 0: `codeOrder`, which is the method's ordinal.
+    pub const CODE_ORDER: usize = 0;
+    /// Pointer slot 0: `name`.
+    pub const NAME: usize = 0;
+    /// Pointer slot 1: `paramStructType`. Shares the slot with the other type groups.
+    pub const PARAM_STRUCT_TYPE: usize = 1;
+    /// Pointer slot 2: `resultStructType`.
+    pub const RESULT_STRUCT_TYPE: usize = 2;
 }
 
 /// Data- and pointer-section slots of `Type`.
@@ -203,6 +220,21 @@ pub struct Node {
     /// Whether this struct is a *group*: a named sub-section that shares its parent's
     /// storage rather than being an independently sized object.
     pub is_group: bool,
+    /// Methods declared by an interface, in declaration order.
+    pub methods: Vec<Method>,
+}
+
+/// One method of an interface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Method {
+    /// Method name as written in the schema.
+    pub name: String,
+    /// Declaration order, which is the method's ordinal on the wire.
+    pub ordinal: u16,
+    /// The struct a call's params use.
+    pub param_struct: u64,
+    /// The struct a call's results use.
+    pub result_struct: u64,
 }
 
 /// An enum member.
@@ -347,6 +379,24 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
         Vec::new()
     };
 
+    let methods = if kind == NodeKind::Interface {
+        let list = node.get_struct_list(node_field::METHODS, budget)?;
+        let mut methods = Vec::with_capacity(list.element_count);
+        for i in 0..list.element_count {
+            let m = node.get_struct_from_list(list, i, budget)?;
+            methods.push(Method {
+                name: text(&m, method_field::NAME, budget)?,
+                ordinal: m.get_u16(method_field::CODE_ORDER),
+                param_struct: m.get_u64(method_field::PARAM_STRUCT_TYPE),
+                result_struct: m.get_u64(method_field::RESULT_STRUCT_TYPE),
+            });
+        }
+        methods.sort_by_key(|m| m.ordinal);
+        methods
+    } else {
+        Vec::new()
+    };
+
     // Present only for structs that declare a union.
     let discriminant_count = if kind == NodeKind::Struct {
         node.get_u16(node_field::DISCRIMINANT_COUNT)
@@ -375,6 +425,7 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
         discriminant_count,
         discriminant_offset,
         is_group,
+        methods,
     })
 }
 
