@@ -1045,6 +1045,25 @@ RPC 特有的，而是任何 schema 都会遇到：
 守护测试：`a_burst_of_frames_is_delivered_in_order`（五帧按序送达）与
 `a_frame_queued_before_waiting_is_not_lost`（无人等待时先入队的帧仍能取到）。
 
+### 11.4.2 「null 一律等于默认值」这条规则
+
+list 那五处缺陷（§11.4.1）的根因是一条没有写下来的规则：**null 指针表示字段未设置，
+读它应得该类型的默认值**。这条规则对每个访问器都成立，不只是 list。
+
+各访问器当前的实现都**恰好**正确，写法却各不相同：
+
+| 访问器 | 默认值 | 实现方式 |
+|---|---|---|
+| `get_struct` | 空 struct | 靠 `from_pointer` 内部的 null 检查 |
+| `get_text` / `get_data` | 空字节串 | 各自显式检查 `is_null()` |
+| `get_capability` | 索引 0 | 显式检查，并注明 0 同时表示「无能力」 |
+| list 各访问器 | 空列表 | §11.4.1 统一到 `is_pointer_list` / 空列表豁免 |
+
+「恰好正确」到「有意如此」之间的空白，正是 list 那个缺陷存活的原因。所以规则现在
+有测试：`every_pointer_accessor_reads_a_null_slot_as_its_default` 逐个读 null 槽并断言
+默认值；`a_slot_beyond_the_pointer_section_is_a_default` 覆盖**槽本身不存在**的情形
+（与「槽存在但为 null」不同，但对外表现必须一致）。
+
 ### 11.4.1 null 指针读成空列表（已修）
 
 Cap'n Proto 里 null 指针表示「字段未设置」。对 list 字段，那是**空列表**，不是畸形

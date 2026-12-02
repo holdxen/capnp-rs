@@ -207,3 +207,69 @@ fn every_list_accessor_reads_a_null_slot_as_empty() {
         "struct list"
     );
 }
+
+/// Every pointer accessor reads a null slot as its default value.
+///
+/// This is the rule the list accessors were fixed to follow, applied to the rest: a null
+/// pointer means "not set", and each accessor has its own default — an empty struct, an
+/// empty text, capability index 0. Each of those is individually correct today, but
+/// written by hand, and nothing pinned them down. A rewrite that assumed "an unset slot
+/// is an error" would read as a plausible improvement right up until a peer sent one.
+#[test]
+fn every_pointer_accessor_reads_a_null_slot_as_its_default() {
+    let builder = capnp::message::Builder::new_default();
+    // Four pointer slots, none written.
+    builder.init_root_struct(0, 4).unwrap();
+    let bytes = builder.to_bytes().unwrap();
+
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(256);
+    let root = reader.root(&mut budget).unwrap();
+
+    // An absent struct reads as an empty struct, not an error.
+    let nested = root.get_struct(0, &mut budget).expect("empty struct");
+    assert_eq!(nested.data_size_words(), 0, "no data words");
+    assert_eq!(nested.pointer_count(), 0, "no pointers");
+
+    // Absent text and data are empty, not an error.
+    assert_eq!(root.get_text(1, &mut budget).expect("empty text"), b"");
+    assert_eq!(root.get_data(2, &mut budget).expect("empty data"), b"");
+
+    // An absent capability is index 0, which the protocol also uses for "none".
+    assert_eq!(root.get_capability(3).expect("no capability"), 0);
+
+    // And the presence check agrees with all of it.
+    for slot in 0..4 {
+        assert!(
+            !root.is_pointer_non_null(slot),
+            "slot {slot} is null, which is why all of the above read as defaults"
+        );
+    }
+}
+
+/// A slot beyond the struct's pointer section is also a default, not an error.
+///
+/// The two cases are different: a slot that exists and is null, and a slot the struct
+/// does not declare at all. A reader that handles the first and panics on the second
+/// would break whenever a newer writer omits a field.
+#[test]
+fn a_slot_beyond_the_pointer_section_is_a_default() {
+    let builder = capnp::message::Builder::new_default();
+    // One pointer slot only.
+    builder.init_root_struct(0, 1).unwrap();
+    let bytes = builder.to_bytes().unwrap();
+
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(256);
+    let root = reader.root(&mut budget).unwrap();
+
+    assert_eq!(
+        root.get_struct(9, &mut budget)
+            .expect("an undeclared slot is empty")
+            .data_size_words(),
+        0
+    );
+    assert_eq!(root.get_text(9, &mut budget).expect("no text"), b"");
+    assert_eq!(root.get_capability(9).expect("no capability"), 0);
+    assert!(!root.is_pointer_non_null(9), "an undeclared slot is null");
+}
