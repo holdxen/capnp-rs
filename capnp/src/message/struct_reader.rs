@@ -477,6 +477,12 @@ impl<'m, 'a> StructReader<'m, 'a> {
     /// - [`Error::OutOfBounds`] / limit errors during resolution.
     pub fn get_struct_list(&self, i: usize, budget: &mut Budget) -> Result<wire::ListBody> {
         let list = self.get_primitive_list(i, budget)?;
+        // An empty list is a valid struct list: a null pointer means "not set", and a
+        // `Void`-sized body is what both it and a genuinely empty list produce. Rejecting
+        // it would make an unset field unreadable.
+        if list.element_size == wire::ElementSize::Void && list.element_count == 0 {
+            return Ok(list);
+        }
         if list.element_size != wire::ElementSize::InlineComposite {
             return Err(Error::NotAList);
         }

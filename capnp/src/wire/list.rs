@@ -147,6 +147,23 @@ pub fn as_list(
         return Err(Error::NestingLimitExceeded);
     }
 
+    // A null pointer is "this field was never set", which for a list means an empty
+    // one — not a malformed message. The reference implementation writes exactly this,
+    // and rejecting it would turn a valid payload into an error. `follow` does not
+    // special-case null because it also serves structs, where null means an empty
+    // struct body; the list reader has to check first.
+    if Pointer::decode(msg.word(segment_id, word_index)?).is_null() {
+        return Ok(ListBody {
+            segment_id,
+            word_index,
+            element_count: 0,
+            element_size: ElementSize::Void,
+            step_bits: 0,
+            struct_data_bits: 0,
+            struct_pointer_count: 0,
+        });
+    }
+
     let target = resolve::follow(msg, segment_id, word_index)?;
     let describing = Pointer::decode(msg.word(target.tag_segment_id, target.tag_word_index)?);
     if describing.kind() != Kind::List {

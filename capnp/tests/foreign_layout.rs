@@ -125,3 +125,25 @@ fn a_null_capability_table_is_absent_not_invalid() {
 
     assert!(!payload.is_pointer_non_null(1), "the table slot is null");
 }
+
+/// A null capability table can be *read* as an empty list, not just detected as null.
+///
+/// The difference matters: `has_cap_table` is an optimization, and a caller that skips
+/// it — or a reader that does not have it — must still get "no capabilities" rather than
+/// `NotAList`. That error would turn a valid message into a malformed one, which is the
+/// kind of mistake that only shows up against a real peer: the reference implementation
+/// leaves this pointer null whenever nothing needs describing.
+#[test]
+fn a_null_capability_table_reads_as_an_empty_list() {
+    let bytes = foreign_return();
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(256);
+    let message = reader.root(&mut budget).unwrap();
+    let ret = message.get_struct(0, &mut budget).unwrap();
+    let payload = ret.get_struct(0, &mut budget).unwrap();
+
+    let table = payload
+        .get_struct_list(1, &mut budget)
+        .expect("a null table is empty");
+    assert_eq!(table.element_count, 0, "no descriptors");
+}

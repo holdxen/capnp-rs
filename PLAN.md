@@ -1045,6 +1045,28 @@ RPC 特有的，而是任何 schema 都会遇到：
 守护测试：`a_burst_of_frames_is_delivered_in_order`（五帧按序送达）与
 `a_frame_queued_before_waiting_is_not_lost`（无人等待时先入队的帧仍能取到）。
 
+### 11.4.1 null 指针读成空列表（已修）
+
+Cap'n Proto 里 null 指针表示「字段未设置」。对 list 字段，那是**空列表**，不是畸形
+消息。`as_list` 曾经不特判 null：null 的 kind 是 `Struct`（bits 0-1 为 0），
+`follow` 把它当 struct 处理，随后 `describing.kind() != Kind::List` 报
+**`NotAList`**。
+
+后果是真实的：C++ 实现在不需要描述任何能力时把 `Payload.capTable` 留为 null
+（`capnp/tests/foreign_layout.rs` 记录了这份字节），而 `get_cap_table` 不检查
+`has_cap_table` 就直接读——于是 `NotAList`。把合法消息当成畸形消息，是只在真实
+对端上才暴露的错。
+
+修法两处：
+
+1. `as_list` 先判断 `is_null()`，返回零元素的 `Void` ListBody。
+2. `get_struct_list` 接受「`Void` 且 0 元素」，因为 null 与真正空列表都产生这个形状；
+   否则第 1 步修好了 `as_list`、却在上一层又报同样的错。
+
+守卫测试：`a_null_capability_table_reads_as_an_empty_list`。既有的
+`a_null_capability_table_is_absent_not_invalid` 只断言「指针是 null」——**没有测读它**，
+所以这个缺陷一直没被发现。
+
 ### 11.10.3 `select!` 的取消安全性
 
 `Transport::run` 用 `select!` 在「读下一帧」与「写出站帧」之间切换，每次切换都会取消
