@@ -29,6 +29,31 @@ pub fn read_message_from_flat_slice<'a>(
     Ok(reader)
 }
 
+/// Like [`read_message_from_flat_slice`], but reports an empty slice as "no message".
+///
+/// ## Why this is separate
+///
+/// A caller reading a stream of unknown length loops until the messages run out. With
+/// [`read_message_from_flat_slice`] alone it cannot tell "the stream ended" from "the
+/// stream ended in the middle of a message": both are [`Error::Truncated`]. That
+/// difference decides whether an error is reported or the loop simply stops.
+///
+/// The slice is advanced past the message on success, and left untouched on `Ok(None)`.
+///
+/// # Errors
+/// - [`Error::Truncated`] when the slice holds *some* bytes but not a whole message.
+/// - [`Error::BadSegmentCount`] / [`Error::LimitExceeded`] as
+///   [`read_message_from_flat_slice`].
+pub fn try_read_message_from_flat_slice<'a>(
+    slice: &mut &'a [u8],
+    budget_words: usize,
+) -> Result<Option<Reader<'a>>> {
+    if slice.is_empty() {
+        return Ok(None);
+    }
+    read_message_from_flat_slice(slice, budget_words).map(Some)
+}
+
 /// The total byte length of the message whose segment table starts with `first`.
 ///
 /// A message's length is not stored anywhere: the first word carries the segment count
@@ -196,5 +221,50 @@ mod tests {
             Err(Error::LimitExceeded)
         ));
         assert!(frame_length(&first, &[], 100).is_ok());
+    }
+
+    /// Reading a stream of messages stops cleanly at the end, and only at the end.
+    ///
+    /// The three cases a caller has to distinguish: no bytes left (the stream ended),
+    /// enough bytes for a message (read it, continue), and some bytes but not a whole
+    /// message (the stream was cut short, which is an error). Folding the first and
+    /// third together is what makes a loop either spin forever or hide a truncation.
+    #[test]
+    fn a_stream_of_messages_ends_cleanly_and_only_at_the_end() {
+        let builder = crate::message::Builder::new_default();
+        let root = builder.init_root_struct(1, 0).unwrap();
+        root.set_u32(0, 0x1234).unwrap();
+        let one = builder.to_bytes().unwrap();
+
+        // Two messages back to back, then nothing.
+        let mut two = one.clone();
+        two.extend_from_slice(&one);
+        let mut slice: &[u8] = &two;
+
+        let first = try_read_message_from_flat_slice(&mut slice, 64)
+            .expect("the first message reads")
+            .expect("there was a message");
+        assert_eq!(first.total_bytes(), one.len());
+
+        let second = try_read_message_from_flat_slice(&mut slice, 64)
+            .expect("the second message reads")
+            .expect("there was a second message");
+        assert_eq!(second.total_bytes(), one.len());
+
+        assert!(
+            try_read_message_from_flat_slice(&mut slice, 64)
+                .expect("an empty stream is not an error")
+                .is_none(),
+            "the stream ended after exactly two messages"
+        );
+
+        // Truncated: some bytes, but not a whole message. Not `None`.
+        let mut short: &[u8] = &two[..one.len() + 8];
+        let _ = try_read_message_from_flat_slice(&mut short, 64).expect("the first message");
+        assert_eq!(
+            try_read_message_from_flat_slice(&mut short, 64).unwrap_err(),
+            Error::Truncated,
+            "a partial message is an error, not the end of the stream"
+        );
     }
 }

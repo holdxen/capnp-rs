@@ -27,7 +27,7 @@
 | packed | 同步与异步（`PackedRead`/`PackedWrite`）双向；与 C++ 逐字节对齐（§11.10.10） |
 | 性能 | 混合读 1.06x 上游；RPC 往返 11.7 µs（本地）/ 33.5 µs（socket） |
 
-规模：**360 个测试**（capnp 171 / capnpc 40 / capnp-futures 21 / capnp-rpc 126），
+规模：**361 个测试**（capnp 171 / capnpc 40 / capnp-futures 21 / capnp-rpc 126），
 4 个 crate，全部 clippy `--all-targets` 零警告。
 
 ### 0.2 边界在哪
@@ -52,12 +52,12 @@
 | `capnp-futures` | 异步 packed 读写缺失 —— **已补** |
 | `capnpc` | `generated_code!` 宏与 `CompilerCommand` 根导出缺失 —— **已补** |
 | `capnp-rpc` | `BrokenCap` 缺失 —— **已补**；`RpcSystem`/`VatNetwork`/`twoparty`/`auto_reconnect` 是**架构差异**（两方连接 vs vat 网络），不补 |
-| `capnp` | 多数是模块组织差异（`wire::list_types` 对上十几个 `*_list` 模块），无缺函数 |
+| `capnp` | 多数是模块组织差异（`wire::list_types` 对上十几个 `*_list` 模块）；`serialize` 缺一个 `try_read_message` 语义 —— **已补** |
 
 补的过程中有两个领域暴露了真 bug：异步 packed 的 `0xff` tag 歧义与 `Pending` 时丢
 数据（§11.10.11）；framing 算术两处分歧与 null 指针的五处 `NotAList`（§11.10.4、
-§11.10.5）。`generated_code!`、`CompilerCommand` 根导出与 `BrokenCap` 是纯功能补充，
-没有伴随缺陷。
+§11.10.5）。`generated_code!`、`CompilerCommand` 根导出、`BrokenCap` 与
+`try_read_message_from_flat_slice` 是纯功能补充，没有伴随缺陷。
 
 ### 0.3 这个项目最值得记的一件事
 
