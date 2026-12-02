@@ -295,6 +295,31 @@ mod in_memory {
     use crate::connection::Connection;
     use crate::wire;
 
+    /// A frame read with a deadline.
+    ///
+    /// `read_frame` waits for the peer to write, so a regression in the framing path
+    /// makes it wait forever and the suite hangs instead of failing. The same hazard
+    /// applied to `Connection::next_outbound` and cost a mutation sweep a full minute
+    /// of not knowing which test was stuck.
+    ///
+    /// These tests use a `current_thread` runtime, where a blocked test future also
+    /// stops the timer from advancing — hence the deadline lives in a `multi_thread`
+    /// test when the wait can block. Here the duplex pair is driven from one task, so
+    /// the write completes before the read is polled and the deadline is a guard
+    /// against a future change rather than a live risk.
+    ///
+    /// Returns the read's own `Result` — a protocol error is a legitimate outcome a test
+    /// may assert on. Only *not finishing at all* is treated as a failure here, so the
+    /// `Err` case must travel through rather than be converted.
+    async fn read_frame_within(
+        transport: &mut Transport<tokio::io::DuplexStream>,
+        what: &str,
+    ) -> crate::Result<Option<Vec<u8>>> {
+        tokio::time::timeout(std::time::Duration::from_secs(5), transport.read_frame())
+            .await
+            .unwrap_or_else(|_| panic!("no frame: {what}"))
+    }
+
     /// A message with one data word, enough to prove a frame survives framing.
     fn sample() -> Vec<u8> {
         let builder = capnp::message::Builder::new_default();
@@ -318,7 +343,7 @@ mod in_memory {
             Transport::new(Connection::new(None), b),
         );
         left.write_frame(&message).await.expect("write");
-        let read = right.read_frame().await.expect("read").expect("a frame");
+        let read = read_frame_within(&mut right, "read").await.expect("read").expect("a frame");
         assert_eq!(read, message, "the frame round-trips through the pipe");
     }
 
@@ -339,8 +364,8 @@ mod in_memory {
         both.extend_from_slice(&second);
         left.write_frame(&both).await.expect("write both");
 
-        assert_eq!(right.read_frame().await.unwrap().unwrap(), first);
-        assert_eq!(right.read_frame().await.unwrap().unwrap(), second);
+        assert_eq!(read_frame_within(&mut right, "a frame").await.unwrap().unwrap(), first);
+        assert_eq!(read_frame_within(&mut right, "a frame").await.unwrap().unwrap(), second);
     }
 
     /// A truncated frame is an error, not a clean end.
@@ -357,7 +382,7 @@ mod in_memory {
             .await
             .expect("write partial");
         drop(left);
-        assert!(right.read_frame().await.is_err());
+        assert!(read_frame_within(&mut right, "a frame").await.is_err());
     }
 
     /// An RPC round trip over a pipe: bootstrap, answer, finish.

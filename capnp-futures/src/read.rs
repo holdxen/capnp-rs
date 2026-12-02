@@ -179,19 +179,7 @@ mod tests {
         bytes
     }
 
-    /// Minimal executor: polls a future to completion without pinning a runtime.
-    fn block_on<F: Future>(fut: F) -> F::Output {
-        use std::task::{Context, Poll, Waker};
-        let waker = Waker::noop();
-        let mut cx = Context::from_waker(waker);
-        let mut fut = std::pin::pin!(fut);
-        loop {
-            match fut.as_mut().poll(&mut cx) {
-                Poll::Ready(v) => return v,
-                Poll::Pending => {}
-            }
-        }
-    }
+    use crate::test_executor::block_on;
 
     #[test]
     fn reads_a_message_from_an_in_memory_source() {

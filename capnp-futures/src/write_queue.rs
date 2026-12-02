@@ -228,18 +228,7 @@ mod tests {
     }
 
     /// Polls a future to completion.
-    fn block_on<F: Future>(fut: F) -> F::Output {
-        use std::task::{Context, Poll, Waker};
-        let waker = Waker::noop();
-        let mut cx = Context::from_waker(waker);
-        let mut fut = std::pin::pin!(fut);
-        loop {
-            match fut.as_mut().poll(&mut cx) {
-                Poll::Ready(v) => return v,
-                Poll::Pending => {}
-            }
-        }
-    }
+    use crate::test_executor::block_on;
 
     #[test]
     fn writes_messages_in_order() {

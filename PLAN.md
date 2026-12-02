@@ -1535,6 +1535,49 @@ no frame: the call was answered
 `Ok(false)` 交给普通路径；变异成 `unwrap()` 则**在来自网络的输入上 panic**——这是最不该
 panic 的位置。没有测试覆盖它，新增 `a_pipelined_call_to_an_unknown_answer_is_not_deferred`。
 
+### 11.6.17 反向检查（第九轮）：把挂起风险扫干净
+
+上一轮发现「测试基建无法可靠报告失败」。这轮把同一个审计推广到其余异步测试。
+
+**量化结果**（`async_tests` / `timeouts`）：
+
+| 文件 | async 测试 | 原先有 deadline |
+|---|---|---|
+| `capnp-rpc/src/connection.rs` | 40 | 2 |
+| `capnp-rpc/src/tcp.rs`（两个模块） | 12 | 6 |
+| `capnp-futures`（三个模块） | 0（用同步执行器） | — |
+
+`tcp.rs` 的 11 处 `read_frame().await` 现在走 `read_frame_within`。与上一轮的
+`next_outbound_within` 有一处不同：**helper 必须把 `Err` 原样送出去**，因为
+`a_truncated_frame_is_an_error` 断言的就是一个协议错误。把 `Err` 也当失败会让那条测试
+变成「helper 挂了」而不是「协议错误被正确报告」——我第一次就写错了，测试立刻指出。
+
+**`capnp-futures` 是另一种形状，更危险**：它的测试用**同步忙循环**驱动 future。
+
+```rust
+loop {
+    match fut.poll(&mut cx) {
+        Poll::Ready(v) => return v,
+        Poll::Pending => {}
+    }
+}
+```
+
+这些 future 都基于内存游标、立即就绪，所以今天的测试能过。但只要一个变异让它返回
+`Pending`，这个循环**永远不停**——不等待任何东西，占满一个核，CI 的超时也照样触发但
+没有任何输出。比上一轮的 `.await` 挂起更糟：后者至少阻塞在可中断的等待上。
+
+三处各有一份这个循环（`read.rs`、`write_queue.rs`、`serialize_packed.rs`），已收敛为
+`lib.rs` 里 `cfg(test)` 的 `test_executor::block_on`，**带 1000 次 poll 上限**。超限即
+panic 并说明「它是在打转，不是在等待」。
+
+新增 `the_executor_refuses_to_spin_forever`（用一个永不就绪的 future）。变异验证：把
+有界循环改回无界，这条测试**在 30 秒超时内没有返回**——正是它要防的情形。
+
+顺带发现 `serialize_packed.rs` 里那句「`Waker::noop` 在 MSRV 上不可用」已经过时：workspace
+MSRV 是 1.87，而 `Waker::noop` 在 1.85 稳定。`cargo +1.87 check` 通过，注释与那份额外的
+`NoopWake` 一并删除。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是

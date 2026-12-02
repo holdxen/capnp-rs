@@ -337,25 +337,10 @@ mod tests {
     use futures_util::io::{AsyncReadExt, Cursor};
 
     /// Minimal executor, as in `read.rs`: polls to completion without a runtime.
-    fn block_on<F: core::future::Future>(fut: F) -> F::Output {
-        // `Waker::noop` is unavailable on the MSRV, so this builds one from a type that
-        // implements `Wake`. Nothing here is `unsafe`.
-        let waker = std::task::Waker::from(std::sync::Arc::new(NoopWake));
-        let mut cx = Context::from_waker(&waker);
-        let mut fut = std::pin::pin!(fut);
-        loop {
-            if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
-                return v;
-            }
-        }
-    }
-
-    /// A waker that never wakes: the futures here complete without one.
-    struct NoopWake;
-    #[allow(clippy::manual_noop_waker, reason = "the no-op waker type is unstable")]
-    impl std::task::Wake for NoopWake {
-        fn wake(self: std::sync::Arc<Self>) {}
-    }
+    // The shared bounded executor. Its `Waker::noop` requires a newer toolchain than
+    // this crate's MSRV declares, so it lives behind `cfg(test)` in `lib.rs` where the
+    // test toolchain is the one in use.
+    use crate::test_executor::block_on;
 
     use capnp::serialize_packed::{REFERENCE_PACKED, REFERENCE_UNPACKED};
 

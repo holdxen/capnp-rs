@@ -52,9 +52,70 @@ pub fn read_message<'a>(
     async move { capnp::message::Reader::new(bytes) }
 }
 
+/// A test executor that polls a future to completion, with a bounded number of polls.
+///
+/// ## Why the bound exists
+///
+/// The futures in this crate's tests complete without a waker — every source is an
+/// in-memory cursor that is ready immediately. A plain `loop { poll }` works today and
+/// would spin *forever* if a regression made one of them return `Pending`: no output, no
+/// failure, a test binary burning a core until CI's timeout. A poll counter turns that
+/// silent hang into a panic naming the future.
+///
+/// Three test modules had their own copy of this loop, which is why the guard went into
+/// one place.
+#[cfg(test)]
+mod test_executor {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    /// Polls `fut` to completion, panicking if it takes more than `limit` polls.
+    ///
+    /// `limit` is generous: these futures are ready on the first or second poll, and the
+    /// bound is only there to stop an infinite spin.
+    pub fn block_on<F: Future>(fut: F) -> F::Output {
+        block_on_bounded(fut, 1000)
+    }
+
+    pub fn block_on_bounded<F: Future>(fut: F, limit: usize) -> F::Output {
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut fut = std::pin::pin!(fut);
+        for _ in 0..limit {
+            if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) {
+                return value;
+            }
+        }
+        panic!("future did not complete in {limit} polls; it is spinning, not waiting");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::read_message;
+
+    /// The executor's poll bound turns a never-completing future into a failure.
+    ///
+    /// Without it this test would spin on a core with no output — worse than a hang,
+    /// because it does not even block on anything the harness can interrupt.
+    #[test]
+    fn the_executor_refuses_to_spin_forever() {
+        use core::future::Future;
+        use core::pin::Pin;
+        use core::task::{Context, Poll};
+
+        /// A future that is never ready.
+        struct Never;
+        impl Future for Never {
+            type Output = ();
+            fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+                Poll::Pending
+            }
+        }
+
+        let result = std::panic::catch_unwind(|| crate::test_executor::block_on(Never));
+        assert!(result.is_err(), "a future that never completes must panic");
+    }
 
     #[test]
     fn read_future_is_send() {
