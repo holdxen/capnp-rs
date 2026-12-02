@@ -276,7 +276,9 @@ mod tests {
         assert!(Frame::parse(Arc::new(Vec::new())).is_err());
     }
 
-    /// Probe: can generated single-lifetime readers be built from a real message?
+    /// Generated bindings must be constructible from a real frame: the whole RPC
+    /// layer depends on this, and it is the one thing a generator test cannot
+    /// prove on its own (it compiles the code but never instantiates it).
     #[test]
     fn generated_readers_accept_a_real_frame() {
         let bytes = encode_kind(MessageKind::Bootstrap, 1).expect("encode");
@@ -285,7 +287,10 @@ mod tests {
         let mut budget = Budget::new(64);
         let root = reader.root(&mut budget).expect("root");
         let msg = rpc_capnp::message::Reader { reader: root };
-        assert_eq!(msg.which_raw(), 8);
+        assert_eq!(msg.which_raw(), 8, "discriminant 8 is bootstrap");
+        // `encode_kind` builds the envelope only, so the variant's payload slot is
+        // null. That the accessor is reachable at all is what this test establishes.
+        assert!(!msg.has_bootstrap(), "the envelope carries no payload");
     }
 
     #[test]

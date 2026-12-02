@@ -64,7 +64,7 @@ fn reads_field_slots_exactly() {
         ("id", 0, 0, Type::Int(32)),
         ("name", 1, 0, Type::Text),
         ("email", 2, 1, Type::Text),
-        ("phones", 3, 2, Type::List(Box::new(Type::Ref(0)))), // id compared separately
+        ("phones", 3, 2, Type::List(Box::new(Type::Struct(0)))), // id compared separately
         ("employment", 4, 0, Type::Void),
     ];
     assert_eq!(person.fields.len(), expected.len());

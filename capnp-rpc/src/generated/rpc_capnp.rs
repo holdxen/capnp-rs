@@ -67,73 +67,73 @@ pub mod message {
         }
     }
     impl<'a> Reader<'a> {
-        pub fn get_unimplemented(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_unimplemented(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<self::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(self::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_unimplemented(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_abort(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_abort(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::exception::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::exception::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_abort(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_bootstrap(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_bootstrap(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::bootstrap::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::bootstrap::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_bootstrap(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_call(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_call(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::call::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::call::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_call(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_return(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_return(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::r#return::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::r#return::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_return(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_finish(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_finish(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::finish::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::finish::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_finish(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_resolve(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_resolve(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::resolve::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::resolve::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_resolve(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_release(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_release(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::release::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::release::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_release(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_disembargo(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_disembargo(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::disembargo::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::disembargo::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_disembargo(&self) -> bool {
@@ -145,33 +145,33 @@ pub mod message {
         pub fn get_obsolete_delete(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(0)
         }
-        pub fn get_provide(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_provide(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::provide::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::provide::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_provide(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_accept(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_accept(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::accept::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::accept::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_accept(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_third_party_answer(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_third_party_answer(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::third_party_answer::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::third_party_answer::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_third_party_answer(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_join(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_join(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::join::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::join::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_join(&self) -> bool {
@@ -220,13 +220,10 @@ pub mod exception {
         pub fn has_reason(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_type(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
-            let inner = self.reader.get_struct(2, budget)?;
-            Ok(Reader { reader: inner })
-        }
+        /// The `type` code, or `None` for a code this build does not know.
         #[must_use]
-        pub fn has_type(&self) -> bool {
-            self.reader.is_pointer_non_null(2)
+        pub fn get_type(self) -> Option<self::r#type::Type> {
+            self::r#type::Type::from_code(self.reader.get_u16(2))
         }
         #[must_use]
         pub fn get_obsolete_is_callers_fault(self) -> bool {
@@ -355,9 +352,9 @@ pub mod call {
         pub fn get_question_id(self) -> u32 {
             self.reader.get_u32(0)
         }
-        pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::message_target::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::message_target::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_target(&self) -> bool {
@@ -383,15 +380,69 @@ pub mod call {
         pub fn get_only_promise_pipeline(self) -> bool {
             self.reader.get_bool_field(130)
         }
-        pub fn get_params(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_params(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::payload::Reader<'a>> {
             let inner = self.reader.get_struct(1, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::payload::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_params(&self) -> bool {
             self.reader.is_pointer_non_null(1)
         }
-        pub fn get_send_results_to(self) {}
+        /// A view of the `sendResultsTo` group, sharing this struct's storage.
+        #[must_use]
+        pub fn get_send_results_to(self) -> self::send_results_to::Reader<'a> {
+            self::send_results_to::Reader { reader: self.reader }
+        }
+    }
+    pub mod send_results_to {
+    #[derive(Clone, Copy, Debug)]
+    pub struct Reader<'a> {
+        pub(crate) reader: ::capnp::message::StructReader<'a, 'a>,
+    }
+
+    impl<'a> Reader<'a> {
+        /// The union's discriminant value.
+        #[must_use]
+        pub fn which_raw(&self) -> u16 {
+            self.reader.get_u16(3)
+        }
+
+        /// The active union member, or `None` for an unknown discriminant.
+        #[must_use]
+        pub fn which(&self) -> Option<SendResultsToWhich> {
+            SendResultsToWhich::from_code(self.which_raw())
+        }
+
+    }
+
+    /// Union member selector.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(u16)]
+    pub enum SendResultsToWhich {
+        Caller = 0,
+        Yourself = 1,
+        ThirdParty = 2,
+    }
+
+    impl SendResultsToWhich {
+        /// Decodes a wire discriminant.
+        #[must_use]
+        pub fn from_code(code: u16) -> Option<Self> {
+            match code {
+                0 => Some(Self::Caller),
+                1 => Some(Self::Yourself),
+                2 => Some(Self::ThirdParty),
+                _ => None,
+            }
+        }
+    }
+    impl<'a> Reader<'a> {
+        pub fn get_caller(self) {}
+        pub fn get_yourself(self) {}
+        pub fn get_third_party(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
+            self.reader.get_any_pointer(2)
+        }
+    }
     }
 }
 pub mod call_list {
@@ -482,17 +533,17 @@ pub mod r#return {
         pub fn get_no_finish_needed(self) -> bool {
             self.reader.get_bool_field(33)
         }
-        pub fn get_results(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_results(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::payload::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::payload::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_results(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_exception(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_exception(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::exception::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::exception::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_exception(&self) -> bool {
@@ -629,17 +680,17 @@ pub mod resolve {
         pub fn get_promise_id(self) -> u32 {
             self.reader.get_u32(0)
         }
-        pub fn get_cap(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_cap(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::cap_descriptor::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::cap_descriptor::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_cap(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_exception(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_exception(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::exception::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::exception::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_exception(&self) -> bool {
@@ -772,9 +823,9 @@ pub mod provide {
         pub fn get_question_id(self) -> u32 {
             self.reader.get_u32(0)
         }
-        pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::message_target::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::message_target::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_target(&self) -> bool {
@@ -869,9 +920,9 @@ pub mod join {
         pub fn get_question_id(self) -> u32 {
             self.reader.get_u32(0)
         }
-        pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::message_target::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::message_target::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_target(&self) -> bool {
@@ -916,15 +967,75 @@ pub mod disembargo {
     }
 
     impl<'a> Reader<'a> {
-        pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::message_target::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::message_target::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_target(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_context(self) {}
+        /// A view of the `context` group, sharing this struct's storage.
+        #[must_use]
+        pub fn get_context(self) -> self::context::Reader<'a> {
+            self::context::Reader { reader: self.reader }
+        }
+    }
+    pub mod context {
+    #[derive(Clone, Copy, Debug)]
+    pub struct Reader<'a> {
+        pub(crate) reader: ::capnp::message::StructReader<'a, 'a>,
+    }
+
+    impl<'a> Reader<'a> {
+        /// The union's discriminant value.
+        #[must_use]
+        pub fn which_raw(&self) -> u16 {
+            self.reader.get_u16(2)
+        }
+
+        /// The active union member, or `None` for an unknown discriminant.
+        #[must_use]
+        pub fn which(&self) -> Option<ContextWhich> {
+            ContextWhich::from_code(self.which_raw())
+        }
+
+    }
+
+    /// Union member selector.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(u16)]
+    pub enum ContextWhich {
+        SenderLoopback = 0,
+        ReceiverLoopback = 1,
+        Accept = 2,
+    }
+
+    impl ContextWhich {
+        /// Decodes a wire discriminant.
+        #[must_use]
+        pub fn from_code(code: u16) -> Option<Self> {
+            match code {
+                0 => Some(Self::SenderLoopback),
+                1 => Some(Self::ReceiverLoopback),
+                2 => Some(Self::Accept),
+                _ => None,
+            }
+        }
+    }
+    impl<'a> Reader<'a> {
+        #[must_use]
+        pub fn get_sender_loopback(self) -> u32 {
+            self.reader.get_u32(0)
+        }
+        #[must_use]
+        pub fn get_receiver_loopback(self) -> u32 {
+            self.reader.get_u32(0)
+        }
+        pub fn get_accept(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
+            self.reader.get_data(1, budget)
+        }
+    }
     }
 }
 pub mod disembargo_list {
@@ -1042,9 +1153,9 @@ pub mod message_target {
         pub fn get_imported_cap(self) -> u32 {
             self.reader.get_u32(0)
         }
-        pub fn get_promised_answer(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_promised_answer(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::promised_answer::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::promised_answer::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_promised_answer(&self) -> bool {
@@ -1305,17 +1416,17 @@ pub mod cap_descriptor {
         pub fn get_receiver_hosted(self) -> u32 {
             self.reader.get_u32(1)
         }
-        pub fn get_receiver_answer(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_receiver_answer(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::promised_answer::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::promised_answer::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_receiver_answer(&self) -> bool {
             self.reader.is_pointer_non_null(0)
         }
-        pub fn get_third_party_hosted(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Reader<'a>> {
+        pub fn get_third_party_hosted(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::third_party_cap_descriptor::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
-            Ok(Reader { reader: inner })
+            Ok(super::third_party_cap_descriptor::Reader { reader: inner })
         }
         #[must_use]
         pub fn has_third_party_hosted(&self) -> bool {

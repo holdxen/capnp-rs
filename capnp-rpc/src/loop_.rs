@@ -1,0 +1,636 @@
+//! The inbound message loop.
+//!
+//! ## Why this is a function, not a task
+//!
+//! A message loop that owns a socket, a task set and a capability table is hard to
+//! test: every state transition needs a connection. So the decision half lives here
+//! as a pure function over one frame, and the transport half (the thing that awaits
+//! reads and writes) calls it. The result, [`Inbound`], is the complete list of
+//! actions the loop must take next.
+//!
+//! That split is what lets this module be tested with pre-built bytes and no
+//! transport at all, and it keeps the transport replaceable — an in-process
+//! connection and a socket both just deliver frames.
+//!
+//! ## Levels
+//!
+//! The protocol defines levels 0-4. What is handled here is level 1's call/return/
+//! finish/bootstrap plus the minimum needed to behave correctly when a peer uses
+//! something this implementation does not support: an unknown or unsupported message
+//! becomes [`Inbound::SendUnimplemented`], never silence. Silence would leave the
+//! peer waiting forever on a question it thinks is open.
+//!
+//! ## Locking
+//!
+//! This module holds no locks and takes no table by reference. It reads a frame and
+//! reports what should happen; the caller applies that to the question/answer tables
+//! under their own locks (decision D8).
+
+use capnp::error::Result;
+use capnp::message::Budget;
+
+use crate::tables::{AnswerTable, QuestionId, QuestionTable};
+use crate::wire::{self, MessageKind};
+
+/// Something the loop must do in response to a frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inbound {
+    /// Nothing to do; the frame was informational or already satisfied.
+    None,
+    /// A call arrived and must be dispatched to `target` with these arguments.
+    Call(Call),
+    /// A return arrived for a question this side asked.
+    Return(Return),
+    /// A finish arrived, releasing the answer `id`.
+    Finish(QuestionId),
+    /// A bootstrap request: answer it with the bootstrap capability.
+    Bootstrap(QuestionId),
+    /// The connection is being torn down.
+    Abort(Abort),
+    /// The peer sent something unsupported; echo it back as `unimplemented`.
+    ///
+    /// The frame bytes are the ones to echo: the protocol defines the reply as the
+    /// same message wrapped in `Message.unimplemented`.
+    SendUnimplemented,
+    /// A `Release`: the peer dropped `count` references to export `id`.
+    Release(Release),
+}
+
+/// A dispatched call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Call {
+    /// The question id the caller chose; the return must carry it back.
+    pub question_id: QuestionId,
+    /// Interface and method the caller asked for.
+    pub interface_id: u64,
+    /// Method ordinal within the interface.
+    pub method: u16,
+    /// The params payload, as the borrowed message bytes.
+    pub params: ParamsPayload,
+    /// Whether the caller wants the results held rather than returned
+    /// (`Call.sendResultsTo.yourself`).
+    pub results_to_caller: bool,
+}
+
+/// A params or results payload with its capability table.
+///
+/// The bytes are kept whole rather than pre-resolved to a root: the payload's
+/// interpretation depends on the method's schema, which only the capability being
+/// called knows. `cap_table` holds the indices mentioned by the payload, in the
+/// order the wire declared them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParamsPayload {
+    /// The message's bytes, including any segments the payload spans.
+    pub bytes: Box<[u8]>,
+    /// Capability indices the payload references, resolved by the caller.
+    pub cap_indices: Vec<u32>,
+}
+
+/// A return for an outstanding question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Return {
+    /// The call succeeded. `payload` is absent for a `Bootstrap` whose result is a
+    /// bare capability, which carries no struct content.
+    Results {
+        /// The question being answered.
+        question_id: QuestionId,
+        /// The results payload.
+        payload: ParamsPayload,
+        /// Whether the callee asked for the params' capabilities to be released.
+        release_param_caps: bool,
+    },
+    /// The call failed.
+    Exception {
+        /// The question being answered.
+        question_id: QuestionId,
+        /// The message the peer supplied.
+        reason: String,
+        /// Whether the failure is expected to recur (the protocol's `failed` type).
+        retryable: bool,
+    },
+    /// The call was canceled because this side sent a `Finish` first.
+    Canceled {
+        /// The question being answered.
+        question_id: QuestionId,
+    },
+    /// The results were sent to the caller directly
+    /// (`Call.sendResultsTo.yourself` was in effect).
+    ResultsSentElsewhere {
+        /// The question being answered.
+        question_id: QuestionId,
+    },
+    /// The results live under another question.
+    TakeFromOtherQuestion {
+        /// The question being answered.
+        question_id: QuestionId,
+        /// Where the results actually are.
+        other: QuestionId,
+    },
+    /// A third party holds the results (level 3).
+    AwaitFromThirdParty {
+        /// The question being answered.
+        question_id: QuestionId,
+    },
+}
+
+/// A connection teardown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Abort {
+    /// The peer's explanation.
+    pub reason: String,
+    /// Whether the peer considers the failure its own fault.
+    pub remote_fault: bool,
+}
+
+/// A capability release.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    /// The export being dropped.
+    pub id: u32,
+    /// How many references to drop.
+    pub count: u32,
+}
+
+/// Reads and classifies one frame.
+///
+/// # Errors
+/// - Whatever [`wire::Frame::parse`] returns for malformed bytes.
+/// - [`capnp::error::Error::BuildFailed`] for a `Call` whose payload is missing, or
+///   a `Return` whose union member is absent.
+pub fn receive(frame: &wire::Frame, bytes: &[u8]) -> Result<Inbound> {
+    // The frame holds its own copy of the bytes for the sender path; the caller
+    // passes the same bytes here so payloads can be borrowed rather than copied.
+    let _ = frame.bytes();
+    let reader = capnp::message::Reader::new(bytes)?;
+    // A hostile message is bounded by the same limits as any other traversal.
+    let mut budget = Budget::default_limits();
+    let root = reader.root(&mut budget)?;
+    let msg = wire::rpc_capnp::message::Reader { reader: root };
+
+    match frame.kind() {
+        MessageKind::Bootstrap => {
+            let bootstrap = msg.get_bootstrap(&mut budget)?;
+            Ok(Inbound::Bootstrap(bootstrap.get_question_id()))
+        }
+        MessageKind::Call => {
+            let call = msg.get_call(&mut budget)?;
+            read_call(call, bytes, &mut budget)
+        }
+        MessageKind::Return => {
+            let ret = msg.get_return(&mut budget)?;
+            read_return(ret, bytes, &mut budget)
+        }
+        MessageKind::Finish => {
+            let finish = msg.get_finish(&mut budget)?;
+            Ok(Inbound::Finish(finish.get_question_id()))
+        }
+        MessageKind::Release => {
+            let release = msg.get_release(&mut budget)?;
+            Ok(Inbound::Release(Release {
+                id: release.get_id(),
+                count: release.get_reference_count(),
+            }))
+        }
+        MessageKind::Abort => {
+            let abort = msg.get_abort(&mut budget)?;
+            Ok(Inbound::Abort(Abort {
+                reason: String::from_utf8_lossy(abort.get_reason(&mut budget)?).into_owned(),
+                remote_fault: abort.get_obsolete_is_callers_fault(),
+            }))
+        }
+        // Everything else is either unsupported here or not yet implemented. Both
+        // answer the same way: echo it back, so the peer can give up on the question
+        // instead of blocking. A `Finish` for an unknown answer is the one case the
+        // protocol says may be ignored silently, and that is decided by the table.
+        MessageKind::Unimplemented
+        | MessageKind::Resolve
+        | MessageKind::Provide
+        | MessageKind::Accept
+        | MessageKind::Join
+        | MessageKind::Disembargo
+        | MessageKind::ThirdPartyAnswer
+        | MessageKind::Obsolete(_)
+        | MessageKind::Unknown(_) => Ok(Inbound::SendUnimplemented),
+    }
+}
+
+/// Reads a `Call`, extracting the params payload.
+fn read_call(
+    call: wire::rpc_capnp::call::Reader<'_>,
+    bytes: &[u8],
+    budget: &mut Budget,
+) -> Result<Inbound> {
+    let question_id = call.get_question_id();
+    if !call.has_params() {
+        return Err(capnp::error::Error::BuildFailed(
+            "call has no params payload",
+        ));
+    }
+    let payload = call.get_params(budget)?;
+    let params = read_payload(payload, bytes, budget)?;
+    Ok(Inbound::Call(Call {
+        question_id,
+        interface_id: call.get_interface_id(),
+        method: call.get_method_id(),
+        params,
+        // `sendResultsTo.caller` is discriminant 0; anything else means the results
+        // are not to be returned to the caller (level 1's `yourself`, or a level 3
+        // third party, which this implementation does not support).
+        results_to_caller: call.get_send_results_to().which_raw() == 0,
+    }))
+}
+
+/// Reads a `Return`'s union member.
+fn read_return(
+    ret: wire::rpc_capnp::r#return::Reader<'_>,
+    bytes: &[u8],
+    budget: &mut Budget,
+) -> Result<Inbound> {
+    use wire::rpc_capnp::r#return::ReturnWhich;
+
+    let question_id = ret.get_answer_id();
+    let ret = match ret.which() {
+        Some(ReturnWhich::Results) => {
+            let payload = ret.get_results(budget)?;
+            Return::Results {
+                question_id,
+                payload: read_payload(payload, bytes, budget)?,
+                release_param_caps: ret.get_release_param_caps(),
+            }
+        }
+        Some(ReturnWhich::Exception) => {
+            let exception = ret.get_exception(budget)?;
+            Return::Exception {
+                question_id,
+                reason: String::from_utf8_lossy(exception.get_reason(budget)?).into_owned(),
+                // The protocol's `failed` type is the one that is expected to recur;
+                // every other type signals something the caller may retry.
+                // `Exception.type` is an enum; `Failed` (code 0) is the one the
+                // protocol describes as expected to recur.
+                retryable: exception.get_type() != Some(
+                    wire::rpc_capnp::exception::r#type::Type::Failed,
+                ),
+            }
+        }
+        Some(ReturnWhich::Canceled) => Return::Canceled { question_id },
+        Some(ReturnWhich::ResultsSentElsewhere) => Return::ResultsSentElsewhere { question_id },
+        Some(ReturnWhich::TakeFromOtherQuestion) => Return::TakeFromOtherQuestion {
+            question_id,
+            other: ret.get_take_from_other_question(),
+        },
+        Some(ReturnWhich::AwaitFromThirdParty) => Return::AwaitFromThirdParty { question_id },
+        None => {
+            return Err(capnp::error::Error::BuildFailed(
+                "return has an unknown union discriminant",
+            ));
+        }
+    };
+    Ok(Inbound::Return(ret))
+}
+
+/// Reads a `Payload`, collecting the capability indices it references.
+///
+/// The payload's content is an `AnyPointer`, so it is not interpreted here: only the
+/// capability table is read, because the indices must be resolved against this
+/// connection's tables before the callee ever sees the payload.
+fn read_payload(
+    payload: wire::rpc_capnp::payload::Reader<'_>,
+    bytes: &[u8],
+    budget: &mut Budget,
+) -> Result<ParamsPayload> {
+    let mut cap_indices = Vec::new();
+    if payload.reader.is_pointer_non_null(1) {
+        let table = payload.get_cap_table(budget)?;
+        for i in 0..table.len() {
+            let descriptor = table.get(i, budget)?;
+            cap_indices.push(descriptor_index(&descriptor));
+        }
+    }
+    Ok(ParamsPayload {
+        bytes: bytes.into(),
+        cap_indices,
+    })
+}
+
+/// The table index a `CapDescriptor` names, or 0 for an entry with no slot of its own.
+///
+/// Only the index matters here: which side hosts the capability changes how it is
+/// resolved, not where it sits in the table. A descriptor this build cannot resolve
+/// (`receiverAnswer` needs pipelining; `thirdPartyHosted` needs level 3) reports 0
+/// rather than failing, so the rest of the payload stays readable.
+fn descriptor_index(descriptor: &wire::rpc_capnp::cap_descriptor::Reader<'_>) -> u32 {
+    use wire::rpc_capnp::cap_descriptor::CapDescriptorWhich;
+
+    match descriptor.which() {
+        // The remote vat hosts the capability and names its export or promise.
+        Some(CapDescriptorWhich::SenderHosted | CapDescriptorWhich::SenderPromise) => {
+            descriptor.get_sender_hosted()
+        }
+        // This vat hosts it, so the index names one of our own imports.
+        Some(CapDescriptorWhich::ReceiverHosted) => descriptor.get_receiver_hosted(),
+        // Explicitly absent, or a form this build cannot resolve yet.
+        Some(
+            CapDescriptorWhich::None
+            | CapDescriptorWhich::ReceiverAnswer
+            | CapDescriptorWhich::ThirdPartyHosted,
+        )
+        | None => 0,
+    }
+}
+
+/// Applies a return to the question table, returning the id it freed.
+///
+/// Kept separate from [`receive`] so the pure decoding and the stateful application
+/// can be tested independently: a malformed frame never touches the table, and a
+/// table violation is reported without depending on how the frame was built.
+///
+/// # Errors
+/// - [`capnp::error::Error::BuildFailed`] when the return names a question that is
+///   not outstanding, or when the question already received one.
+pub fn apply_return(questions: &QuestionTable, ret: &Return) -> Result<QuestionId> {
+    let question_id = match ret {
+        Return::Results { question_id, .. }
+        | Return::Exception { question_id, .. }
+        | Return::Canceled { question_id }
+        | Return::ResultsSentElsewhere { question_id }
+        | Return::TakeFromOtherQuestion { question_id, .. }
+        | Return::AwaitFromThirdParty { question_id } => *question_id,
+    };
+    questions.receive_return(question_id)?;
+    Ok(question_id)
+}
+
+/// Opens an answer slot for a call, rejecting a reused id.
+///
+/// # Errors
+/// - [`capnp::error::Error::BuildFailed`] when the id is already open. The peer
+///   reusing an id before finishing the previous call would corrupt both tables.
+pub fn open_answer(answers: &AnswerTable, call: &Call) -> Result<()> {
+    answers.open(call.question_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use capnp::message::Builder;
+    use std::sync::Arc;
+
+    /// Builds a `Message` frame of `kind` and lets the caller fill the variant.
+    fn frame(kind: MessageKind, build: impl FnOnce(capnp::message::StructBuilder<'_>)) -> Arc<Vec<u8>> {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(1, 1).unwrap();
+        root.set_u16(0, kind.to_discriminant().unwrap()).unwrap();
+        build(root);
+        Arc::new(builder.to_bytes().unwrap())
+    }
+
+    fn receive_bytes(bytes: &Arc<Vec<u8>>) -> Result<Inbound> {
+        let frame = wire::Frame::parse(bytes.clone()).unwrap();
+        receive(&frame, bytes)
+    }
+
+    /// A minimal valid params payload: one data word, no capabilities.
+    fn empty_params() -> Vec<u8> {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(1, 0).unwrap();
+        root.set_u32(0, 0).unwrap();
+        builder.to_bytes().unwrap()
+    }
+
+    /// `Message.call` with a params payload in pointer slot 1.
+    fn call_frame(question_id: u32, interface: u64, method: u16) -> Arc<Vec<u8>> {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(1, 1).unwrap();
+        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap()).unwrap();
+
+        // `Message.call` is pointer slot 0; `Call` itself has 3 data words and 3
+        // pointers, matching the schema's declared sizes.
+        let call = root.init_struct(0, 3, 3).unwrap();
+        call.set_u32(0, question_id).unwrap();
+        call.set_u64(1, interface).unwrap();
+        call.set_u16(2, method).unwrap();
+        // `sendResultsTo.caller` is discriminant 0, which is also the default.
+        call.set_u16(3, 0).unwrap();
+
+        // `Call.params` is pointer slot 1; `Payload` has no data and 2 pointers.
+        let payload = call.init_struct(1, 0, 2).unwrap();
+        // `Payload.content` is an AnyPointer at slot 0; a primitive list view is
+        // enough to make the pointer non-null.
+        payload.init_list(0, capnp::wire::ElementSize::Byte, 1).unwrap();
+
+        Arc::new(builder.to_bytes().unwrap())
+    }
+
+    fn return_frame(question_id: u32, which: u16) -> Arc<Vec<u8>> {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(1, 1).unwrap();
+        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap()).unwrap();
+
+        // `Return` has 2 data words and 1 pointer.
+        let ret = root.init_struct(0, 2, 1).unwrap();
+        ret.set_u32(0, question_id).unwrap();
+        // `releaseParamCaps` defaults true, so writing it is only meaningful for the
+        // tests that check it; field 1 is a bit in word 0.
+        ret.set_bool_field(32, true).unwrap();
+        // `which` lives at data slot 3 (Return's discriminant offset).
+        ret.set_u16(3, which).unwrap();
+        if which == 0 || which == 1 {
+            ret.init_struct(0, 0, 1).unwrap();
+        }
+        Arc::new(builder.to_bytes().unwrap())
+    }
+
+    fn finish_frame(question_id: u32, release: bool) -> Arc<Vec<u8>> {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(1, 1).unwrap();
+        root.set_u16(0, MessageKind::Finish.to_discriminant().unwrap()).unwrap();
+        let finish = root.init_struct(0, 1, 0).unwrap();
+        finish.set_u32(0, question_id).unwrap();
+        finish.set_bool_field(32, release).unwrap();
+        Arc::new(builder.to_bytes().unwrap())
+    }
+
+    fn bootstrap_frame(question_id: u32) -> Arc<Vec<u8>> {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(1, 1).unwrap();
+        root.set_u16(0, MessageKind::Bootstrap.to_discriminant().unwrap()).unwrap();
+        let bootstrap = root.init_struct(0, 1, 1).unwrap();
+        bootstrap.set_u32(0, question_id).unwrap();
+        Arc::new(builder.to_bytes().unwrap())
+    }
+
+    #[test]
+    fn call_is_decoded_with_its_question_and_method() {
+        let bytes = call_frame(7, 0x1234, 3);
+        let inbound = receive_bytes(&bytes).unwrap();
+        let Inbound::Call(call) = inbound else {
+            panic!("expected a call, got {inbound:?}");
+        };
+        assert_eq!(call.question_id, 7);
+        assert_eq!(call.interface_id, 0x1234);
+        assert_eq!(call.method, 3);
+        assert!(call.results_to_caller, "caller is the default target");
+    }
+
+    #[test]
+    fn finish_carries_its_question_id() {
+        let bytes = finish_frame(9, true);
+        assert_eq!(
+            receive_bytes(&bytes).unwrap(),
+            Inbound::Finish(9)
+        );
+    }
+
+    #[test]
+    fn bootstrap_carries_its_question_id() {
+        let bytes = bootstrap_frame(2);
+        assert_eq!(receive_bytes(&bytes).unwrap(), Inbound::Bootstrap(2));
+    }
+
+    /// Every return variant must decode to a distinct action: collapsing them would
+    /// make a canceled call look successful.
+    #[test]
+    fn return_variants_are_distinguished() {
+        // `Return.results` is discriminant 0.
+        let bytes = return_frame(11, 0);
+        let Inbound::Return(ret) = receive_bytes(&bytes).unwrap() else {
+            panic!("expected a return");
+        };
+        match ret {
+            Return::Results { question_id, .. } => assert_eq!(question_id, 11),
+            other => panic!("expected results, got {other:?}"),
+        }
+
+        // `canceled` is discriminant 2.
+        let bytes = return_frame(12, 2);
+        let Inbound::Return(ret) = receive_bytes(&bytes).unwrap() else {
+            panic!("expected a return");
+        };
+        assert_eq!(ret, Return::Canceled { question_id: 12 });
+    }
+
+    /// Unsupported message kinds are echoed rather than dropped, so the peer can
+    /// unblock the question instead of waiting forever.
+    #[test]
+    fn unsupported_kinds_are_echoed() {
+        for kind in [MessageKind::Resolve, MessageKind::Provide, MessageKind::Join] {
+            let bytes = frame(kind, |root| {
+                root.init_struct(0, 1, 1).unwrap();
+            });
+            assert_eq!(receive_bytes(&bytes).unwrap(), Inbound::SendUnimplemented);
+        }
+    }
+
+    #[test]
+    fn unknown_discriminant_is_echoed() {
+        // 99 is not a message kind this build knows.
+        let bytes = frame(MessageKind::Bootstrap, |_| {});
+        let mut raw = (*bytes).clone();
+        // Patch the discriminant in the root data word. Table (8 bytes) + root
+        // pointer (8 bytes) puts the root data at byte 16.
+        raw[16..18].copy_from_slice(&99u16.to_le_bytes());
+        let bytes = Arc::new(raw);
+        assert_eq!(receive_bytes(&bytes).unwrap(), Inbound::SendUnimplemented);
+    }
+
+    /// A return for a question this side never asked is a protocol violation, not a
+    /// silently ignored frame.
+    #[test]
+    fn return_for_unknown_question_is_rejected_by_the_table() {
+        let questions = QuestionTable::new();
+        let ret = Return::Canceled { question_id: 5 };
+        assert!(apply_return(&questions, &ret).is_err());
+    }
+
+    #[test]
+    fn return_is_applied_to_an_outstanding_question() {
+        let questions = QuestionTable::new();
+        let id = questions.allocate(true).unwrap();
+        let ret = Return::Canceled { question_id: id };
+        assert_eq!(apply_return(&questions, &ret).unwrap(), id);
+        assert_eq!(
+            questions.get(id).unwrap().unwrap().state(),
+            &crate::tables::QuestionState::ReturnReceived
+        );
+        // A second return for the same question is a duplicate.
+        assert!(apply_return(&questions, &ret).is_err());
+    }
+
+    #[test]
+    fn reusing_an_open_answer_is_rejected() {
+        let answers = AnswerTable::new();
+        let call = Call {
+            question_id: 4,
+            interface_id: 0,
+            method: 0,
+            params: ParamsPayload {
+                bytes: empty_params().into_boxed_slice(),
+                cap_indices: Vec::new(),
+            },
+            results_to_caller: true,
+        };
+        assert!(open_answer(&answers, &call).is_ok());
+        assert!(open_answer(&answers, &call).is_err());
+    }
+
+    /// Abort carries the peer's reason and whether it blames itself.
+    #[test]
+    fn abort_is_decoded() {
+        let bytes = frame(MessageKind::Abort, |root| {
+            // `Exception` has 1 data word and 3 pointers.
+            let exception = root.init_struct(0, 1, 3).unwrap();
+            exception.set_text(0, "peer exploded").unwrap();
+        });
+        let Inbound::Abort(abort) = receive_bytes(&bytes).unwrap() else {
+            panic!("expected an abort");
+        };
+        assert_eq!(abort.reason, "peer exploded");
+    }
+
+    /// Release names the export and how many references to drop.
+    #[test]
+    fn release_is_decoded() {
+        let bytes = frame(MessageKind::Release, |root| {
+            let release = root.init_struct(0, 1, 0).unwrap();
+            release.set_u32(0, 6).unwrap();
+            release.set_u32(1, 2).unwrap();
+        });
+        assert_eq!(
+            receive_bytes(&bytes).unwrap(),
+            Inbound::Release(Release { id: 6, count: 2 })
+        );
+    }
+
+    /// A call whose params slot is missing is malformed: dispatching it would hand
+    /// the callee a payload that does not exist.
+    #[test]
+    fn call_without_params_is_rejected() {
+        let bytes = frame(MessageKind::Call, |root| {
+            let call = root.init_struct(0, 3, 3).unwrap();
+            call.set_u32(0, 1).unwrap();
+            // `params` (pointer slot 1) is left null.
+        });
+        assert!(receive_bytes(&bytes).is_err());
+    }
+
+    /// Params bytes are delivered verbatim, so the callee parses exactly what the
+    /// peer sent rather than a re-encoding that might differ.
+    #[test]
+    fn params_bytes_are_delivered_verbatim() {
+        let bytes = call_frame(1, 0, 0);
+        let Inbound::Call(call) = receive_bytes(&bytes).unwrap() else {
+            panic!("expected a call");
+        };
+        assert_eq!(&*call.params.bytes, &bytes[..]);
+    }
+
+    /// The loop itself is `Send`: it holds only owned data, so a future driving it
+    /// can be spawned.
+    #[test]
+    fn inbound_is_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Inbound>();
+        assert_send::<Call>();
+        assert_send::<Return>();
+    }
+}

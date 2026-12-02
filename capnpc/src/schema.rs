@@ -109,6 +109,10 @@ mod field_field {
     pub const TYPE: usize = 2;
     /// Pointer slot 3: `slot.defaultValue`.
     pub const DEFAULT_VALUE: usize = 3;
+    /// Data slot 4, read as `u16`: the `slot`/`group` union discriminant.
+    pub const WHICH: usize = 4;
+    /// Data slot 2, read as `u64`: `group.typeId`, only meaningful when `WHICH` is 1.
+    pub const GROUP_TYPE_ID: usize = 2;
 }
 
 /// Data- and pointer-section slots of `Enumerant`.
@@ -215,6 +219,12 @@ pub struct Enumerant {
 pub struct Field {
     /// Field name as written in the schema.
     pub name: String,
+    /// For a group field, the id of the group node; `None` for a normal field.
+    ///
+    /// A group has no storage of its own: its members are addressed relative to the
+    /// *parent* struct's data and pointer sections. The field itself is only a marker
+    /// telling the generator that a `pub mod` view belongs here.
+    pub group_id: Option<u64>,
     /// Position in the source code.
     pub code_order: u16,
     /// Position in the data section, in units of the field's size.
@@ -242,8 +252,11 @@ pub enum Type {
     Data,
     /// A list of `element`.
     List(Box<Type>),
-    /// A reference to a struct or enum node.
-    Ref(u64),
+    /// A reference to a struct node.
+    Struct(u64),
+    /// A reference to an enum node. Enums live in the data section as `u16`, so
+    /// reading one is an integer read plus a code lookup, not a pointer follow.
+    Enum(u64),
     /// Something this generator does not handle.
     Unsupported(u16),
 }
@@ -374,11 +387,25 @@ fn read_field(f: capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> R
     let discriminant_value = f.get_u16_masked(field_field::DISCRIMINANT_VALUE, 0xffff);
     let offset = f.get_u32(field_field::OFFSET);
 
-    // `Field.type` is a pointer field; read the union discriminant from it.
-    let ty = read_type_at(&f, field_field::TYPE, budget)?;
+    // `Field`'s `slot`/`group` union decides where the type lives. For a group the
+    // type is not a pointer at all: `group.typeId` names the group node, and reading
+    // `slot.type` would follow a pointer word that was never written.
+    let group_id = if f.get_u16(field_field::WHICH) == 1 {
+        Some(f.get_u64(field_field::GROUP_TYPE_ID))
+    } else {
+        None
+    };
+    let ty = if group_id.is_some() {
+        // The members of the group carry the real types; the marker field itself has
+        // no value of its own.
+        Type::Void
+    } else {
+        read_type_at(&f, field_field::TYPE, budget)?
+    };
 
     Ok(Field {
         name,
+        group_id,
         code_order,
         offset,
         ty,
@@ -420,7 +447,8 @@ fn read_type_at(
             let element = read_type_at(&ty, type_field::ELEMENT_TYPE, budget)?;
             Type::List(Box::new(element))
         }
-        15 | 16 => Type::Ref(ty.get_u64(type_field::TYPE_ID)),
+        15 => Type::Enum(ty.get_u64(type_field::TYPE_ID)),
+        16 => Type::Struct(ty.get_u64(type_field::TYPE_ID)),
         _ => Type::Unsupported(which),
     })
 }
@@ -453,7 +481,9 @@ pub fn element_size_of(ty: &Type) -> Option<ElementSize> {
             64 => Some(ElementSize::EightBytes),
             _ => None,
         },
-        Type::Ref(_) | Type::List(_) | Type::Text | Type::Data => Some(ElementSize::Pointer),
+        Type::Struct(_) | Type::Enum(_) | Type::List(_) | Type::Text | Type::Data => {
+            Some(ElementSize::Pointer)
+        }
         Type::Unsupported(_) => None,
     }
 }

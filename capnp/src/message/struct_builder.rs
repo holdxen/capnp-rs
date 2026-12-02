@@ -69,6 +69,27 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         self.pointer_count
     }
 
+    /// Writes a single bit at `bit_index` within the data section.
+    ///
+    /// Bits are packed, so this addresses a sub-byte position rather than a whole
+    /// field. Only the addressed bit changes; the surrounding bits keep their values.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the bit lies outside the data section.
+    pub fn set_bool_field(&self, bit_index: usize, value: bool) -> Result<()> {
+        let byte = bit_index / 8;
+        let bit = bit_index % 8;
+        if byte >= self.data_words * BYTES_PER_WORD {
+            return Err(Error::OutOfBounds);
+        }
+        let byte_start = self.word_index * BYTES_PER_WORD + byte;
+        let current = self.arena.read_bytes(self.segment_id, self.word_index, self.data_words * BYTES_PER_WORD)?;
+        let old = *current.get(byte).ok_or(Error::OutOfBounds)?;
+        let new = if value { old | (1 << bit) } else { old & !(1 << bit) };
+        self.arena
+            .write_bytes_at(self.segment_id, byte_start, &[new])
+    }
+
     /// Writes a 32-bit data field.
     ///
     /// # Errors

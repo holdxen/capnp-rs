@@ -47,10 +47,26 @@ pub fn generate(request: &Request<'_, '_>) -> Result<String, Error> {
     // as standalone types would duplicate the parent's layout under a second name.
     let emittable: Vec<&Node> = nodes
         .iter()
-        .filter(|n| matches!(n.kind, NodeKind::Struct | NodeKind::Enum) && !n.is_group)
+        .filter(|n| matches!(n.kind, NodeKind::Struct | NodeKind::Enum))
         .collect();
 
-    write_tree(&mut out, &emittable, &paths, &modules, &[], 0)?;
+    // A field whose type is an enum node needs to know the enum was emitted (and
+    // where), the same way struct fields do. `modules` holds struct paths only, so
+    // enums are collected separately rather than being mistaken for a struct.
+    // (id, module path, Rust type name). A field of enum type names the *type*,
+    // which lives inside the enum's module, so both halves are needed.
+    let enums: Vec<(u64, String, String)> = nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Enum)
+        .filter_map(|n| {
+            modules
+                .iter()
+                .find(|(id, _)| *id == n.id)
+                .map(|(id, path)| (*id, path.clone(), to_variant_name(&short_name(n))))
+        })
+        .collect();
+
+    write_tree(&mut out, &emittable, &paths, &modules, &enums, &nodes, &[], 0)?;
     Ok(out)
 }
 
@@ -59,11 +75,14 @@ pub fn generate(request: &Request<'_, '_>) -> Result<String, Error> {
 /// For each path prefix, a `pub mod` is opened, the type declared *at* that path is
 /// emitted inside it, and then the longer paths are recursed into. A struct that also
 /// contains nested types therefore yields `pub mod name { <Reader>; pub mod nested { .. } }`.
+#[allow(clippy::too_many_arguments)] // module tree context; splitting would need a struct
 fn write_tree(
     out: &mut String,
     nodes: &[&Node],
     paths: &[(u64, Vec<String>)],
     modules: &[(u64, String)],
+    enums: &[(u64, String, String)],
+    all: &[Node],
     prefix: &[String],
     depth: usize,
 ) -> Result<(), Error> {
@@ -81,7 +100,8 @@ fn write_tree(
 
     for node in &declared {
         match node.kind {
-            NodeKind::Struct => write_struct(out, node, prefix, modules)?,
+            NodeKind::Struct if node.is_group => write_group(out, node, prefix, modules, enums)?,
+            NodeKind::Struct => write_struct(out, node, prefix, paths, modules, enums, all)?,
             NodeKind::Enum => write_enum(out, node, prefix),
             _ => {}
         }
@@ -105,7 +125,7 @@ fn write_tree(
         let mut child_prefix = prefix.to_vec();
         child_prefix.push(child.clone());
         let _ = writeln!(out, "{indent}pub mod {child} {{");
-        write_tree(out, nodes, paths, modules, &child_prefix, depth + 1)?;
+        write_tree(out, nodes, paths, modules, enums, all, &child_prefix, depth + 1)?;
         let _ = writeln!(out, "{indent}}}");
 
         // The list module is a *sibling* of the element module, not a child: a field
@@ -115,6 +135,7 @@ fn write_tree(
                 .iter()
                 .any(|(id, path)| *id == n.id && path.as_slice() == child_prefix.as_slice())
                 && n.kind == NodeKind::Struct
+                && !n.is_group
         }) {
             let list = format!("{child}_list");
             let _ = writeln!(out, "{indent}pub mod {list} {{");
@@ -155,26 +176,19 @@ fn short_name(node: &Node) -> String {
 /// are groups whose ids do not appear as nodes in the request, so a `scope_id` walk
 /// silently stops early and flattens every nested type to the crate root.
 ///
-/// Group segments are dropped, because a group's members belong to the group's parent.
-fn module_path(node: &Node, nodes: &[Node]) -> Vec<String> {
+/// A group keeps its segment: it gets its own module, whose `Reader` wraps the
+/// parent's storage. Dropping the segment would put the group's accessors in the
+/// parent's module under a bare name.
+fn module_path(node: &Node, _nodes: &[Node]) -> Vec<String> {
     // Everything after the file separator is the declaration's path.
     let qualified = node
         .display_name
         .rsplit_once(':')
         .map_or(node.display_name.as_str(), |(_, rest)| rest);
 
-    let groups: Vec<&Node> = nodes.iter().filter(|n| n.is_group).collect();
-
     let segments: Vec<String> = qualified
         .split('.')
         .filter(|segment| !segment.is_empty())
-        .filter(|segment| {
-            // Drop a segment that names a group: `Node.struct.NestedNode` becomes
-            // `node::nested_node`, not `node::r#struct::nested_node`.
-            !groups
-                .iter()
-                .any(|g| g.display_name.rsplit_once(':').map(|(_, r)| r) == Some(segment))
-        })
         .map(|s| escape_keyword(&to_snake_case(s)))
         .collect();
 
@@ -190,7 +204,10 @@ fn write_struct(
     out: &mut String,
     node: &Node,
     path: &[String],
+    paths: &[(u64, Vec<String>)],
     modules: &[(u64, String)],
+    enums: &[(u64, String, String)],
+    _all: &[Node],
 ) -> Result<(), Error> {
     // `write_tree` already opened this type's module; emit the contents directly.
     // No `use` here: sibling types share this container, so imports would collide.
@@ -213,9 +230,73 @@ fn write_struct(
     }
 
     for field in sorted_fields(node) {
-        write_accessors(out, field, modules, path)?;
+        if let Some(group_id) = field.group_id {
+            // The group's module is emitted by `write_tree` beneath this struct's
+            // module, so the path is relative to where this accessor appears.
+            if let Some((_, group_path)) = paths.iter().find(|(id, _)| *id == group_id) {
+                // The module name is escaped, but the getter name is not: a field
+                // called `struct` yields `get_struct`, which is a legal identifier,
+                // while its module needs `r#struct`.
+                let raw = to_snake_case(&field.name);
+                let name = &raw;
+                let module = path_to(path, group_path);
+                let _ = writeln!(
+                    out,
+                    "        /// A view of the `{}` group, sharing this struct's storage.",
+                    field.name
+                );
+                let _ = writeln!(out, "        #[must_use]");
+                let _ = writeln!(
+                    out,
+                    "        pub fn get_{name}(self) -> {module}::Reader<'a> {{"
+                );
+                let _ = writeln!(out, "            {module}::Reader {{ reader: self.reader }}");
+                let _ = writeln!(out, "        }}");
+            }
+        } else {
+            write_accessors(out, field, modules, enums, path)?;
+        }
     }
 
+    let _ = writeln!(out, "    }}");
+    Ok(())
+}
+
+/// Emits the module for a struct that is a *group*.
+///
+/// A group has no storage of its own: its members' offsets are relative to the
+/// parent struct, and its union discriminant lives in the parent's data section.
+/// So the group's `Reader` holds the parent's `StructReader` unchanged, and its
+/// accessors use the offsets the schema already expressed against the parent.
+///
+/// Generating it as an independent struct was the first attempt, and it cannot work:
+/// the field has no pointer word and no data words of its own, so every accessor
+/// would read garbage.
+fn write_group(
+    out: &mut String,
+    node: &Node,
+    path: &[String],
+    modules: &[(u64, String)],
+    enums: &[(u64, String, String)],
+) -> Result<(), Error> {
+    let _ = writeln!(out, "    #[derive(Clone, Copy, Debug)]");
+    let _ = writeln!(out, "    pub struct Reader<'a> {{");
+    let _ = writeln!(
+        out,
+        "        pub(crate) reader: ::capnp::message::StructReader<'a, 'a>,"
+    );
+    let _ = writeln!(out, "    }}\n");
+    let _ = writeln!(out, "    impl<'a> Reader<'a> {{");
+    // The group's discriminant offset is already relative to the parent, which is the
+    // same struct the held reader addresses.
+    if node.discriminant_count > 0 {
+        write_union_support(out, node);
+    }
+    // `path` is the group's own module path, which is exactly what a member's
+    // cross-reference to another type must be resolved against.
+    for field in sorted_fields(node) {
+        write_accessors(out, field, modules, enums, path)?;
+    }
     let _ = writeln!(out, "    }}");
     Ok(())
 }
@@ -425,10 +506,9 @@ fn write_list_accessor(
         Type::Text => typed_list(out, &method, offset, "get_text_list", "wire::TextList"),
         Type::Data => typed_list(out, &method, offset, "get_data_list", "wire::DataList"),
         Type::List(_) => typed_list(out, &method, offset, "get_list_list", "wire::ListList"),
-        Type::Ref(id) => {
+        Type::Struct(id) => {
             // A struct element gets a typed list view backed by the module generated
-            // alongside that struct. An unknown id means an enum, an interface, or a
-            // node this run did not emit; enums are the only list-readable case.
+            // alongside that struct.
             match modules.iter().find(|(node_id, _)| node_id == id) {
                 Some((_, module)) => {
                     let target_path: Vec<String> = module.split("::").map(str::to_string).collect();
@@ -436,7 +516,10 @@ fn write_list_accessor(
                     // current module with `super::`, then descend through the target's
                     // own path. Absolute (`crate::`) and bare names both fail once the
                     // generated file is included inside another module.
-                    let list_path = relative_module_path(self_path, &target_path, "_list");
+                    // The list module is emitted as a sibling of the *element*
+                    // module, so its path is derived from the element's own path
+                    // rather than being appended to the type name.
+                    if let Some(list_path) = list_module_path(self_path, &target_path, "_list") {
                     let _ = writeln!(
                         out,
                         "        pub fn {method}(self, budget: &mut ::capnp::message::Budget) \
@@ -453,21 +536,37 @@ fn write_list_accessor(
                     );
                     let _ = writeln!(out, "            Ok({list_path}::Reader {{ inner }})");
                     let _ = writeln!(out, "        }}");
+                    } else {
+                        // No emitted module: the raw struct-list view is still usable.
+                        typed_list(out, &method, offset, "get_struct_list", "wire::StructList");
+                    }
                 }
-                None => typed_list(out, &method, offset, "get_enum_list", "wire::EnumList"),
+                // A struct node this run did not emit: falling back to a raw
+                // `EnumList` would misdescribe the elements, so the list stays a
+                // `StructList` view instead.
+                None => typed_list(out, &method, offset, "get_struct_list", "wire::StructList"),
             }
         }
+        Type::Enum(_) => typed_list(out, &method, offset, "get_enum_list", "wire::EnumList"),
         _ => typed_list(out, &method, offset, "get_primitive_list", "wire::ListBody"),
     }
 }
 
-/// Builds a path from `from` (the current module path) to `to`, appending `suffix` to
-/// the final segment.
+/// The module expression naming `to` as seen from inside `from`.
 ///
-/// The generated tree is emitted as nested modules, so a cross-reference must be spelled
-/// relative to where it appears. Absolute paths break when the file is `include!`d
-/// inside another module, and bare names break as soon as the two nodes are not siblings.
-fn relative_module_path(from: &[String], to: &[String], suffix: &str) -> String {
+/// Both are module paths (a node's own path, not including a type name), and the
+/// result is a path expression such as `self::child`, `super`, or
+/// `super::super::other`. A target equal to `from` yields `self`, so a caller can
+/// append `::Reader` and get `self::Reader`, which is valid and unambiguous.
+///
+/// Absolute paths cannot be used: the generated file is `include!`d inside another
+/// module, so `crate::` would resolve against the *including* crate. Bare names
+/// would only work while every reference happened to be a sibling.
+///
+/// `to` may be empty, meaning the file's own top-level module, which is what a
+/// `List(T)` field inside `T` needs: its list module lives beside the type, not
+/// inside it.
+fn path_to(from: &[String], to: &[String]) -> String {
     let common = from
         .iter()
         .zip(to.iter())
@@ -475,22 +574,43 @@ fn relative_module_path(from: &[String], to: &[String], suffix: &str) -> String 
         .count();
 
     let mut path = String::new();
+    // Climb out of the current module first: `super` once per remaining level.
     for _ in common..from.len() {
         path.push_str("super::");
     }
-    if common == from.len() {
-        path.push_str("self::");
+    if path.is_empty() {
+        // Staying at or below `from` requires an explicit root.
+        path.push_str("self");
+    } else {
+        // A climb leaves a trailing `::`; the segment join below adds its own.
+        path.truncate(path.len() - 2);
     }
-    for (i, segment) in to[common..].iter().enumerate() {
-        if i + 1 == to.len() - common {
-            path.push_str(segment);
-            path.push_str(suffix);
-        } else {
-            path.push_str(segment);
+    if to.len() > common {
+        path.push_str("::");
+    }
+
+    let remaining = &to[common..];
+    for (i, segment) in remaining.iter().enumerate() {
+        path.push_str(segment);
+        if i + 1 < remaining.len() {
             path.push_str("::");
         }
     }
     path
+}
+
+/// The path to the `<T>_list` module for a struct `T`.
+///
+/// That module is emitted as a *sibling* of `T`'s module, not a child: a field
+/// `List(T)` in any struct refers to it from its parent scope. So the path is the
+/// parent's module expression plus `T`'s final name with the suffix appended.
+///
+/// Returns `None` when `to` is empty, which means the referenced node has no emitted
+/// module; callers fall back to a raw list view in that case.
+fn list_module_path(from: &[String], to: &[String], suffix: &str) -> Option<String> {
+    let (last, parent) = to.split_last()?;
+    let base = path_to(from, parent);
+    Some(format!("{base}::{last}{suffix}"))
 }
 
 /// Emits a getter that returns one of the runtime's list views.
@@ -509,18 +629,21 @@ fn typed_list(out: &mut String, method: &str, offset: u32, getter: &str, ty: &st
 }
 
 /// Getter bodies, chosen by whether the field follows a pointer.
+#[allow(clippy::too_many_lines)] // one arm per field type; splitting hurts readability
 fn write_accessors(
     out: &mut String,
     field: &Field,
     modules: &[(u64, String)],
+    enums: &[(u64, String, String)],
     self_path: &[String],
 ) -> Result<(), Error> {
     let raw_name = to_snake_case(&field.name);
     let name = &raw_name;
-    // `get_x` / `has_x` are spelled out first, then escaped as a whole: a raw
-    // identifier cannot be formed by prefixing `r#` to part of a name.
-    let getter = escape_keyword(&format!("get_{name}"));
-    let presence = escape_keyword(&format!("has_{name}"));
+    // `get_struct` is not a keyword, so the getter needs no escaping even when the
+    // field itself is named `struct`. Escaping the joined form would emit
+    // `get_r#struct`, which is not a token: `r#` may only lead an identifier.
+    let getter = format!("get_{name}");
+    let presence = format!("has_{name}");
     let offset = field.offset;
 
     match &field.ty {
@@ -570,22 +693,81 @@ fn write_accessors(
             let _ = writeln!(out, "            self.reader.get_data({offset}, budget)");
             let _ = writeln!(out, "        }}");
         }
-        Type::Ref(_) => {
+        Type::Struct(id) => {
+            // The getter must name the *target* struct's module. Returning this
+            // module's own `Reader` type-checks only by accident when the field and
+            // its container happen to have the same generated shape, and it makes the
+            // caller unable to reach the target's accessors at all.
+            let target = modules
+                .iter()
+                .find(|(node_id, _)| node_id == id)
+                .map_or_else(
+                    // A struct this run did not emit (an imported schema not included
+                    // in the request): it still has a shape, so expose it through
+                    // this module's own `Reader` rather than a dangling path.
+                    || "self".to_string(),
+                    |(_, module)| {
+                        let segments: Vec<String> =
+                            module.split("::").map(str::to_string).collect();
+                        path_to(self_path, &segments)
+                    },
+                );
             let _ = writeln!(
                 out,
                 "        pub fn {getter}(self, budget: &mut ::capnp::message::Budget) \
-                 -> ::capnp::error::Result<Reader<'a>> {{"
+                 -> ::capnp::error::Result<{target}::Reader<'a>> {{"
             );
             let _ = writeln!(
                 out,
                 "            let inner = self.reader.get_struct({offset}, budget)?;"
             );
-            let _ = writeln!(out, "            Ok(Reader {{ reader: inner }})");
+            let _ = writeln!(out, "            Ok({target}::Reader {{ reader: inner }})");
             let _ = writeln!(out, "        }}");
             let _ = writeln!(out, "        #[must_use]");
             let _ = writeln!(out, "        pub fn {presence}(&self) -> bool {{");
             let _ = writeln!(out, "            self.reader.is_pointer_non_null({offset})");
             let _ = writeln!(out, "        }}");
+        }
+        Type::Enum(id) => {
+            // An enum field lives in the *data* section as a `u16` code, not in a
+            // pointer slot. Reading it as a struct would consume a budget level and
+            // read a pointer word that the writer never wrote, so the accessor has to
+            // go through the integer path and then decode the code.
+            if let Some(path) = enums
+                .iter()
+                .find(|(node_id, _, _)| node_id == id)
+                .map(|(_, module, ty)| {
+                    let segments: Vec<String> = module.split("::").map(str::to_string).collect();
+                    format!("{}::{ty}", path_to(self_path, &segments))
+                }) {
+                {
+                    let _ = writeln!(
+                        out,
+                        "        /// The `{}` code, or `None` for a code this build does not know.",
+                        field.name
+                    );
+                    let _ = writeln!(out, "        #[must_use]");
+                    let _ = writeln!(out, "        pub fn {getter}(self) -> Option<{path}> {{");
+                    let _ = writeln!(
+                        out,
+                        "            {path}::from_code(self.reader.get_u16({offset}))"
+                    );
+                    let _ = writeln!(out, "        }}");
+                }
+            } else {
+                {
+                    // An enum this run did not emit: expose the raw code, so callers
+                    // can read the field rather than lose it.
+                    let _ = writeln!(out, "        /// The raw `{}` code.", field.name);
+                    let _ = writeln!(out, "        #[must_use]");
+                    let _ = writeln!(
+                        out,
+                        "        pub fn {getter}(self) -> u16 {{"
+                    );
+                    let _ = writeln!(out, "            self.reader.get_u16({offset})");
+                    let _ = writeln!(out, "        }}");
+                }
+            }
         }
         Type::List(element) => {
             write_list_accessor(out, name, offset, element, modules, self_path);
