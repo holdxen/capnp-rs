@@ -22,11 +22,13 @@
 | wire 格式互通 | **与 C++ 官方向两个方向都跑通** `Hello, Rust!`；8 个 C++ 布局字节级对照测试 |
 | 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 79 个测试） |
 | RPC | level 1 完整，含 `Resolve`/`senderPromise`、pipelining、双向 capability、参数回调、tail call |
-| 代码生成 | reader / builder / client / server + `capnp` 插件，真实 schema 全绿 |
+| 代码生成 | reader / builder / client / server + `capnp` 插件 + `generated_code!` 宏，真实 schema 全绿 |
 | `no_std` | `no_std + alloc` 与纯 `no_alloc` 读侧两条轨道都通过 |
+| packed | 同步与异步（`PackedRead`/`PackedWrite`）双向；与 C++ 逐字节对齐（§11.10.10） |
 | 性能 | 混合读 1.06x 上游；RPC 往返 11.7 µs（本地）/ 33.5 µs（socket） |
 
-规模：345 个 workspace 测试，4 个 crate，全部 clippy `--all-targets` 零警告。
+规模：**360 个测试**（capnp 171 / capnpc 40 / capnp-futures 21 / capnp-rpc 126），
+4 个 crate，全部 clippy `--all-targets` 零警告。
 
 ### 0.2 边界在哪
 
@@ -40,6 +42,22 @@
 | 纯常量索引读 4.8x 上游 | 那衡量优化器能删多少工作；safe 读不可折叠（§12） |
 
 **前四项是范围，不是欠账。** 每一条在设计期就写下了理由，不是事后解释。
+
+### 0.2.1 与上游的 API 面（三个 crate 已逐个核对）
+
+功能缺失不是靠猜测找的，是照着上游的模块清单逐项比对的（§11.10.12、§11.10.13）：
+
+| crate | 比对结果 |
+|---|---|
+| `capnp-futures` | 异步 packed 读写缺失 —— **已补** |
+| `capnpc` | `generated_code!` 宏与 `CompilerCommand` 根导出缺失 —— **已补** |
+| `capnp-rpc` | `BrokenCap` 缺失 —— **已补**；`RpcSystem`/`VatNetwork`/`twoparty`/`auto_reconnect` 是**架构差异**（两方连接 vs vat 网络），不补 |
+| `capnp` | 多数是模块组织差异（`wire::list_types` 对上十几个 `*_list` 模块），无缺函数 |
+
+补的过程中有两个领域暴露了真 bug：异步 packed 的 `0xff` tag 歧义与 `Pending` 时丢
+数据（§11.10.11）；framing 算术两处分歧与 null 指针的五处 `NotAList`（§11.10.4、
+§11.10.5）。`generated_code!`、`CompilerCommand` 根导出与 `BrokenCap` 是纯功能补充，
+没有伴随缺陷。
 
 ### 0.3 这个项目最值得记的一件事
 
@@ -56,6 +74,10 @@
 
 共同形状：**代码各自正确、放在一起才显出错**。计划书的判据抓不住它们，因为判据是
 「这个功能有没有」，而缺陷在「两个功能相遇时」。
+
+补一句关于**方法**的：后期几轮我改成「照着上游模块清单机械比对」，命中率明显高于
+凭记忆提方向。同一时期凭记忆提出的两次（「`capnp-futures` 没有写路径」「异步写会多
+一次拷贝」）都错了——前者实际有，后者实际没有那一次拷贝。清单比记忆可靠。
 
 ## 1. 目标与非目标
 
