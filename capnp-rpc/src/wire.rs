@@ -507,9 +507,7 @@ pub fn payload_content_struct<'a>(
     let coords = payload
         .get_content()?
         .ok_or(Error::BuildFailed("payload carries no content"))?;
-    payload
-        .reader
-        .resolve_any_pointer_as_struct(coords, budget)
+    payload.reader.resolve_any_pointer_as_struct(coords, budget)
 }
 
 /// Builds a `Return` carrying an exception.
@@ -589,6 +587,88 @@ pub fn release_frame(id: u32, count: u32) -> Result<Arc<Vec<u8>>> {
     encode(&builder)
 }
 
+/// Builds a `Disembargo` whose `context` is the given union member.
+///
+/// `target` and the embargo id both have to match the request: the protocol identifies
+/// an embargo by the pair (target, id), not by the id alone, because the same id may be
+/// outstanding against different promises.
+///
+/// `Disembargo` declares **one** data word, and `context` is a group, so it shares the
+/// parent's storage. The compiler put the id in u32 slot 0 (bytes 0..4) and the
+/// discriminant in u16 slot 2 (bytes 4..6); writing a u32 at "slot 3" would reach past
+/// the data section entirely.
+fn disembargo_frame(
+    target_question: Option<u32>,
+    target_import: Option<u32>,
+    context: u16,
+    embargo_id: u32,
+) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Disembargo.to_discriminant().unwrap_or(13))?;
+
+        // `Disembargo` declares 1 data word and 2 pointers: `target` and `context`.
+        let disembargo = root.init_struct(0, 1, 2)?;
+        disembargo.set_u32(0, embargo_id)?;
+        disembargo.set_u16(2, context)?;
+
+        // `target` -> `MessageTarget`, which is itself a 1-data-word, 1-pointer struct.
+        let target = disembargo.init_struct(0, 1, 1)?;
+        match (target_question, target_import) {
+            (Some(question), _) => {
+                target.set_u16(2, 1)?; // promisedAnswer
+                let promised = target.init_struct(0, 1, 1)?;
+                promised.set_u32(0, question)?;
+            }
+            (None, Some(export)) => {
+                target.set_u16(2, 0)?; // importedCap
+                target.set_u32(0, export)?;
+            }
+            (None, None) => {
+                return Err(Error::BuildFailed("a disembargo needs a target"));
+            }
+        }
+    }
+    encode(&builder)
+}
+
+/// Builds the `senderLoopback` a client sends to return ownership of a capability.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn disembargo_sender_frame(
+    target_question: Option<u32>,
+    target_import: Option<u32>,
+    embargo_id: u32,
+) -> Result<Arc<Vec<u8>>> {
+    disembargo_frame(
+        target_question,
+        target_import,
+        0, /* senderLoopback */
+        embargo_id,
+    )
+}
+
+/// Builds the `receiverLoopback` that answers a `senderLoopback`.
+///
+/// See [`disembargo_sender_frame`] for why both `target` and the id are repeated.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn disembargo_reply(
+    target_question: Option<u32>,
+    target_import: Option<u32>,
+    embargo_id: u32,
+) -> Result<Arc<Vec<u8>>> {
+    disembargo_frame(
+        target_question,
+        target_import,
+        1, /* receiverLoopback */
+        embargo_id,
+    )
+}
+
 /// Builds an `Abort` with the given reason.
 ///
 /// # Errors
@@ -647,11 +727,7 @@ pub fn unimplemented_frame(original: &[u8]) -> Result<Arc<Vec<u8>>> {
 /// - [`Error::BuildFailed`] when `exports` and the payload's capability indices
 ///   disagree: a mismatch means the peer would resolve a capability to the wrong
 ///   object, so it is refused rather than emitted.
-pub fn results_return(
-    question_id: u32,
-    results: &[u8],
-    exports: &[u32],
-) -> Result<Arc<Vec<u8>>> {
+pub fn results_return(question_id: u32, results: &[u8], exports: &[u32]) -> Result<Arc<Vec<u8>>> {
     let src = capnp::message::Reader::new(results)?;
 
     // Every capability index the content uses must have a table entry, or the peer
@@ -833,7 +909,10 @@ mod tests {
 
         let payload = ret.get_results(&mut budget).expect("payload");
         assert_eq!(
-            payload.reader.get_capability(0).expect("capability pointer"),
+            payload
+                .reader
+                .get_capability(0)
+                .expect("capability pointer"),
             0,
             "content names capTable slot 0, not the export id"
         );
@@ -932,5 +1011,37 @@ mod tests {
         let frame = Frame::parse(bytes).expect("parse");
         // Slot 0 was never initialized, so it stays null.
         assert_eq!(payload_pointer(&frame, 0).unwrap(), None);
+    }
+
+    /// The reply must echo the request's target, not a placeholder.
+    ///
+    /// The peer matches an embargo reply by (target, id). A reply naming a different
+    /// target leaves the peer's embargo outstanding forever, so this pins the field
+    /// rather than only the id.
+    #[test]
+    fn a_disembargo_reply_echoes_the_target_and_the_id() {
+        let bytes = disembargo_reply(Some(11), None, 77).unwrap();
+        let frame = Frame::parse(bytes).unwrap();
+        let reader = frame.reader().unwrap();
+        let mut budget = Budget::new(64);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = rpc_capnp::message::Reader { reader: root };
+        let disembargo = msg.get_disembargo(&mut budget).unwrap();
+
+        let target = disembargo.get_target(&mut budget).unwrap();
+        assert_eq!(
+            target.which(),
+            Some(rpc_capnp::message_target::MessageTargetWhich::PromisedAnswer)
+        );
+        let promised = target.get_promised_answer(&mut budget).unwrap();
+        assert_eq!(promised.get_question_id(), 11, "the embargoed promise");
+
+        let context = disembargo.get_context();
+        assert_eq!(
+            context.which(),
+            Some(rpc_capnp::disembargo::context::ContextWhich::ReceiverLoopback),
+            "a reply is always the receiverLoopback form"
+        );
+        assert_eq!(context.get_receiver_loopback(), 77, "the id to match on");
     }
 }

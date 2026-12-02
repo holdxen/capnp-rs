@@ -30,6 +30,7 @@ use capnp::error::Result;
 use capnp::message::Budget;
 
 use crate::tables::{AnswerTable, QuestionId, QuestionTable};
+use crate::wire::rpc_capnp::disembargo::context::ContextWhich;
 use crate::wire::rpc_capnp::message_target::MessageTargetWhich;
 use crate::wire::{self, MessageKind};
 
@@ -55,6 +56,9 @@ pub enum Inbound {
     SendUnimplemented,
     /// A `Release`: the peer dropped `count` references to export `id`.
     Release(Release),
+    /// A `Disembargo` asking this side to echo an embargo back once the pipelined calls
+    /// on a promise are finished.
+    Disembargo(Disembargo),
 }
 
 /// What a call is addressed to.
@@ -181,6 +185,21 @@ pub struct Abort {
     pub remote_fault: bool,
 }
 
+/// An embargo to echo back.
+///
+/// `senderLoopback` means the peer believes a promise resolves back to *its own* vat
+/// and is asking this side to say when the pipelined calls on it are done. The reply
+/// carries the same `id` as `receiverLoopback`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Disembargo {
+    /// The question whose promise is embargoed, when the target is a promised answer.
+    pub question_id: Option<QuestionId>,
+    /// The import this embargo addresses, when the target is an imported capability.
+    pub imported_cap: Option<u32>,
+    /// The id to echo back.
+    pub embargo_id: u32,
+}
+
 /// A capability release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -226,6 +245,38 @@ pub fn receive(frame: &wire::Frame, bytes: &[u8]) -> Result<Inbound> {
                 release_result_caps: finish.get_release_result_caps(),
             }))
         }
+        MessageKind::Disembargo => {
+            let disembargo = msg.get_disembargo(&mut budget)?;
+            let target = if disembargo.has_target() {
+                disembargo.get_target(&mut budget)?
+            } else {
+                return Err(capnp::error::Error::BuildFailed("disembargo has no target"));
+            };
+            let (question_id, imported_cap) = match target.which() {
+                Some(MessageTargetWhich::PromisedAnswer) => {
+                    let promised = target.get_promised_answer(&mut budget)?;
+                    (Some(promised.get_question_id()), None)
+                }
+                Some(MessageTargetWhich::ImportedCap) => (None, Some(target.get_imported_cap())),
+                None => (None, None),
+            };
+            let context = disembargo.get_context();
+            match context.which() {
+                Some(ContextWhich::SenderLoopback) => Ok(Inbound::Disembargo(Disembargo {
+                    question_id,
+                    imported_cap,
+                    embargo_id: context.get_sender_loopback(),
+                })),
+                // A `receiverLoopback` answers a `senderLoopback` this side sent. This
+                // implementation never sends one, so receiving it is a protocol
+                // violation rather than something to interpret.
+                Some(ContextWhich::ReceiverLoopback) => Err(capnp::error::Error::BuildFailed(
+                    "receiverLoopback for an embargo this side never sent",
+                )),
+                // `accept` is the level-3 form and needs three-party handoff.
+                _ => Ok(Inbound::SendUnimplemented),
+            }
+        }
         MessageKind::Release => {
             let release = msg.get_release(&mut budget)?;
             Ok(Inbound::Release(Release {
@@ -250,7 +301,6 @@ pub fn receive(frame: &wire::Frame, bytes: &[u8]) -> Result<Inbound> {
         | MessageKind::Provide
         | MessageKind::Accept
         | MessageKind::Join
-        | MessageKind::Disembargo
         | MessageKind::ThirdPartyAnswer
         | MessageKind::Obsolete(_)
         | MessageKind::Unknown(_) => Ok(Inbound::SendUnimplemented),
@@ -351,9 +401,8 @@ fn read_return(
                 // every other type signals something the caller may retry.
                 // `Exception.type` is an enum; `Failed` (code 0) is the one the
                 // protocol describes as expected to recur.
-                retryable: exception.get_type() != Some(
-                    wire::rpc_capnp::exception::r#type::Type::Failed,
-                ),
+                retryable: exception.get_type()
+                    != Some(wire::rpc_capnp::exception::r#type::Type::Failed),
             }
         }
         Some(ReturnWhich::Canceled) => Return::Canceled { question_id },
@@ -514,7 +563,8 @@ mod tests {
     fn return_frame(question_id: u32, which: u16) -> Arc<Vec<u8>> {
         let builder = Builder::new_default();
         let root = builder.init_root_struct(1, 1).unwrap();
-        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap()).unwrap();
+        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap())
+            .unwrap();
         let ret = root.init_struct(0, 2, 1).unwrap();
         ret.set_u32(0, question_id).unwrap();
         ret.set_bool_field(32, true).unwrap();
@@ -613,7 +663,11 @@ mod tests {
     /// unblock the question instead of waiting forever.
     #[test]
     fn unsupported_kinds_are_echoed() {
-        for kind in [MessageKind::Resolve, MessageKind::Provide, MessageKind::Join] {
+        for kind in [
+            MessageKind::Resolve,
+            MessageKind::Provide,
+            MessageKind::Join,
+        ] {
             let bytes = Arc::new(wire::encode_kind(kind, 1).unwrap());
             assert_eq!(receive_bytes(&bytes).unwrap(), Inbound::SendUnimplemented);
         }
@@ -690,6 +744,58 @@ mod tests {
             receive_bytes(&bytes).unwrap(),
             Inbound::Release(Release { id: 6, count: 2 })
         );
+    }
+
+    /// A `senderLoopback` disembargo names the promise it embargoes and the id to echo.
+    #[test]
+    fn disembargo_is_decoded() {
+        let bytes = Arc::new(wire::disembargo_sender_frame(Some(7), None, 42).unwrap());
+        let Inbound::Disembargo(disembargo) = receive_bytes(&bytes).unwrap() else {
+            panic!("expected a disembargo");
+        };
+        assert_eq!(
+            disembargo,
+            Disembargo {
+                question_id: Some(7),
+                imported_cap: None,
+                embargo_id: 42,
+            },
+            "the promise and the id both survive decoding"
+        );
+    }
+
+    /// A `receiverLoopback` answers an embargo this side sent. This implementation
+    /// never sends one, so receiving it means the peer is answering something that
+    /// never happened.
+    #[test]
+    fn receiver_loopback_without_a_request_is_rejected() {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(1, 1).unwrap();
+        root.set_u16(0, MessageKind::Disembargo.to_discriminant().unwrap())
+            .unwrap();
+        let disembargo = root.init_struct(0, 1, 2).unwrap();
+        disembargo.set_u16(2, 1).unwrap(); // receiverLoopback
+        disembargo.set_u32(0, 9).unwrap();
+        let target = disembargo.init_struct(0, 1, 1).unwrap();
+        target.set_u16(2, 0).unwrap();
+        target.set_u32(0, 0).unwrap();
+        let bytes = Arc::new(builder.to_bytes().unwrap());
+        assert!(receive_bytes(&bytes).is_err());
+    }
+
+    /// A `Disembargo` with no target cannot be acted on: the protocol identifies an
+    /// embargo by the pair (target, id).
+    #[test]
+    fn disembargo_without_a_target_is_rejected() {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(1, 1).unwrap();
+        root.set_u16(0, MessageKind::Disembargo.to_discriminant().unwrap())
+            .unwrap();
+        let disembargo = root.init_struct(0, 1, 2).unwrap();
+        disembargo.set_u16(2, 0).unwrap();
+        disembargo.set_u32(0, 1).unwrap();
+        let bytes = Arc::new(builder.to_bytes().unwrap());
+        assert!(receive_bytes(&bytes).is_err());
     }
 
     /// A call whose params slot is missing is malformed: dispatching it would hand

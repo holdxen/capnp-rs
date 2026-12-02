@@ -954,8 +954,8 @@ RPC 层，从不进入 `capnp`。
    它能被 `tasks::TaskSet` 持有并被后续 `poll_tasks` 推进。会等待的 capability 不再
    报错：它被挂起，事件源调用 waker 之后，下一次 `poll_tasks` 就产出 reply。仍未做
    的是让 `handle` 本身可交错（一次处理一帧仍是设计前提）。
-3. **`Resolve` / `Release` 之外的 level-1 消息**：`Disembargo`、`Provide`、
-   `Accept`、`Join` 仍走 `unimplemented` 回显。
+3. **`Resolve` / `Release` 之外的 level-1 消息**：`Provide`、`Accept`、`Join` 仍走
+   `unimplemented` 回显；`Disembargo` 的 `senderLoopback` 已应答，`accept` 形式回显。
 4. **flow control**：协议的可选优化，不实现也不影响正确性。
 5. **非零默认值**：`Default` 覆盖 bool / 全部整型宽度 / float32 / float64 / text / data。
    text 与 data 从 `Value` 的 pointer slot 0 读出，生成时以字节字面量嵌入（含转义）。
@@ -1067,15 +1067,19 @@ RPC 特有的，而是任何 schema 都会遇到：
 | P5 代码生成 | ✅ | reader/builder/client/server + 插件，`schema.capnp` 与 `calculator.capnp` 均 `-D warnings` 编译 |
 | P6 运行时反射 | ✅ | `StructSchema`/`DynamicStruct`/`ListValue`，且**生成代码自带描述** |
 | P7 异步 I/O | ✅ | `read_message_bytes` 分阶段读、`write_queue` 无原子、packed 双向互通 |
-| P8 RPC | ⚠️ level 1 | bootstrap/call/return/finish/release、pipelining（含 transform）、双向 capability、TCP、任务集；`Disembargo`/`Provide`/`Accept`/`Join` 回显 unimplemented |
+| P8 RPC | ⚠️ level 1 | bootstrap/call/return/finish/release、pipelining（含 transform）、双向 capability、TCP、任务集、`Disembargo` 的 senderLoopback 回声；`Provide`/`Accept`/`Join` 与 `Disembargo.accept` 回显 unimplemented |
 | P9 稳定化 | ✅ | 混合读 1.06x、`no_std+alloc`、纯 `no_alloc` 读侧、文档零警告、打包验证到发布顺序 |
 
 **两项标记为 ⚠️ 的部分都是范围而非欠账**：
 
 - P6 的反射只覆盖「手写 schema 描述」的路子。生成代码产出 `StructSchema` 需要把
   字段名与偏移也写进生成文件，与「生成代码简洁」有张力；`dynamic_list` 同理。
-- P8 只做 level 1。`Disembargo`（E-order 的解除禁运）、`Provide`/`Accept`/`Join`
-  （level 3 的三方能力）都是协议的可选层级，回显 unimplemented 是协议允许的应答。
+- P8 只做 level 1。`Provide`/`Accept`/`Join`（level 3 的三方能力）以及 `Disembargo`
+  的 `accept` 形式都是协议的可选层级，回显 unimplemented 是协议允许的应答。
+  `Disembargo` 本身的 `senderLoopback` 已经应答：本实现把所有 pipelined call 在发出
+  该 promise 的 `Return` 之前派发完毕，因此禁运到达时没有在途调用，回声就是全部响应。
+  这里有一个只有在对照 C++ 时才会暴露的坑——`Disembargo` 只声明 **1 个数据 word**，
+  `context` 是 group，id 在 u32 槽 0、判别式在 u16 槽 2；写成「槽 3」会越界。
 
 **M1–M6 全部达成**，判据见 §14。唯一没有按原样达标的是 M6 的「性能 ≤1.10x」：
 混合读（真实调用形态）是 1.06x，达标；纯常量索引读不可达标，因为那衡量的是优化器

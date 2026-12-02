@@ -111,13 +111,7 @@ impl Cap {
         params: &[u8],
     ) -> Result<(u32, Vec<Arc<Vec<u8>>>)> {
         let question = self.connection.questions().allocate(true)?;
-        let frame = wire::call_with_params(
-            question,
-            self.export_id,
-            interface_id,
-            method,
-            params,
-        )?;
+        let frame = wire::call_with_params(question, self.export_id, interface_id, method, params)?;
         Ok((question, vec![frame]))
     }
 
@@ -338,6 +332,20 @@ impl Connection {
                 // promise record would only hold memory from here on.
                 let _ = self.pipeline.release(finish.question_id);
             }
+            Inbound::Disembargo(disembargo) => {
+                // `senderLoopback` asks this side to echo the embargo once the pipelined
+                // calls on the promise are finished.
+                //
+                // Every call on a promised answer is dispatched before its `Return` is
+                // sent, so by the time a `Disembargo` can arrive there is nothing still
+                // in flight on it: the echo is the whole response. An implementation
+                // that deferred pipelined calls would have to drain them first.
+                out.push(wire::disembargo_reply(
+                    disembargo.question_id,
+                    disembargo.imported_cap,
+                    disembargo.embargo_id,
+                )?);
+            }
             Inbound::Release(release) => {
                 // Dropping the last reference releases the capability, which is the
                 // point of the message.
@@ -362,9 +370,10 @@ impl Connection {
     /// Returns the reply and the export, which the answer table records so a
     /// pipelined call can resolve to the same capability.
     fn bootstrap_reply(&self, question_id: QuestionId) -> Result<(Arc<Vec<u8>>, u32)> {
-        let capability = self.bootstrap.clone().ok_or(Error::BuildFailed(
-            "no bootstrap capability is configured",
-        ))?;
+        let capability = self
+            .bootstrap
+            .clone()
+            .ok_or(Error::BuildFailed("no bootstrap capability is configured"))?;
         // The export must exist before the descriptor naming it is sent, and it must
         // outlive the reply: the peer holds a callable reference from now on.
         let export_id = self.exports.export(capability)?;
@@ -456,8 +465,9 @@ impl Connection {
         // the connection's tables. Cloning the connection is cheap (every field is a
         // reference-counted handle) and is what lets the task encode its own reply.
         let this = self.clone();
-        self.tasks
-            .spawn(question, async move { this.complete_call(question, future.await) })?;
+        self.tasks.spawn(question, async move {
+            this.complete_call(question, future.await)
+        })?;
 
         // One immediate advance so a synchronous capability replies on this frame, as a
         // same-process peer expects.
@@ -592,7 +602,11 @@ impl Connection {
         &self,
         question_id: QuestionId,
         results: &crate::Results,
-    ) -> Result<(Arc<Vec<u8>>, Option<u32>, Option<crate::tables::AnswerResult>)> {
+    ) -> Result<(
+        Arc<Vec<u8>>,
+        Option<u32>,
+        Option<crate::tables::AnswerResult>,
+    )> {
         let mut exports = Vec::with_capacity(results.cap_table().len());
         for index in 0..results.cap_table().len() {
             let index = u32::try_from(index).map_err(|_| Error::BuildFailed("index too large"))?;
@@ -622,10 +636,7 @@ impl Connection {
     /// The content's root index is 0 by construction in `wire::results_return`, so a
     /// root capability is the table's first entry. A root that is a struct has no
     /// capability at index 0 and yields `None`.
-    fn root_capability_export(
-        results: &crate::Results,
-        exports: &[u32],
-    ) -> Result<Option<u32>> {
+    fn root_capability_export(results: &crate::Results, exports: &[u32]) -> Result<Option<u32>> {
         let reader = capnp::message::Reader::new(results.bytes())?;
         let mut budget = capnp::message::Budget::new(usize::MAX);
         let root = reader.root(&mut budget)?;
@@ -664,7 +675,10 @@ impl Connection {
                 transform,
             } => {
                 self.pipeline.note(*question_id)?;
-                match self.pipeline.resolve(&self.answers, *question_id, transform)? {
+                match self
+                    .pipeline
+                    .resolve(&self.answers, *question_id, transform)?
+                {
                     PromiseResult::Capability(export_id) => self.exports.get(export_id),
                     // The result is a struct and the transform selects a capability
                     // inside it. The retained result is walked here, where the export
@@ -673,9 +687,10 @@ impl Connection {
                         let index = crate::walk::capability_at(&result, transform)?;
                         let slot = usize::try_from(index)
                             .map_err(|_| Error::BuildFailed("capability index too large"))?;
-                        let export_id = result.caps.get(slot).copied().ok_or(
-                            Error::BuildFailed("result names an undescribed capability"),
-                        )?;
+                        let export_id =
+                            result.caps.get(slot).copied().ok_or(Error::BuildFailed(
+                                "result names an undescribed capability",
+                            ))?;
                         self.exports.get(export_id)
                     }
                     PromiseResult::NoResult => Err(Error::BuildFailed(
@@ -683,9 +698,9 @@ impl Connection {
                     )),
                     // The call legitimately arrived before the answer exists. Queueing
                     // it needs a task set, so it is reported rather than dropped.
-                    PromiseResult::Pending => Err(Error::BuildFailed(
-                        "promised answer has not resolved yet",
-                    )),
+                    PromiseResult::Pending => {
+                        Err(Error::BuildFailed("promised answer has not resolved yet"))
+                    }
                     PromiseResult::UnknownAnswer => Err(Error::BuildFailed(
                         "promised answer names an unknown question",
                     )),
@@ -742,6 +757,7 @@ impl Connection {
 mod tests {
     use super::*;
     use crate::Results;
+    use capnp::message::Budget;
     use core::future::Future;
     use core::pin::Pin;
     use core::task::{Context, Poll};
@@ -800,7 +816,11 @@ mod tests {
         // Server answers: this opens an answer and exports the capability.
         let replies = server.handle(&request).unwrap();
         assert_eq!(replies.len(), 1, "one return");
-        assert_eq!(server.exports.len().unwrap(), 1, "the capability is exported");
+        assert_eq!(
+            server.exports.len().unwrap(),
+            1,
+            "the capability is exported"
+        );
 
         // Client receives the return.
         let replies = client.handle(&replies[0]).unwrap();
@@ -815,7 +835,10 @@ mod tests {
         );
 
         // Server receives the finish, which drops its answer and the export.
-        assert_eq!(server.handle(&replies[0]).unwrap(), Vec::<Arc<Vec<u8>>>::new());
+        assert_eq!(
+            server.handle(&replies[0]).unwrap(),
+            Vec::<Arc<Vec<u8>>>::new()
+        );
         assert!(server.answers.is_empty().unwrap(), "answer released");
     }
 
@@ -869,7 +892,42 @@ mod tests {
     fn finish_for_unknown_answer_is_ignored() {
         let connection = Connection::new(None);
         let finish = wire::finish_frame(42).unwrap();
-        assert_eq!(connection.handle(&finish).unwrap(), Vec::<Arc<Vec<u8>>>::new());
+        assert_eq!(
+            connection.handle(&finish).unwrap(),
+            Vec::<Arc<Vec<u8>>>::new()
+        );
+    }
+
+    /// A `senderLoopback` disembargo is answered with a `receiverLoopback` carrying the
+    /// same target and id.
+    ///
+    /// The answer frame is the whole response: this side dispatches every call on a
+    /// promise before it sends that promise's `Return`, so no pipelined call can still
+    /// be in flight when the embargo arrives. The test pins that the reply goes out at
+    /// all and that it matches what was asked, since a peer waiting for the echo of a
+    /// different (target, id) would wait forever.
+    #[test]
+    fn a_disembargo_is_answered_with_a_matching_receiver_loopback() {
+        let connection = Connection::new(None);
+        let request = wire::disembargo_sender_frame(Some(4), None, 21).unwrap();
+        let replies = connection.handle(&request).unwrap();
+        assert_eq!(replies.len(), 1, "the echo is the only thing to send");
+
+        let reader = capnp::message::Reader::new(&replies[0]).unwrap();
+        let mut budget = Budget::new(64);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        let disembargo = msg.get_disembargo(&mut budget).unwrap();
+
+        let target = disembargo.get_target(&mut budget).unwrap();
+        let promised = target.get_promised_answer(&mut budget).unwrap();
+        assert_eq!(promised.get_question_id(), 4, "the same promise");
+        let context = disembargo.get_context();
+        assert_eq!(
+            context.which(),
+            Some(wire::rpc_capnp::disembargo::context::ContextWhich::ReceiverLoopback)
+        );
+        assert_eq!(context.get_receiver_loopback(), 21, "the same id");
     }
 
     /// A call to an export is dispatched, and a capability that fails produces an
@@ -1048,7 +1106,10 @@ mod tests {
 
         // The answer returns, carrying the capability the queued call addressed.
         server.answers.send_return_with(8, Some(0)).unwrap();
-        server.exports.export(Arc::new(Answerer { value: 0xabcd })).unwrap();
+        server
+            .exports
+            .export(Arc::new(Answerer { value: 0xabcd }))
+            .unwrap();
 
         // The queued call runs, and its reply arrives in the same batch.
         let replies = server.drain_deferred(8).unwrap();
@@ -1062,7 +1123,11 @@ mod tests {
         assert_eq!(ret.get_answer_id(), 1, "the queued call's question");
         let payload = ret.get_results(&mut budget).unwrap();
         let content = payload.reader.get_struct(0, &mut budget).unwrap();
-        assert_eq!(content.get_u32(0), 0xabcd, "it reached the right capability");
+        assert_eq!(
+            content.get_u32(0),
+            0xabcd,
+            "it reached the right capability"
+        );
     }
 
     /// A pipelined call on a bootstrap answer that has not returned yet is queued,
@@ -1120,7 +1185,10 @@ mod tests {
         assert_eq!(ids, 2);
 
         server.answers.send_return_with(3, Some(0)).unwrap();
-        server.exports.export(Arc::new(Answerer { value: 1 })).unwrap();
+        server
+            .exports
+            .export(Arc::new(Answerer { value: 1 }))
+            .unwrap();
         let replies = server.drain_deferred(3).unwrap();
         assert_eq!(replies.len(), 2);
         // The first reply belongs to the first call.
@@ -1158,8 +1226,9 @@ mod tests {
                 root.set_capability(0, 0)?;
                 Results::with_cap_table(
                     Arc::new(builder.to_bytes()?),
-                    crate::CapTable::from_capabilities(vec![Arc::new(Answerer { value: 0x1234 })
-                        as Arc<dyn Capability>]),
+                    crate::CapTable::from_capabilities(vec![
+                        Arc::new(Answerer { value: 0x1234 }) as Arc<dyn Capability>
+                    ]),
                 )
             })
         }
@@ -1206,11 +1275,7 @@ mod tests {
         );
         let payload = ret.get_results(&mut budget).unwrap();
         let content = payload.reader.get_struct(0, &mut budget).unwrap();
-        assert_eq!(
-            content.get_u32(0),
-            0x1234,
-            "the nested capability answered"
-        );
+        assert_eq!(content.get_u32(0), 0x1234, "the nested capability answered");
     }
 
     /// A transform that runs past the result's pointer slots addresses nothing, so the
@@ -1237,8 +1302,7 @@ mod tests {
         let call = wire::promised_call_frame(1, 9, 0, 0).unwrap();
         let error = server.handle(&call).unwrap_err();
         assert!(
-            error.to_string().contains("no capability")
-                || error.to_string().contains("capability"),
+            error.to_string().contains("no capability") || error.to_string().contains("capability"),
             "expected a refusal, got {error}"
         );
     }
@@ -1348,8 +1412,9 @@ mod tests {
                 root.set_capability(0, 0)?;
                 Results::with_cap_table(
                     Arc::new(builder.to_bytes()?),
-                    crate::CapTable::from_capabilities(vec![Arc::new(Answerer { value: 0xd00d })
-                        as Arc<dyn Capability>]),
+                    crate::CapTable::from_capabilities(vec![
+                        Arc::new(Answerer { value: 0xd00d }) as Arc<dyn Capability>
+                    ]),
                 )
             })
         }
@@ -1370,7 +1435,11 @@ mod tests {
 
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
         let replies = server.handle(&call).unwrap();
-        assert_eq!(server.exports.len().unwrap(), 2, "bootstrap plus the result");
+        assert_eq!(
+            server.exports.len().unwrap(),
+            2,
+            "bootstrap plus the result"
+        );
 
         // The return must describe the capability rather than merely naming an index.
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
@@ -1488,10 +1557,7 @@ mod tests {
             Vec::<Arc<Vec<u8>>>::new(),
             "a waiting call produces no reply yet"
         );
-        assert!(
-            !server.tasks.is_empty(),
-            "the call is parked, not lost"
-        );
+        assert!(!server.tasks.is_empty(), "the call is parked, not lost");
 
         // The event source completes: flip the flag and wake the task.
         workflow.store(true, Ordering::Release);
