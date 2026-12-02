@@ -1,0 +1,456 @@
+//! Typed list views built on a resolved [`ListBody`].
+//!
+//! Each type here is a thin, validated wrapper: construction checks the wire layout
+//! once, and element access is bounds-checked on every read. The underlying
+//! [`ListBody`] resolution (including far pointers and amplification guards) lives
+//! in [`super::list`], so these types add no new parsing rules.
+
+use super::element::ElementSize;
+use super::list::ListBody;
+use crate::error::{Error, Result};
+use crate::message::{Budget, Reader, StructReader};
+use crate::wire::Pointer;
+
+/// A list of text strings.
+///
+/// Elements are pointer words, each referring to a byte list.
+#[derive(Clone, Copy, Debug)]
+pub struct TextList<'l, 'a> {
+    list: ListBody,
+    msg: &'l Reader<'a>,
+}
+
+impl<'l, 'a> TextList<'l, 'a> {
+    /// Validates that `list` is a list of pointers.
+    ///
+    /// # Errors
+    /// Returns [`Error::NotAList`] when the element layout cannot hold pointers.
+    pub fn new(list: ListBody, msg: &'l Reader<'a>) -> Result<Self> {
+        if list.element_size != ElementSize::Pointer && list.struct_pointer_count == 0 {
+            return Err(Error::NotAList);
+        }
+        Ok(Self { list, msg })
+    }
+
+    /// Number of elements.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.list.element_count
+    }
+
+    /// Whether the list is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.list.element_count == 0
+    }
+
+    /// Element `index` as text bytes, without the NUL terminator.
+    ///
+    /// # Errors
+    /// - [`Error::OutOfBounds`] when the index is out of range.
+    /// - [`Error::NotAText`] when the element is not NUL-terminated text.
+    pub fn get(&self, index: usize, budget: &mut Budget) -> Result<&'a [u8]> {
+        let ptr_word = self
+            .list
+            .pointer_element_start(index)
+            .ok_or(Error::OutOfBounds)?;
+        // A null element is an empty string, matching upstream's text-list handling.
+        if Pointer::decode(self.msg.word(self.list.segment_id, ptr_word)?).is_null() {
+            return Ok(&[]);
+        }
+        budget.descend()?;
+        let nested = super::as_list(
+            self.msg,
+            self.list.segment_id,
+            ptr_word,
+            budget.nesting_limit(),
+        )?;
+        if nested.element_size != ElementSize::Byte || nested.element_count == 0 {
+            return Err(Error::NotAText);
+        }
+        budget.charge(nested.body_words_usize())?;
+        let bytes = super::as_byte_slice(nested, self.msg)?;
+        match bytes.split_last() {
+            Some((0, text)) => Ok(text),
+            _ => Err(Error::NotAText),
+        }
+    }
+}
+
+/// A list of data blobs.
+#[derive(Clone, Copy, Debug)]
+pub struct DataList<'l, 'a> {
+    list: ListBody,
+    msg: &'l Reader<'a>,
+}
+
+impl<'l, 'a> DataList<'l, 'a> {
+    /// Validates that `list` is a list of pointers.
+    ///
+    /// # Errors
+    /// Returns [`Error::NotAList`] when the element layout cannot hold pointers.
+    pub fn new(list: ListBody, msg: &'l Reader<'a>) -> Result<Self> {
+        if list.element_size != ElementSize::Pointer && list.struct_pointer_count == 0 {
+            return Err(Error::NotAList);
+        }
+        Ok(Self { list, msg })
+    }
+
+    /// Number of elements.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.list.element_count
+    }
+
+    /// Whether the list is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.list.element_count == 0
+    }
+
+    /// Element `index` as a byte blob (no NUL requirement).
+    ///
+    /// A null element reads as an empty blob, matching the read-side convention that
+    /// absent data reads as a default.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when out of range, or a resolution error.
+    pub fn get(&self, index: usize, budget: &mut Budget) -> Result<&'a [u8]> {
+        let ptr_word = self
+            .list
+            .pointer_element_start(index)
+            .ok_or(Error::OutOfBounds)?;
+        if Pointer::decode(self.msg.word(self.list.segment_id, ptr_word)?).is_null() {
+            return Ok(&[]);
+        }
+        budget.descend()?;
+        let nested = super::as_list(
+            self.msg,
+            self.list.segment_id,
+            ptr_word,
+            budget.nesting_limit(),
+        )?;
+        budget.charge(nested.body_words_usize())?;
+        super::as_byte_slice(nested, self.msg)
+    }
+}
+
+/// A list of arbitrary pointers, read as a nested struct-producing pointer slot.
+///
+/// Rather than interpret the pointer, this exposes the element so callers can read
+/// it as whatever type they expect (the `any_pointer` role).
+#[derive(Clone, Copy, Debug)]
+pub struct AnyPointerList<'l, 'a> {
+    list: ListBody,
+    msg: &'l Reader<'a>,
+}
+
+impl<'l, 'a> AnyPointerList<'l, 'a> {
+    /// Validates that `list` is a list of pointers.
+    ///
+    /// # Errors
+    /// Returns [`Error::NotAList`] when the element layout cannot hold pointers.
+    pub fn new(list: ListBody, msg: &'l Reader<'a>) -> Result<Self> {
+        if list.element_size != ElementSize::Pointer && list.struct_pointer_count == 0 {
+            return Err(Error::NotAList);
+        }
+        Ok(Self { list, msg })
+    }
+
+    /// Number of elements.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.list.element_count
+    }
+
+    /// Whether the list is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.list.element_count == 0
+    }
+
+    /// Resolves element `index` as a struct, whatever it actually points at.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when out of range, or a resolution error.
+    pub fn get_struct(&self, index: usize, budget: &mut Budget) -> Result<StructReader<'l, 'a>> {
+        let ptr_word = self
+            .list
+            .pointer_element_start(index)
+            .ok_or(Error::OutOfBounds)?;
+        StructReader::from_pointer(self.msg, budget, self.list.segment_id, ptr_word)
+    }
+
+    /// Whether element `index` is a null pointer.
+    #[must_use]
+    pub fn is_null(&self, index: usize) -> bool {
+        let Some(ptr_word) = self.list.pointer_element_start(index) else {
+            return true;
+        };
+        self.msg
+            .word(self.list.segment_id, ptr_word)
+            .is_ok_and(|raw| Pointer::decode(raw).is_null())
+    }
+}
+
+/// A list of lists: each element is a pointer to another list.
+#[derive(Clone, Copy, Debug)]
+pub struct ListList<'l, 'a> {
+    list: ListBody,
+    msg: &'l Reader<'a>,
+}
+
+impl<'l, 'a> ListList<'l, 'a> {
+    /// Validates that `list` is a list of pointers.
+    ///
+    /// # Errors
+    /// Returns [`Error::NotAList`] when the element layout cannot hold pointers.
+    pub fn new(list: ListBody, msg: &'l Reader<'a>) -> Result<Self> {
+        if list.element_size != ElementSize::Pointer && list.struct_pointer_count == 0 {
+            return Err(Error::NotAList);
+        }
+        Ok(Self { list, msg })
+    }
+
+    /// Number of inner lists.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.list.element_count
+    }
+
+    /// Whether the list is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.list.element_count == 0
+    }
+
+    /// Resolves inner list `index`.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when out of range, or a resolution error.
+    pub fn get(&self, index: usize, budget: &mut Budget) -> Result<ListBody> {
+        let ptr_word = self
+            .list
+            .pointer_element_start(index)
+            .ok_or(Error::OutOfBounds)?;
+        budget.descend()?;
+        let inner = super::as_list(
+            self.msg,
+            self.list.segment_id,
+            ptr_word,
+            budget.nesting_limit(),
+        )?;
+        if inner.needs_amplification_charge() {
+            budget.charge_amplified(u64::try_from(inner.element_count).unwrap_or(u64::MAX))?;
+        } else {
+            budget.charge(inner.body_words_usize())?;
+        }
+        Ok(inner)
+    }
+}
+
+/// A list of enum values, stored as `u16` codes.
+///
+/// Unlike other list types this has no generic value type: the caller supplies the
+/// decoding, mirroring upstream's `Result<T, NotInSchema>` for unknown codes.
+#[derive(Clone, Copy, Debug)]
+pub struct EnumList<'l, 'a> {
+    list: ListBody,
+    msg: &'l Reader<'a>,
+}
+
+impl<'l, 'a> EnumList<'l, 'a> {
+    /// Validates that `list` carries 16-bit elements.
+    ///
+    /// # Errors
+    /// Returns [`Error::NotAList`] when the element width cannot hold a `u16`.
+    pub fn new(list: ListBody, msg: &'l Reader<'a>) -> Result<Self> {
+        let available = if list.element_size == ElementSize::InlineComposite {
+            list.struct_data_bits
+        } else {
+            list.step_bits
+        };
+        if available < 16 {
+            return Err(Error::NotAList);
+        }
+        Ok(Self { list, msg })
+    }
+
+    /// Number of elements.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.list.element_count
+    }
+
+    /// Whether the list is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.list.element_count == 0
+    }
+
+    /// Raw `u16` code at `index`, or `None` when out of range.
+    #[must_use]
+    pub fn get_u16(&self, index: usize) -> Option<u16> {
+        if index >= self.list.element_count {
+            return None;
+        }
+        let byte_offset = index.checked_mul(2)?;
+        let start = self
+            .list
+            .word_index
+            .checked_mul(super::BYTES_PER_WORD)?
+            .checked_add(byte_offset)?;
+        let chunk: [u8; 2] = self
+            .msg
+            .segment(self.list.segment_id)
+            .ok()?
+            .get(start..start.checked_add(2)?)?
+            .try_into()
+            .ok()?;
+        Some(u16::from_le_bytes(chunk))
+    }
+
+    /// Decodes element `index` with the caller's `TryFrom<u16>` conversion.
+    ///
+    /// # Errors
+    /// Returns `Err(None)` when the index is out of range and `Err(Some(code))` when
+    /// the code is not a known enumerant — the analogue of upstream's
+    /// `NotInSchema`.
+    pub fn get<T>(&self, index: usize) -> core::result::Result<T, Option<u16>>
+    where
+        T: TryFrom<u16>,
+    {
+        let code = self.get_u16(index).ok_or(None)?;
+        T::try_from(code).map_err(|_| Some(code))
+    }
+
+    /// Iterates over raw codes.
+    pub fn iter_u16(&self) -> impl Iterator<Item = u16> + '_ {
+        (0..self.len()).filter_map(|i| self.get_u16(i))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one_segment(words: &[u64], seg_words: u32) -> Vec<u8> {
+        let mut bytes = vec![0u8; (1 + seg_words as usize) * 8];
+        bytes[0..4].copy_from_slice(&0u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&seg_words.to_le_bytes());
+        for (i, w) in words.iter().enumerate() {
+            let start = 8 + i * 8;
+            bytes[start..start + 8].copy_from_slice(&w.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn body(element_size: ElementSize, count: usize, word: usize) -> ListBody {
+        let step = if element_size == ElementSize::InlineComposite {
+            64
+        } else {
+            element_size.data_bits()
+        };
+        ListBody {
+            segment_id: 0,
+            word_index: word,
+            element_count: count,
+            element_size,
+            step_bits: step,
+            struct_data_bits: step,
+            struct_pointer_count: 0,
+        }
+    }
+
+    #[test]
+    fn text_list_reads_each_string() {
+        // word 0: text-list pointer (Pointer elements, 2 of them) -> body at word 2
+        // word 2: element 0's pointer -> byte list at word 4 ("a\0")
+        // word 3: element 1's pointer -> byte list at word 5 ("bb\0")
+        let mut words = [0u64; 6];
+        words[0] = super::Pointer::encode(1 << 2 | 1, 6 | (2 << 3));
+        words[2] = super::Pointer::encode(1 << 2 | 1, 2 | (2 << 3)); // 2 bytes
+        words[3] = super::Pointer::encode(1 << 2 | 1, 2 | (3 << 3)); // 3 bytes
+        words[4] = u64::from_le_bytes(*b"a\0\0\0\0\0\0\0");
+        words[5] = u64::from_le_bytes(*b"bb\0\0\0\0\0\0");
+        let bytes = one_segment(&words, 6);
+
+        let msg = Reader::new(&bytes).unwrap();
+        let list = TextList::new(body(ElementSize::Pointer, 2, 2), &msg).unwrap();
+        let mut budget = Budget::new(64);
+        assert_eq!(list.get(0, &mut budget).unwrap(), b"a");
+        assert_eq!(list.get(1, &mut budget).unwrap(), b"bb");
+    }
+
+    #[test]
+    fn enum_list_reads_u16_codes() {
+        /// A three-variant enum, as generated code would define it.
+        #[derive(Debug, PartialEq, Eq)]
+        #[repr(u16)]
+        enum Color {
+            Red = 0,
+            Green = 1,
+        }
+
+        impl TryFrom<u16> for Color {
+            type Error = u16;
+            fn try_from(v: u16) -> core::result::Result<Self, u16> {
+                match v {
+                    0 => Ok(Self::Red),
+                    1 => Ok(Self::Green),
+                    _ => Err(v),
+                }
+            }
+        }
+
+        // word 0: u16 list, 3 elements -> body at word 2
+        let mut words = [0u64; 3];
+        words[0] = super::Pointer::encode(1 << 2 | 1, 3 | (3 << 3));
+        words[2] = u64::from_le_bytes([0, 0, 1, 0, 2, 0, 0, 0]); // codes 0, 1, 2
+        let bytes = one_segment(&words, 3);
+
+        let msg = Reader::new(&bytes).unwrap();
+        let list = EnumList::new(body(ElementSize::TwoBytes, 3, 2), &msg).unwrap();
+
+        assert_eq!(list.get_u16(0), Some(0));
+        assert_eq!(list.get_u16(3), None);
+
+        assert_eq!(list.get::<Color>(0), Ok(Color::Red));
+        assert_eq!(list.get::<Color>(1), Ok(Color::Green));
+        // 2 is not a known enumerant for this Rust enum: surfaced as Err(Some(2)),
+        // mirroring upstream's NotInSchema.
+        assert_eq!(list.get::<Color>(2), Err(Some(2)));
+        // Out of range has no code to report.
+        assert_eq!(list.get::<Color>(3), Err(None));
+    }
+
+    #[test]
+    fn enum_list_rejects_too_narrow_elements() {
+        let bytes = one_segment(&[0u64; 2], 2);
+        let msg = Reader::new(&bytes).unwrap();
+        let narrow = ListBody {
+            segment_id: 0,
+            word_index: 1,
+            element_count: 1,
+            element_size: ElementSize::Byte,
+            step_bits: 8,
+            struct_data_bits: 8,
+            struct_pointer_count: 0,
+        };
+        assert_eq!(EnumList::new(narrow, &msg).err(), Some(Error::NotAList));
+    }
+
+    #[test]
+    fn list_types_reject_non_pointer_lists() {
+        let bytes = one_segment(&[0u64; 2], 2);
+        let msg = Reader::new(&bytes).unwrap();
+        let bytes_list = body(ElementSize::Byte, 1, 1);
+        assert_eq!(TextList::new(bytes_list, &msg).err(), Some(Error::NotAList));
+        assert_eq!(DataList::new(bytes_list, &msg).err(), Some(Error::NotAList));
+        assert_eq!(
+            AnyPointerList::new(bytes_list, &msg).err(),
+            Some(Error::NotAList)
+        );
+        assert_eq!(ListList::new(bytes_list, &msg).err(), Some(Error::NotAList));
+    }
+}

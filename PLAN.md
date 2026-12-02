@@ -299,7 +299,7 @@ arithmetic_side_effects = "deny"   # 阶段内先 warn，稳定后转 deny
 
 ## 6. P2 — 列表与文本
 
-> **状态（2026-12-02）：核心部分已完成。**
+> **状态（2026-12-02）：已完成。**
 
 ### 6.1 范围
 
@@ -310,12 +310,19 @@ arithmetic_side_effects = "deny"   # 阶段内先 warn，稳定后转 deny
 | `text` | 351 行 | ✅ `StructReader::get_text`（经完整解析路径，支持 far） |
 | `data` | `data.rs` 95 | ✅ `StructReader::get_data`（零拷贝 `&[u8]`） |
 | `primitive_list` | 414 行 | ✅ `wire/primitive_list.rs`，按 D4 分派 |
+| `text_list` | 287 行 | ✅ `wire::TextList` |
+| `data_list` | 249 行 | ✅ `wire::DataList` |
+| `any_pointer_list` | 214 行 | ✅ `wire::AnyPointerList` |
+| `list_list` | 322 行 | ✅ `wire::ListList` |
+| `enum_list` | 301 行 | ✅ `wire::EnumList` |
 | 放大读取防护（void / 零尺寸列表） | `amplified_read` | ✅ `Budget::charge_amplified` |
 | 嵌套深度限制 | `nesting_limit` | ✅ `Budget::descend` / `with_nesting` |
-| `text_list` / `data_list` | 287 + 249 | ⬜ 后续（类型封装层） |
-| `list_list` / `any_pointer_list` | 322 + 214 | ⬜ 后续 |
-| `enum_list` | 301 | ⬜ 后续 |
-| `capability_list` | 303 | ⬜ 依赖 P8 |
+| `capability_list` | 303 行 | ⬜ 依赖 P8 |
+
+**实现中修正的缺陷**：
+
+- `text` / `data` 列表的 **null 元素**原本会走解析路径并报错；现在与单字段读取一致地读为空值（上游 `text_list::get` 对 null 返回空串）。
+- `EnumList::get` 的未知枚举值语义：`Err(Some(code))` 对应上游 `NotInSchema`，越界则是 `Err(None)`。注意 `u8: TryFrom<u16>` 只做范围检查，测试必须用真实枚举才能覆盖这条路径。
 
 ### 6.2 D4 决策：primitive list 的零拷贝
 

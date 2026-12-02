@@ -57,7 +57,27 @@ impl ListBody {
         self.element_count == 0
     }
 
-    /// Elements this list can be viewed as structs of the given shape, and the
+    /// Word index of pointer element `index`, for lists whose elements are words.
+    ///
+    /// A pointer-valued element occupies a whole word, so its location is
+    /// `word_index + index * (step / 64)`. Only meaningful for `Pointer` lists and
+    /// inline-composite struct lists with pointer slots; the caller is responsible
+    /// for having established that the element actually contains a pointer.
+    ///
+    /// # Errors
+    /// Returns `None` when `index` is out of range or the stride is not word-multiple.
+    #[must_use]
+    pub fn pointer_element_start(self, index: usize) -> Option<usize> {
+        self.struct_element_start(index)
+    }
+
+    /// Whether this list's elements contain at least one pointer slot.
+    #[must_use]
+    pub fn has_pointer_elements(self) -> bool {
+        matches!(self.element_size, ElementSize::Pointer) || self.struct_pointer_count > 0
+    }
+
+    /// Whether elements this list can be viewed as structs of the given shape, and the
     /// starting word of element `index`.
     ///
     /// Returns `None` when `index` is out of range or when the stride is not a

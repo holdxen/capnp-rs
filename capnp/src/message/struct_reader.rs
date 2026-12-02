@@ -215,6 +215,60 @@ impl<'m, 'a> StructReader<'m, 'a> {
         Ok(list)
     }
 
+    /// Follows pointer field `i` as a list of text strings.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when the field is not a list of pointers.
+    /// - Resolution and limit errors.
+    pub fn get_text_list(&self, i: usize, budget: &mut Budget) -> Result<wire::TextList<'m, 'a>> {
+        let list = self.get_primitive_list(i, budget)?;
+        wire::TextList::new(list, self.msg)
+    }
+
+    /// Follows pointer field `i` as a list of data blobs.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when the field is not a list of pointers.
+    /// - Resolution and limit errors.
+    pub fn get_data_list(&self, i: usize, budget: &mut Budget) -> Result<wire::DataList<'m, 'a>> {
+        let list = self.get_primitive_list(i, budget)?;
+        wire::DataList::new(list, self.msg)
+    }
+
+    /// Follows pointer field `i` as a list of arbitrary pointers.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when the field is not a list of pointers.
+    /// - Resolution and limit errors.
+    pub fn get_any_pointer_list(
+        &self,
+        i: usize,
+        budget: &mut Budget,
+    ) -> Result<wire::AnyPointerList<'m, 'a>> {
+        let list = self.get_primitive_list(i, budget)?;
+        wire::AnyPointerList::new(list, self.msg)
+    }
+
+    /// Follows pointer field `i` as a list of lists.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when the field is not a list of pointers.
+    /// - Resolution and limit errors.
+    pub fn get_list_list(&self, i: usize, budget: &mut Budget) -> Result<wire::ListList<'m, 'a>> {
+        let list = self.get_primitive_list(i, budget)?;
+        wire::ListList::new(list, self.msg)
+    }
+
+    /// Follows pointer field `i` as a list of enum values.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when elements are narrower than `u16`.
+    /// - Resolution and limit errors.
+    pub fn get_enum_list(&self, i: usize, budget: &mut Budget) -> Result<wire::EnumList<'m, 'a>> {
+        let list = self.get_primitive_list(i, budget)?;
+        wire::EnumList::new(list, self.msg)
+    }
+
     /// Follows pointer field `i` as a struct list.
     ///
     /// Struct lists are inline-composite lists, so the returned [`wire::ListBody`]

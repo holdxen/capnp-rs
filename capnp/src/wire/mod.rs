@@ -6,6 +6,7 @@
 
 pub mod element;
 pub mod list;
+pub mod list_types;
 pub mod pointer;
 pub mod primitive;
 pub mod primitive_list;
@@ -15,6 +16,7 @@ pub use element::{
     BITS_PER_WORD, BITS_PER_WORD_U64, BYTES_PER_WORD, ElementSize, round_bytes_up_to_words,
 };
 pub use list::{Expected, ListBody, as_byte_slice, as_list, check_expected};
+pub use list_types::{AnyPointerList, DataList, EnumList, ListList, TextList};
 pub use pointer::{Kind, Pointer, body_word_index};
 pub use primitive::Primitive;
 pub use primitive_list::Reader as PrimitiveListReader;
