@@ -1139,6 +1139,19 @@ list 那五处缺陷（§11.10.5）的根因是一条没有写下来的规则：
 读路径早有 `nesting_limit_bounds_pointer_chains` 一类测试，但 **copy 的多层 struct
 嵌套从未被测过**——而 copy 是 RPC 回传结果与 `unimplemented` 回显的必经路径。
 
+### 11.10.13 `BrokenCap`：存在但拒绝一切的能力
+
+上游有 `new_broken_cap(error)` 与 C++ 的 `newBrokenCap`。这是**能力面**的缺失，与架构
+无关：membrane、proxy、解析失败的 promise 都需要一个「存在但拒绝」的对象。
+
+用「没有能力」表达同一件事是另一种陈述，调用方要为同一种情况处理两种形状。本实现
+之前只在 `Resolve` 内部造 `Redirect::Broken`，用户无法自己构造一个。
+
+`BrokenCap::new(reason)` 提供这个能力。一处必须说明的差异：`capnp::error::Error` 是
+`Copy` 且与 no-heap 构建共用，**不能携带文本**。所以文本存在 `BrokenCap` 里、每次拒
+绝时打印，错误值报 `RemoteRecurring`（每次调用都会重演，这是调用方能行动的那一类）。
+需要程序化读取文本的调用方应把文本与能力一起持有。
+
 ### 11.10.12 使用体验上的两处缺失（照上游模块清单核对）
 
 **`generated_code!` 宏**：生成代码不是手写的，不满足 workspace 提升的 lint，于是每个

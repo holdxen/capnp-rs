@@ -171,6 +171,72 @@ impl CapTable {
     }
 }
 
+/// A capability that refuses every call with one fixed error.
+///
+/// ## What it is for
+///
+/// A membrane, a proxy, or a `Resolve` that failed needs a capability that *exists*
+/// but rejects everything. Returning `None` or omitting the descriptor would be a
+/// different statement — "no capability" — and a caller that received one would have to
+/// handle two shapes for the same situation.
+///
+/// ## What the error can carry
+///
+/// [`capnp::error::Error`] is `Copy` and shared with the no-heap build, so it cannot carry
+/// the caller's text. This type keeps the text and prints it on the first refused call,
+/// then reports [`capnp::error::Error::RemoteRecurring`]: the refusal will happen again
+/// for every call, which is the kind a caller can act on. A caller that needs the text
+/// programmatically should keep it alongside the capability instead of relying on the
+/// error value.
+#[derive(Clone, Debug)]
+pub struct BrokenCap {
+    /// The reason, printed when a call is refused.
+    reason: Arc<String>,
+}
+
+impl BrokenCap {
+    /// A capability that refuses every call with `reason`.
+    #[must_use]
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: Arc::new(reason.into()),
+        }
+    }
+
+    /// The reason this capability gives.
+    #[must_use]
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+}
+
+impl Capability for BrokenCap {
+    fn id(&self) -> u64 {
+        // A stable id derived from the reason, so two broken capabilities with the same
+        // text are the same object as far as a capability table is concerned.
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for byte in self.reason.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_001b);
+        }
+        hash
+    }
+
+    fn call(
+        self: Arc<Self>,
+        _interface_id: u64,
+        _method: u16,
+        _params: Params,
+    ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
+        let reason = self.reason.clone();
+        Box::pin(async move {
+            // The text travels here rather than through the error: `Error` is `Copy`.
+            eprintln!("broken capability called: {reason}");
+            Err(capnp::error::Error::RemoteRecurring)
+        })
+    }
+}
+
 /// A parameters payload: bytes owned by the RPC layer, parsed on demand.
 ///
 /// It deliberately stores **only** the bytes. A `Reader` borrows its buffer, so keeping
@@ -556,5 +622,46 @@ mod tests {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<Client>();
         assert_send_sync::<Registry>();
+        assert_send_sync::<BrokenCap>();
+    }
+
+    /// A broken capability refuses every call, not just the first.
+    ///
+    /// A membrane's "deny" path and a failed `Resolve` both need this shape: a capability
+    /// that exists and rejects, rather than one that is absent. A caller holding one does
+    /// not have to special-case "no capability" separately from "rejected".
+    // Miri cannot build tokio's I/O reactor, so a `#[tokio::test]` cannot start there.
+    // The two non-async tests in this module still run.
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_broken_capability_refuses_every_call() {
+        let cap = Arc::new(BrokenCap::new("this interface is gone"));
+        assert_eq!(cap.reason(), "this interface is gone");
+
+        for attempt in 0..2 {
+            // `Params` is not `Clone`, so each call builds its own — which is also what a
+            // real caller does.
+            let params = Params::new(Arc::new({
+                let builder = capnp::message::Builder::new_default();
+                builder.init_root_struct(1, 0).unwrap();
+                builder.to_bytes().unwrap()
+            }))
+            .expect("valid params");
+            let error = Capability::call(cap.clone(), 0, 0, params)
+                .await
+                .expect_err("a broken capability refuses");
+            assert_eq!(
+                error,
+                capnp::error::Error::RemoteRecurring,
+                "attempt {attempt} is refused with the same error"
+            );
+        }
+    }
+
+    /// Equal reasons give equal ids, so one capability table entry covers both.
+    #[test]
+    fn broken_capability_ids_follow_the_reason() {
+        assert_eq!(BrokenCap::new("same").id(), BrokenCap::new("same").id());
+        assert_ne!(BrokenCap::new("one").id(), BrokenCap::new("two").id());
     }
 }
