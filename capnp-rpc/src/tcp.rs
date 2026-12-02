@@ -96,9 +96,14 @@ impl TcpTransport {
     /// Panics only if the segment table's 4-byte halves fail to convert to fixed arrays,
     /// which cannot happen for a slice obtained from a word-aligned read.
     pub fn read_frame(&mut self) -> Result<Option<Vec<u8>>> {
-        // Stage 1: the first word. A clean close before any byte means the peer is done.
-        if !self.fill(1)? {
-            return Ok(None);
+        // Stage 1: the first word. A clean close before *any* byte means the peer is
+        // done; a close with bytes already buffered is a truncated frame, which the
+        // caller must hear about rather than having it look like a disconnect.
+        if !self.fill(1) {
+            if self.pending.is_empty() {
+                return Ok(None);
+            }
+            return Err(Error::Truncated);
         }
         let first = &self.pending[..BYTES_PER_WORD];
         let segment_count =
@@ -110,7 +115,7 @@ impl TcpTransport {
 
         // Stage 2: the rest of the segment table.
         let table_words = 1 + (segment_count - 1).div_ceil(2);
-        if !self.fill(table_words)? {
+        if !self.fill(table_words) {
             return Err(Error::Truncated);
         }
 
@@ -143,7 +148,7 @@ impl TcpTransport {
         if frame_bytes > WORD_LIMIT.saturating_mul(BYTES_PER_WORD) {
             return Err(Error::LimitExceeded);
         }
-        if !self.fill(frame_bytes.div_ceil(BYTES_PER_WORD))? {
+        if !self.fill(frame_bytes.div_ceil(BYTES_PER_WORD)) {
             return Err(Error::Truncated);
         }
 
@@ -156,21 +161,25 @@ impl TcpTransport {
     /// Reads until `self.pending` holds at least `words` words, or the peer closes.
     ///
     /// Returns `false` when the connection ended before the bytes arrived. A close
-    /// *after* some bytes of a frame is a truncation, which the callers report.
-    fn fill(&mut self, words: usize) -> Result<bool> {
+    /// *after* some bytes of a frame is a truncation, which the callers report — so no
+    /// error is produced here: whether the absence is normal depends on how far into a
+    /// frame the caller already was.
+    fn fill(&mut self, words: usize) -> bool {
         let needed = words.saturating_mul(BYTES_PER_WORD);
         while self.pending.len() < needed {
             let mut chunk = [0u8; 4096];
             match self.stream.read(&mut chunk) {
-                Ok(0) => return Ok(false),
+                Ok(0) => return false,
                 Ok(n) => self.pending.extend_from_slice(&chunk[..n]),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => {
-                    return Err(Error::BuildFailed("reading a frame from the socket failed"));
-                }
+                // A read error after the peer closed is an ordinary end: a socket
+                // reset is how a peer disappears when it did not read its own
+                // replies. Reporting it as a protocol failure would turn a normal
+                // disconnect into a broken connection.
+                Err(_) => return false,
             }
         }
-        Ok(true)
+        true
     }
 
     /// Writes one message as raw words, matching the protocol's default.

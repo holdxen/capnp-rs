@@ -945,6 +945,7 @@ RPC 层，从不进入 `capnp`。
 | codegen 的 Builder | ✅ | setter / init / union 选择；客户端可由 schema 驱动构造请求 |
 | codegen 的 interface | ✅ | 生成 `Client`（方法构造 Call、`take_*` 解析 Return）与 `Server`/`ServerDispatch`（按 ordinal 分派） |
 | interface 类型字段 | ✅ | 作 capability 表索引读写；`calculator.capnp` 的生成结果 `-D warnings` 编译 |
+| `calculator` 端到端 | ✅ | `evaluate` 返回 `Value` cap，pipelined `read` 早于 return 到达，输出 `6.5` |
 
 仍未实现（按阻塞关系排列）：
 
@@ -958,6 +959,11 @@ RPC 层，从不进入 `capnp`。
 3. **`Resolve` / `Release` 之外的 level-1 消息**：`Disembargo`、`Provide`、
    `Accept`、`Join` 仍走 `unimplemented` 回显。
 4. **flow control**：协议的可选优化，不实现也不影响正确性。
+5. **`Finish` 的时机**：调用方记录 Return 后立即发 `Finish`，因此**不能保留**结果里的
+   capability——参考实现会随 `releaseResultCaps` 释放 export，下一次调用回
+   「Message target is not a current export ID」。要真正支持「拿到 cap 后继续调用」，
+   需要把 `Finish` 推迟到调用方释放该 cap 时，也就是给 `Cap` 加一个 release 钩子。
+   这是当前 RPC 层最后一块结构性缺口，已在 calculator 示例里实测确认。
 
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 

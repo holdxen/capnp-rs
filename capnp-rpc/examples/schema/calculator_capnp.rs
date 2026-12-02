@@ -34,6 +34,16 @@ pub mod calculator {
         pub fn evaluate(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 0, params)
         }
+        /// Starts `evaluate`, reporting the question id.
+        ///
+        /// The id names this call in a `PromisedAnswer`, so a capability
+        /// this call returns can be used before the return arrives.
+        ///
+        /// # Errors
+        /// Propagates frame-build and table errors.
+        pub fn evaluate_with_question(&self, params: &[u8]) -> ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {
+            self.cap.call_with_question(Self::TYPE_ID, 0, params)
+        }
         /// Reads `evaluate`'s results.
         ///
         /// Returns the results message, whose root is `self::evaluate_results::Reader`'s
@@ -58,6 +68,16 @@ pub mod calculator {
         pub fn def_function(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 1, params)
         }
+        /// Starts `defFunction`, reporting the question id.
+        ///
+        /// The id names this call in a `PromisedAnswer`, so a capability
+        /// this call returns can be used before the return arrives.
+        ///
+        /// # Errors
+        /// Propagates frame-build and table errors.
+        pub fn def_function_with_question(&self, params: &[u8]) -> ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {
+            self.cap.call_with_question(Self::TYPE_ID, 1, params)
+        }
         /// Reads `defFunction`'s results.
         ///
         /// Returns the results message, whose root is `self::def_function_results::Reader`'s
@@ -81,6 +101,16 @@ pub mod calculator {
         /// Propagates frame-build and table errors.
         pub fn get_operator(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 2, params)
+        }
+        /// Starts `getOperator`, reporting the question id.
+        ///
+        /// The id names this call in a `PromisedAnswer`, so a capability
+        /// this call returns can be used before the return arrives.
+        ///
+        /// # Errors
+        /// Propagates frame-build and table errors.
+        pub fn get_operator_with_question(&self, params: &[u8]) -> ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {
+            self.cap.call_with_question(Self::TYPE_ID, 2, params)
         }
         /// Reads `getOperator`'s results.
         ///
@@ -469,6 +499,16 @@ pub mod calculator {
         pub fn read(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 0, params)
         }
+        /// Starts `read`, reporting the question id.
+        ///
+        /// The id names this call in a `PromisedAnswer`, so a capability
+        /// this call returns can be used before the return arrives.
+        ///
+        /// # Errors
+        /// Propagates frame-build and table errors.
+        pub fn read_with_question(&self, params: &[u8]) -> ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {
+            self.cap.call_with_question(Self::TYPE_ID, 0, params)
+        }
         /// Reads `read`'s results.
         ///
         /// Returns the results message, whose root is `self::read_results::Reader`'s
@@ -809,6 +849,16 @@ pub mod calculator {
         /// Propagates frame-build and table errors.
         pub fn call(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 0, params)
+        }
+        /// Starts `call`, reporting the question id.
+        ///
+        /// The id names this call in a `PromisedAnswer`, so a capability
+        /// this call returns can be used before the return arrives.
+        ///
+        /// # Errors
+        /// Propagates frame-build and table errors.
+        pub fn call_with_question(&self, params: &[u8]) -> ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {
+            self.cap.call_with_question(Self::TYPE_ID, 0, params)
         }
         /// Reads `call`'s results.
         ///
@@ -1237,6 +1287,16 @@ pub mod hello_world {
         /// Propagates frame-build and table errors.
         pub fn say_hello(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 0, params)
+        }
+        /// Starts `sayHello`, reporting the question id.
+        ///
+        /// The id names this call in a `PromisedAnswer`, so a capability
+        /// this call returns can be used before the return arrives.
+        ///
+        /// # Errors
+        /// Propagates frame-build and table errors.
+        pub fn say_hello_with_question(&self, params: &[u8]) -> ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {
+            self.cap.call_with_question(Self::TYPE_ID, 0, params)
         }
         /// Reads `sayHello`'s results.
         ///

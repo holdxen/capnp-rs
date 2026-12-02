@@ -92,6 +92,24 @@ impl Cap {
     /// # Errors
     /// Propagates frame-build errors and table violations.
     pub fn call(&self, interface_id: u64, method: u16, params: &[u8]) -> Result<Vec<Arc<Vec<u8>>>> {
+        let (_, frames) = self.call_with_question(interface_id, method, params)?;
+        Ok(frames)
+    }
+
+    /// Sends a call and reports the question id it was given.
+    ///
+    /// The id is what a pipelined call names to address a capability that call will
+    /// return; without it a caller can only wait for the result, which is the latency
+    /// promise pipelining exists to avoid.
+    ///
+    /// # Errors
+    /// Propagates frame-build errors and table violations.
+    pub fn call_with_question(
+        &self,
+        interface_id: u64,
+        method: u16,
+        params: &[u8],
+    ) -> Result<(u32, Vec<Arc<Vec<u8>>>)> {
         let question = self.connection.questions().allocate(true)?;
         let frame = wire::call_with_params(
             question,
@@ -100,7 +118,7 @@ impl Cap {
             method,
             params,
         )?;
-        Ok(vec![frame])
+        Ok((question, vec![frame]))
     }
 
     /// Interprets a `Return` addressed to a call this handle sent.
@@ -695,6 +713,15 @@ impl Connection {
         if !entry.send_finish() {
             return wire::encode_kind(MessageKind::Finish, 0).map(|_| unreachable!());
         }
+        // `releaseResultCaps` says the **caller** is done with the capabilities the
+        // result carried, so the callee may drop its exports.
+        //
+        // Sending `true` here is a real limitation rather than a choice: this side
+        // sends the `Finish` as soon as it records the return, so a caller that wants to
+        // keep calling a returned capability has nothing left to hold — the reference
+        // implementation drops the export and the next call is answered with "Message
+        // target is not a current export ID". Deferring the `Finish` until the caller
+        // releases the capability needs a release hook this level does not have.
         wire::finish_frame(question_id)
     }
 

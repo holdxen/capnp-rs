@@ -235,6 +235,7 @@ pub fn receive(frame: &wire::Frame, bytes: &[u8]) -> Result<Inbound> {
         }
         MessageKind::Abort => {
             let abort = msg.get_abort(&mut budget)?;
+
             Ok(Inbound::Abort(Abort {
                 reason: String::from_utf8_lossy(abort.get_reason(&mut budget)?).into_owned(),
                 remote_fault: abort.get_obsolete_is_callers_fault(),

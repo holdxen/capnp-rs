@@ -445,6 +445,26 @@ fn write_interface(
         );
         let _ = writeln!(out, "            self.cap.call(Self::TYPE_ID, {}, params)", method.ordinal);
         let _ = writeln!(out, "        }}");
+        // The question id is what a pipelined call names. Without exposing it a caller
+        // can only wait for the result, which is the latency pipelining exists to avoid.
+        let _ = writeln!(out, "        /// Starts `{}`, reporting the question id.", method.name);
+        let _ = writeln!(out, "        ///");
+        let _ = writeln!(out, "        /// The id names this call in a `PromisedAnswer`, so a capability");
+        let _ = writeln!(out, "        /// this call returns can be used before the return arrives.");
+        let _ = writeln!(out, "        ///");
+        let _ = writeln!(out, "        /// # Errors");
+        let _ = writeln!(out, "        /// Propagates frame-build and table errors.");
+        let _ = writeln!(
+            out,
+            "        pub fn {name}_with_question(&self, params: &[u8]) -> \
+             ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {{"
+        );
+        let _ = writeln!(
+            out,
+            "            self.cap.call_with_question(Self::TYPE_ID, {}, params)",
+            method.ordinal
+        );
+        let _ = writeln!(out, "        }}");
         let _ = writeln!(out, "        /// Reads `{}`'s results.", method.name);
         let _ = writeln!(out, "        ///");
         let _ = writeln!(
