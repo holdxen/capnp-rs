@@ -5,7 +5,6 @@
 //! defaults include quotes, a backslash and non-UTF-8 bytes is what proves the literal
 //! escaping, because each of those breaks a naive string.
 
-
 use capnp::message::Reader;
 use capnpc::schema::{Default, Request};
 

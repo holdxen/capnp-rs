@@ -7,7 +7,7 @@
 //! This is the bug that made `Finish.releaseResultCaps = false` reach a peer as
 //! `true`, which released a capability the caller still meant to use.
 
-use capnp::message::{Builder, Budget, Reader};
+use capnp::message::{Budget, Builder, Reader};
 
 /// A message whose root declares two bits: one defaulting to false, one to true.
 #[test]
@@ -114,6 +114,10 @@ fn a_value_equal_to_its_default_stores_as_zero() {
     let reader = Reader::new(&bytes).unwrap();
     let mut budget = Budget::new(32);
     let root = reader.root(&mut budget).unwrap();
-    assert_eq!(root.get_u16(0), 0, "the wire carries the XOR, which is zero");
+    assert_eq!(
+        root.get_u16(0),
+        0,
+        "the wire carries the XOR, which is zero"
+    );
     assert_eq!(root.get_u16_masked(0, 300), 300);
 }

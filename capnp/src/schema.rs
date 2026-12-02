@@ -49,8 +49,9 @@ impl PartialEq for Type {
         match (self, other) {
             // Struct and list types compare by identity of their schema pointer: two
             // distinct schemas describing the same shape are still distinct types here.
-            (Self::Struct(a), Self::Struct(b))
-            | (Self::Group(a), Self::Group(b)) => core::ptr::eq(*a, *b),
+            (Self::Struct(a), Self::Struct(b)) | (Self::Group(a), Self::Group(b)) => {
+                core::ptr::eq(*a, *b)
+            }
             (Self::List(a), Self::List(b)) => a == b,
             // Payload-free variants: equal exactly when the variants match.
             (Self::Void, Self::Void)

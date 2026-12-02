@@ -54,7 +54,11 @@ interface Greeting {
     // The plugin runs with the output directory as its working directory and finds
     // `capnpc-rust` on `PATH`.
     let existing = std::env::var("PATH").unwrap_or_default();
-    let path = format!("{}{}{existing}", plugin.display(), if cfg!(windows) { ';' } else { ':' });
+    let path = format!(
+        "{}{}{existing}",
+        plugin.display(),
+        if cfg!(windows) { ';' } else { ':' }
+    );
     let status = Command::new("capnp")
         .arg("compile")
         .arg(format!("-orust:{}", dir.join("out").display()))

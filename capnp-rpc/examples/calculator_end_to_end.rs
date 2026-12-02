@@ -20,12 +20,12 @@
 
 use std::sync::Arc;
 
+use calculator_capnp::calculator::expression::ExpressionWhich;
 use capnp::error::{Error, Result};
 use capnp::message::Budget;
 use capnp_rpc::connection::Connection;
 use capnp_rpc::tcp::TcpTransport;
-use calculator_capnp::calculator::expression::ExpressionWhich;
-use capnp_rpc::{Capability, CapTable, Params, Results};
+use capnp_rpc::{CapTable, Capability, Params, Results};
 
 #[allow(clippy::all, clippy::pedantic, dead_code, missing_docs)]
 mod calculator_capnp {
@@ -71,12 +71,11 @@ impl calculator_capnp::calculator::Server for Calculator {
 
         // The result is a `Value` capability, so the reply carries a table entry and
         // the peer can call `read` on it — including before this return is observed.
-        let value_cap: Arc<dyn Capability> = Arc::new(
-            calculator_capnp::calculator::value::ServerDispatch::new(
+        let value_cap: Arc<dyn Capability> =
+            Arc::new(calculator_capnp::calculator::value::ServerDispatch::new(
                 Arc::new(ValueCap { value }),
                 2,
-            ),
-        );
+            ));
 
         let builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(0, 1)?;
@@ -121,8 +120,8 @@ fn main() -> Result<()> {
     });
 
     // The client side.
-    let stream = std::net::TcpStream::connect(address)
-        .map_err(|_| Error::BuildFailed("cannot connect"))?;
+    let stream =
+        std::net::TcpStream::connect(address).map_err(|_| Error::BuildFailed("cannot connect"))?;
     let mut client = TcpTransport::new(Connection::new(None), stream);
 
     // Bootstrap: the calculator capability.
@@ -143,9 +142,7 @@ fn main() -> Result<()> {
         let root = params_builder.init_root_struct(0, 1)?;
         let params = calculator_capnp::calculator::evaluate_params::Builder { builder: root };
         let expression = params.init_expression()?;
-        expression.set_which(
-            calculator_capnp::calculator::expression::ExpressionWhich::Literal,
-        )?;
+        expression.set_which(calculator_capnp::calculator::expression::ExpressionWhich::Literal)?;
         expression.set_literal(6.5)?;
     }
     let params = params_builder.to_bytes()?;
@@ -201,7 +198,9 @@ fn main() -> Result<()> {
     println!("{value} (value capability export {value_export})");
 
     drop(client);
-    server_thread.join().map_err(|_| Error::BuildFailed("server thread died"))?;
+    server_thread
+        .join()
+        .map_err(|_| Error::BuildFailed("server thread died"))?;
     Ok(())
 }
 

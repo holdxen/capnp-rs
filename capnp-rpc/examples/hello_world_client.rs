@@ -14,10 +14,10 @@
 //! shape, the library owns the protocol, and the application owns neither.
 
 use capnp::error::{Error, Result};
+use capnp::message::Budget;
 use capnp_rpc::connection::Connection;
 use capnp_rpc::tcp::TcpTransport;
 use capnp_rpc::wire;
-use capnp::message::Budget;
 
 #[allow(clippy::all, clippy::pedantic, dead_code, missing_docs)]
 mod hello_world_capnp {
@@ -47,9 +47,8 @@ fn main() -> Result<()> {
 
     // Every step from here is generated: `Client::say_hello` builds the `Call` envelope
     // and `take_say_hello` interprets the `Return`.
-    let client = hello_world_capnp::hello_world::Client::new(
-        transport.connection().capability(export_id),
-    );
+    let client =
+        hello_world_capnp::hello_world::Client::new(transport.connection().capability(export_id));
 
     // `sayHello`'s params, assembled by the generated builder: `init_request` creates
     // the nested `HelloRequest` and `set_name` writes its text.
@@ -78,7 +77,10 @@ fn main() -> Result<()> {
     let root = reader.root(&mut budget)?;
     let say_hello = hello_world_capnp::hello_world::say_hello_results::Reader { reader: root };
     let show = say_hello.get_reply(&mut budget)?;
-    println!("{}", String::from_utf8_lossy(show.get_message(&mut budget)?));
+    println!(
+        "{}",
+        String::from_utf8_lossy(show.get_message(&mut budget)?)
+    );
     Ok(())
 }
 
@@ -89,7 +91,9 @@ fn bootstrap_export(reply: &[u8]) -> Result<u32> {
         // A null table is legal for "no capabilities", so its absence is checked before
         // reading rather than treated as a malformed message.
         if !payload.has_cap_table() {
-            return Err(Error::BuildFailed("the bootstrap return named no capability"));
+            return Err(Error::BuildFailed(
+                "the bootstrap return named no capability",
+            ));
         }
         let table = payload.get_cap_table(budget)?;
         let descriptor = table.get(0, budget)?;

@@ -107,8 +107,7 @@ impl TcpTransport {
         }
         let first = &self.pending[..BYTES_PER_WORD];
         let segment_count =
-            u32::from_le_bytes(first[0..4].try_into().expect("4 bytes"))
-                .wrapping_add(1) as usize;
+            u32::from_le_bytes(first[0..4].try_into().expect("4 bytes")).wrapping_add(1) as usize;
         if segment_count >= capnp::message::SEGMENTS_COUNT_LIMIT || segment_count == 0 {
             return Err(Error::BadSegmentCount(segment_count));
         }
@@ -273,7 +272,8 @@ mod tests {
         });
 
         let (server_side, _) = listener.accept().unwrap();
-        let mut transport = TcpTransport::new(crate::connection::Connection::new(None), server_side);
+        let mut transport =
+            TcpTransport::new(crate::connection::Connection::new(None), server_side);
         let read = transport.read_frame().unwrap().unwrap();
         assert_eq!(read, message, "the frame round-trips through the socket");
         writer.join().unwrap();
@@ -289,7 +289,8 @@ mod tests {
             drop(stream);
         });
         let (server_side, _) = listener.accept().unwrap();
-        let mut transport = TcpTransport::new(crate::connection::Connection::new(None), server_side);
+        let mut transport =
+            TcpTransport::new(crate::connection::Connection::new(None), server_side);
         assert_eq!(transport.read_frame().unwrap(), None);
         client.join().unwrap();
     }
@@ -310,7 +311,8 @@ mod tests {
             write_to(&mut stream, &s).unwrap();
         });
         let (server_side, _) = listener.accept().unwrap();
-        let mut transport = TcpTransport::new(crate::connection::Connection::new(None), server_side);
+        let mut transport =
+            TcpTransport::new(crate::connection::Connection::new(None), server_side);
         // Both frames arrive in one write, so the second must survive the first read.
         let a = transport.read_frame().unwrap().unwrap();
         let b = transport.read_frame().unwrap().unwrap();
@@ -332,7 +334,8 @@ mod tests {
             stream.write_all(&message[..BYTES_PER_WORD * 2]).unwrap();
         });
         let (server_side, _) = listener.accept().unwrap();
-        let mut transport = TcpTransport::new(crate::connection::Connection::new(None), server_side);
+        let mut transport =
+            TcpTransport::new(crate::connection::Connection::new(None), server_side);
         assert!(transport.read_frame().is_err());
         writer.join().unwrap();
     }
@@ -388,7 +391,7 @@ mod end_to_end {
                 .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                 .unwrap();
             let mut transport =
-                TcpTransport::new(Connection::new(Some(Arc::new(Answerer)), ), stream);
+                TcpTransport::new(Connection::new(Some(Arc::new(Answerer))), stream);
             transport.run().unwrap();
         });
 

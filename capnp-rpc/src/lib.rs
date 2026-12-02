@@ -24,10 +24,10 @@
 
 pub mod connection;
 pub mod loop_;
+pub mod tables;
 pub mod tasks;
 pub mod tcp;
 pub mod walk;
-pub mod tables;
 pub mod wire;
 
 use std::collections::HashMap;

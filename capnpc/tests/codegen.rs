@@ -33,7 +33,6 @@ mod support;
 /// data words (the union discriminant in word 0, `typeId` in word 1) and one
 /// pointer (`list.elementType`).
 fn build_request() -> Vec<u8> {
-
     let builder = Builder::new_default();
     // CodeGeneratorRequest: 1 data word (holds capnpVersion), 4 pointers.
     let req = builder.init_root_struct(1, 4).unwrap();

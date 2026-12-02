@@ -251,20 +251,17 @@ mod tests {
     #[test]
     fn pending_task_stays_parked() {
         let set = TaskSet::new();
-        set.spawn(
-            1,
-            async {
-                // `Pending` once, then ready: the cooperative counterpart of a future
-                // waiting on I/O.
-                PendingOnce::new().await;
-                CallOutcome {
-                    question: 1,
-                    reply: Arc::new(Vec::new()),
-                    export: None,
-                    retained: None,
-                }
-            },
-        )
+        set.spawn(1, async {
+            // `Pending` once, then ready: the cooperative counterpart of a future
+            // waiting on I/O.
+            PendingOnce::new().await;
+            CallOutcome {
+                question: 1,
+                reply: Arc::new(Vec::new()),
+                export: None,
+                retained: None,
+            }
+        })
         .unwrap();
         assert_eq!(set.poll().unwrap().len(), 0, "nothing finished");
         assert_eq!(set.len(), 1, "the task is still parked");
@@ -277,18 +274,15 @@ mod tests {
     #[test]
     fn waking_a_pending_task_resumes_it() {
         let set = TaskSet::new();
-        set.spawn(
-            2,
-            async {
-                PendingOnce::new().await;
-                CallOutcome {
-                    question: 2,
-                    reply: Arc::new(Vec::new()),
-                    export: None,
-                    retained: None,
-                }
-            },
-        )
+        set.spawn(2, async {
+            PendingOnce::new().await;
+            CallOutcome {
+                question: 2,
+                reply: Arc::new(Vec::new()),
+                export: None,
+                retained: None,
+            }
+        })
         .unwrap();
 
         assert_eq!(set.poll().unwrap().len(), 0, "the first poll is pending");

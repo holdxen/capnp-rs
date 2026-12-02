@@ -261,11 +261,7 @@ pub fn get_u8(list: ListBody, index: usize, msg: &Reader<'_>) -> Result<u8> {
 ///   which have no primitive byte representation.
 /// - [`Error::OutOfBounds`] when the index is out of range or the element leaves its
 ///   segment.
-pub fn element_bytes<'a>(
-    list: ListBody,
-    index: usize,
-    msg: &Reader<'a>,
-) -> Result<&'a [u8]> {
+pub fn element_bytes<'a>(list: ListBody, index: usize, msg: &Reader<'a>) -> Result<&'a [u8]> {
     if !matches!(
         list.element_size,
         ElementSize::Bit

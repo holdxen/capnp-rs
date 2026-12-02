@@ -83,9 +83,17 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
             return Err(Error::OutOfBounds);
         }
         let byte_start = self.word_index * BYTES_PER_WORD + byte;
-        let current = self.arena.read_bytes(self.segment_id, self.word_index, self.data_words * BYTES_PER_WORD)?;
+        let current = self.arena.read_bytes(
+            self.segment_id,
+            self.word_index,
+            self.data_words * BYTES_PER_WORD,
+        )?;
         let old = *current.get(byte).ok_or(Error::OutOfBounds)?;
-        let new = if value { old | (1 << bit) } else { old & !(1 << bit) };
+        let new = if value {
+            old | (1 << bit)
+        } else {
+            old & !(1 << bit)
+        };
         self.arena
             .write_bytes_at(self.segment_id, byte_start, &[new])
     }
@@ -205,12 +213,7 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
     ///
     /// # Errors
     /// [`Error::OutOfBounds`] when the bit lies outside the data section.
-    pub fn set_bool_field_mask(
-        &self,
-        bit_index: usize,
-        value: bool,
-        default: bool,
-    ) -> Result<()> {
+    pub fn set_bool_field_mask(&self, bit_index: usize, value: bool, default: bool) -> Result<()> {
         self.set_bool_field(bit_index, value ^ default)
     }
 
@@ -485,13 +488,7 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
             .checked_add(index)
             .filter(|_| index < list.element_count)
             .ok_or(Error::OutOfBounds)?;
-        Ok(StructBuilder::new(
-            self.arena,
-            list.segment_id,
-            start,
-            0,
-            1,
-        ))
+        Ok(StructBuilder::new(self.arena, list.segment_id, start, 0, 1))
     }
 
     /// A handle to element `index` of a struct list created by
@@ -595,8 +592,11 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
     /// [`Error::OutOfBounds`] when the field index is out of range.
     pub fn set_capability(&self, i: usize, index: u32) -> Result<()> {
         let ptr_word = self.pointer_word(i).ok_or(Error::OutOfBounds)?;
-        self.arena
-            .write_word(self.segment_id, ptr_word, Pointer::capability(index).to_word())
+        self.arena.write_word(
+            self.segment_id,
+            ptr_word,
+            Pointer::capability(index).to_word(),
+        )
     }
 
     /// Marks pointer field `i` as null, releasing nothing (the words stay allocated).

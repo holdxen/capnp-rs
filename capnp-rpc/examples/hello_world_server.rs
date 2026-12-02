@@ -40,8 +40,7 @@ impl hello_world_capnp::hello_world::Server for HelloWorld {
         let reader = params.reader()?;
         let mut budget = Budget::new(1 << 20);
         let root = reader.root(&mut budget)?;
-        let say_hello =
-            hello_world_capnp::hello_world::say_hello_params::Reader { reader: root };
+        let say_hello = hello_world_capnp::hello_world::say_hello_params::Reader { reader: root };
         let name = read_name(say_hello, &mut budget)?;
 
         // `SayHelloResults.reply` is a group, so the results root holds a pointer to

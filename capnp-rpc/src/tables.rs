@@ -439,11 +439,7 @@ impl AnswerTable {
     /// # Errors
     /// - [`Error::BuildFailed`] when the lock is poisoned.
     /// - [`Error::BuildFailed`] when `id` has no open entry.
-    pub fn send_return_with(
-        &self,
-        id: QuestionId,
-        result_export: Option<ExportId>,
-    ) -> Result<()> {
+    pub fn send_return_with(&self, id: QuestionId, result_export: Option<ExportId>) -> Result<()> {
         self.send_return_full(id, result_export, None)
     }
 
@@ -496,9 +492,9 @@ impl AnswerTable {
             .inner
             .lock()
             .map_err(|_| Error::BuildFailed("answer table is poisoned"))?;
-        let entry = map
-            .get_mut(&id)
-            .ok_or(Error::BuildFailed("promised answer names an unknown question"))?;
+        let entry = map.get_mut(&id).ok_or(Error::BuildFailed(
+            "promised answer names an unknown question",
+        ))?;
         if entry.state != AnswerState::Pending {
             // The return already exists, so the call should have been dispatched
             // rather than deferred. Reaching here means the caller raced the state.

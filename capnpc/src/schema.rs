@@ -577,7 +577,7 @@ fn read_default(
     }
     let value = field.get_struct(field_field::DEFAULT_VALUE, budget)?;
     Ok(match value.get_u16(0) {
-        0 => Default::Zero,                       // void
+        0 => Default::Zero, // void
         1 => Default::Bool(value.get_bool_field(0)),
         // The discriminant occupies the low 16 bits of data slot 0, so an 8-bit default
         // sits in the next byte and a 16-bit one in the next half-word. Reading a
@@ -666,7 +666,11 @@ pub fn element_size_of(ty: &Type) -> Option<ElementSize> {
             64 => Some(ElementSize::EightBytes),
             _ => None,
         },
-        Type::Struct(_) | Type::Enum(_) | Type::Interface(_) | Type::List(_) | Type::Text
+        Type::Struct(_)
+        | Type::Enum(_)
+        | Type::Interface(_)
+        | Type::List(_)
+        | Type::Text
         | Type::Data => Some(ElementSize::Pointer),
         Type::Unsupported(_) => None,
     }

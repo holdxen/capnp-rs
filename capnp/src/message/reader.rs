@@ -3,7 +3,6 @@
 //! This is deliberately a skeleton: it parses the segment table and hands out a
 //! root handle, but field accessors and list/union support come later.
 
-
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 

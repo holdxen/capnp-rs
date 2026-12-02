@@ -28,9 +28,9 @@
 //! the budget allows.
 
 use crate::error::{Error, Result};
+use crate::message::Budget;
 use crate::message::reader::Reader;
 use crate::message::struct_builder::StructBuilder;
-use crate::message::Budget;
 use crate::wire::{self, BYTES_PER_WORD, ElementSize, Kind, Pointer, StructBody};
 
 /// Copies the root object of `src` into pointer slot `slot` of `dst`.
@@ -315,8 +315,8 @@ fn copy_struct_list(
     if tag.kind() != Kind::Struct {
         return Err(Error::NotAList);
     }
-    let count = usize::try_from(tag.inline_composite_element_count())
-        .map_err(|_| Error::OutOfBounds)?;
+    let count =
+        usize::try_from(tag.inline_composite_element_count()).map_err(|_| Error::OutOfBounds)?;
     let data_words = tag.struct_data_words();
     let pointer_count = tag.struct_pointer_count();
 
@@ -328,10 +328,7 @@ fn copy_struct_list(
     let stride = data_words
         .checked_add(pointer_count)
         .ok_or(Error::OutOfBounds)?;
-    let first = target
-        .word_index
-        .checked_add(1)
-        .ok_or(Error::OutOfBounds)?;
+    let first = target.word_index.checked_add(1).ok_or(Error::OutOfBounds)?;
 
     let list = dst.init_struct_list(slot, count, data_words, pointer_count)?;
     for index in 0..count {
@@ -388,7 +385,11 @@ mod tests {
         let root_src = src.root(&mut Budget::new(1024)).unwrap();
 
         let inner = root_dst.get_struct(0, &mut budget).unwrap();
-        assert_eq!(inner.data_size_words(), 2, "shape is preserved, not trimmed");
+        assert_eq!(
+            inner.data_size_words(),
+            2,
+            "shape is preserved, not trimmed"
+        );
         assert_eq!(inner.pointer_count(), 2);
         assert_eq!(inner.get_u32(0), 0xdead_beef);
         assert_eq!(inner.get_u64(1), 0x0102_0304_0506_0708);
@@ -431,7 +432,11 @@ mod tests {
         for i in 0..2 {
             let element = root.get_struct_from_list(list, i, &mut budget).unwrap();
             assert_eq!(element.get_u32(0), u32::try_from(i).unwrap() + 7);
-            let expected = if i == 0 { b"first".as_slice() } else { b"second" };
+            let expected = if i == 0 {
+                b"first".as_slice()
+            } else {
+                b"second"
+            };
             assert_eq!(element.get_text(0, &mut budget).unwrap(), expected);
         }
     }

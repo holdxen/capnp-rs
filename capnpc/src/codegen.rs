@@ -47,7 +47,12 @@ pub fn generate(request: &Request<'_, '_>) -> Result<String, Error> {
     // as standalone types would duplicate the parent's layout under a second name.
     let emittable: Vec<&Node> = nodes
         .iter()
-        .filter(|n| matches!(n.kind, NodeKind::Struct | NodeKind::Enum | NodeKind::Interface))
+        .filter(|n| {
+            matches!(
+                n.kind,
+                NodeKind::Struct | NodeKind::Enum | NodeKind::Interface
+            )
+        })
         .collect();
 
     // A field whose type is an enum node needs to know the enum was emitted (and
@@ -66,7 +71,16 @@ pub fn generate(request: &Request<'_, '_>) -> Result<String, Error> {
         })
         .collect();
 
-    write_tree(&mut out, &emittable, &paths, &modules, &enums, &nodes, &[], 0)?;
+    write_tree(
+        &mut out,
+        &emittable,
+        &paths,
+        &modules,
+        &enums,
+        &nodes,
+        &[],
+        0,
+    )?;
     Ok(add_inline_attributes(&out))
 }
 
@@ -155,7 +169,16 @@ fn write_tree(
         let mut child_prefix = prefix.to_vec();
         child_prefix.push(child.clone());
         let _ = writeln!(out, "{indent}pub mod {child} {{");
-        write_tree(out, nodes, paths, modules, enums, all, &child_prefix, depth + 1)?;
+        write_tree(
+            out,
+            nodes,
+            paths,
+            modules,
+            enums,
+            all,
+            &child_prefix,
+            depth + 1,
+        )?;
         let _ = writeln!(out, "{indent}}}");
 
         // The list module is a *sibling* of the element module, not a child: a field
@@ -283,7 +306,10 @@ fn write_struct(
                     out,
                     "        pub fn get_{name}(self) -> {module}::Reader<'a> {{"
                 );
-                let _ = writeln!(out, "            {module}::Reader {{ reader: self.reader }}");
+                let _ = writeln!(
+                    out,
+                    "            {module}::Reader {{ reader: self.reader }}"
+                );
                 let _ = writeln!(out, "        }}");
             }
         } else {
@@ -406,6 +432,7 @@ fn write_struct_list_body(out: &mut String, element: &str, depth: usize) {
 /// the same client works over a socket, over two in-process connections, or over
 /// anything that carries frames.
 #[allow(clippy::unnecessary_wraps)] // matches the other emitters' uniform shape
+#[allow(clippy::too_many_lines)] // one function per construct keeps the emitter linear
 fn write_interface(
     out: &mut String,
     node: &Node,
@@ -416,10 +443,7 @@ fn write_interface(
     let _ = writeln!(out, "    /// A client for this interface.");
     let _ = writeln!(out, "    #[derive(Clone, Debug)]");
     let _ = writeln!(out, "    pub struct Client {{");
-    let _ = writeln!(
-        out,
-        "        cap: ::capnp_rpc::connection::Cap,"
-    );
+    let _ = writeln!(out, "        cap: ::capnp_rpc::connection::Cap,");
     let _ = writeln!(out, "    }}\n");
     let _ = writeln!(out, "    impl Client {{");
     let _ = writeln!(out, "        /// Wraps a capability the peer exported.");
@@ -439,11 +463,11 @@ fn write_interface(
     // The interface's type id is its node id: that is what `Call.interfaceId` carries
     // and what the peer validates.
     let type_id = node.id;
-    let _ = writeln!(out, "        /// This interface's schema id, as `Call.interfaceId` carries it.");
     let _ = writeln!(
         out,
-        "        pub const TYPE_ID: u64 = {type_id:#x};"
+        "        /// This interface's schema id, as `Call.interfaceId` carries it."
     );
+    let _ = writeln!(out, "        pub const TYPE_ID: u64 = {type_id:#x};");
 
     for method in &node.methods {
         let name = escape_keyword(&to_snake_case(&method.name));
@@ -462,8 +486,14 @@ fn write_interface(
         );
         let _ = writeln!(out, "        /// caller keeps ownership.");
         let _ = writeln!(out, "        ///");
-        let _ = writeln!(out, "        /// Returns the frames the transport must write; the peer answers with");
-        let _ = writeln!(out, "        /// a `Return`, which `take_{name}` interprets.");
+        let _ = writeln!(
+            out,
+            "        /// Returns the frames the transport must write; the peer answers with"
+        );
+        let _ = writeln!(
+            out,
+            "        /// a `Return`, which `take_{name}` interprets."
+        );
         let _ = writeln!(out, "        ///");
         let _ = writeln!(out, "        /// # Errors");
         let _ = writeln!(out, "        /// Propagates frame-build and table errors.");
@@ -472,14 +502,28 @@ fn write_interface(
             "        pub fn {name}(&self, params: &[u8]) -> \
              ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {{"
         );
-        let _ = writeln!(out, "            self.cap.call(Self::TYPE_ID, {}, params)", method.ordinal);
+        let _ = writeln!(
+            out,
+            "            self.cap.call(Self::TYPE_ID, {}, params)",
+            method.ordinal
+        );
         let _ = writeln!(out, "        }}");
         // The question id is what a pipelined call names. Without exposing it a caller
         // can only wait for the result, which is the latency pipelining exists to avoid.
-        let _ = writeln!(out, "        /// Starts `{}`, reporting the question id.", method.name);
+        let _ = writeln!(
+            out,
+            "        /// Starts `{}`, reporting the question id.",
+            method.name
+        );
         let _ = writeln!(out, "        ///");
-        let _ = writeln!(out, "        /// The id names this call in a `PromisedAnswer`, so a capability");
-        let _ = writeln!(out, "        /// this call returns can be used before the return arrives.");
+        let _ = writeln!(
+            out,
+            "        /// The id names this call in a `PromisedAnswer`, so a capability"
+        );
+        let _ = writeln!(
+            out,
+            "        /// this call returns can be used before the return arrives."
+        );
         let _ = writeln!(out, "        ///");
         let _ = writeln!(out, "        /// # Errors");
         let _ = writeln!(out, "        /// Propagates frame-build and table errors.");
@@ -506,7 +550,10 @@ fn write_interface(
         );
         let _ = writeln!(out, "        ///");
         let _ = writeln!(out, "        /// # Errors");
-        let _ = writeln!(out, "        /// Propagates parse errors, and a remote exception.");
+        let _ = writeln!(
+            out,
+            "        /// Propagates parse errors, and a remote exception."
+        );
         let _ = writeln!(
             out,
             "        pub fn take_{name}(&self, frame: &[u8]) -> \
@@ -534,6 +581,7 @@ fn write_interface(
 /// the ordinal the peer sent. It is generated rather than hand-written for the same
 /// reason the client is: the ordinal-to-method mapping is part of the schema.
 #[allow(clippy::unnecessary_wraps)] // matches the other emitters' uniform shape
+#[allow(clippy::too_many_lines)] // one function per construct keeps the emitter linear
 fn write_server(
     out: &mut String,
     node: &Node,
@@ -542,12 +590,12 @@ fn write_server(
 ) -> Result<(), Error> {
     let _ = writeln!(out, "\n    /// The service side of this interface.");
     let _ = writeln!(out, "    ///");
-    let _ = writeln!(out, "    /// An implementation sees only its own parameters and results: no ordinals,");
-    let _ = writeln!(out, "    /// no envelopes, no question ids.");
     let _ = writeln!(
         out,
-        "    pub trait Server: Send + Sync + 'static {{"
+        "    /// An implementation sees only its own parameters and results: no ordinals,"
     );
+    let _ = writeln!(out, "    /// no envelopes, no question ids.");
+    let _ = writeln!(out, "    pub trait Server: Send + Sync + 'static {{");
     for method in &node.methods {
         let name = escape_keyword(&to_snake_case(&method.name));
         let _ = writeln!(out, "        /// Handles `{}`.", method.name);
@@ -559,8 +607,14 @@ fn write_server(
         let _ = writeln!(out, "        /// carry this method's results as its root.");
         let _ = writeln!(out, "        ///");
         let _ = writeln!(out, "        /// # Errors");
-        let _ = writeln!(out, "        /// Returning an error becomes an exception `Return`, so the");
-        let _ = writeln!(out, "        /// caller sees the message instead of waiting forever.");
+        let _ = writeln!(
+            out,
+            "        /// Returning an error becomes an exception `Return`, so the"
+        );
+        let _ = writeln!(
+            out,
+            "        /// caller sees the message instead of waiting forever."
+        );
         let _ = writeln!(
             out,
             "        fn {name}(&self, params: ::capnp_rpc::Params) -> \
@@ -574,14 +628,17 @@ fn write_server(
     let _ = writeln!(out, "    pub struct ServerDispatch<S> {{");
     let _ = writeln!(out, "        /// The implementation receiving the calls.");
     let _ = writeln!(out, "        pub server: ::std::sync::Arc<S>,");
-    let _ = writeln!(out, "        /// This capability's id within the connection.");
-    let _ = writeln!(out, "        pub id: u64,");
-    let _ = writeln!(out, "    }}\n");
     let _ = writeln!(
         out,
-        "    impl<S: Server> ServerDispatch<S> {{"
+        "        /// This capability's id within the connection."
     );
-    let _ = writeln!(out, "        /// A dispatcher for `server`, reporting `id` to the connection.");
+    let _ = writeln!(out, "        pub id: u64,");
+    let _ = writeln!(out, "    }}\n");
+    let _ = writeln!(out, "    impl<S: Server> ServerDispatch<S> {{");
+    let _ = writeln!(
+        out,
+        "        /// A dispatcher for `server`, reporting `id` to the connection."
+    );
     let _ = writeln!(out, "        #[must_use]");
     let _ = writeln!(
         out,
@@ -597,8 +654,14 @@ fn write_server(
     let _ = writeln!(out, "        fn id(&self) -> u64 {{");
     let _ = writeln!(out, "            self.id");
     let _ = writeln!(out, "        }}");
-    let _ = writeln!(out, "        /// Matches the ordinal the peer sent, so a method number the");
-    let _ = writeln!(out, "        /// schema does not declare is an exception rather than a panic.");
+    let _ = writeln!(
+        out,
+        "        /// Matches the ordinal the peer sent, so a method number the"
+    );
+    let _ = writeln!(
+        out,
+        "        /// schema does not declare is an exception rather than a panic."
+    );
     let _ = writeln!(out, "        fn call(");
     let _ = writeln!(out, "            self: ::std::sync::Arc<Self>,");
     let _ = writeln!(out, "            method: u16,");
@@ -606,16 +669,16 @@ fn write_server(
     let _ = writeln!(out, "        ) -> ::std::pin::Pin<");
     let _ = writeln!(out, "            Box<");
     let _ = writeln!(out, "                dyn ::core::future::Future<");
-    let _ = writeln!(out, "                    Output = ::capnp::error::Result<::capnp_rpc::Results>, ");
+    let _ = writeln!(
+        out,
+        "                    Output = ::capnp::error::Result<::capnp_rpc::Results>, "
+    );
     let _ = writeln!(out, "                > + Send + 'static,");
     let _ = writeln!(out, "            >,");
     let _ = writeln!(out, "        > {{");
     let _ = writeln!(out, "            Box::pin(async move {{");
     let _ = writeln!(out, "                let server = self.server.clone();");
-    let _ = writeln!(
-        out,
-        "                match method {{"
-    );
+    let _ = writeln!(out, "                match method {{");
     for method in &node.methods {
         let name = escape_keyword(&to_snake_case(&method.name));
         let _ = writeln!(
@@ -718,7 +781,10 @@ fn schema_static_name(name: &str) -> String {
     // The type name is already CamelCase; `to_snake_case` then `to_uppercase` gives
     // `RETURN_SCHEMA`, and a raw-identifier prefix never reaches here because the name
     // comes from the schema, not from the module path.
-    format!("{}_SCHEMA", to_snake_case(name.trim_start_matches("r#")).to_uppercase())
+    format!(
+        "{}_SCHEMA",
+        to_snake_case(name.trim_start_matches("r#")).to_uppercase()
+    )
 }
 
 /// Emits a `StructSchema` static describing this struct for dynamic access.
@@ -734,12 +800,7 @@ fn schema_static_name(name: &str) -> String {
 /// A group shares its parent's storage, so its field is `Type::Group` rather than
 /// `Type::Struct`: dynamic access reuses the parent handle instead of following a
 /// pointer that was never written.
-fn write_schema_table(
-    out: &mut String,
-    node: &Node,
-    path: &[String],
-    modules: &[(u64, String)],
-) {
+fn write_schema_table(out: &mut String, node: &Node, path: &[String], modules: &[(u64, String)]) {
     // A group reaches here too: its schema is referenced by the parent's field list as
     // `Type::Group`, so it needs a table of its own even though its fields share the
     // parent's storage.
@@ -768,7 +829,10 @@ fn write_schema_table(
     let _ = writeln!(out, "        fields: &{name}_FIELDS,");
     let _ = writeln!(out, "    }};\n");
 
-    let _ = writeln!(out, "    static {name}_FIELDS: &[::capnp::schema::Field] = &[");
+    let _ = writeln!(
+        out,
+        "    static {name}_FIELDS: &[::capnp::schema::Field] = &["
+    );
     for field in sorted_fields(node) {
         let ty = schema_type(&field.ty, field.group_id, path, modules);
         let _ = writeln!(out, "        ::capnp::schema::Field {{");
@@ -820,8 +884,9 @@ fn schema_type(
         }
         SchemaType::Enum(_) => "::capnp::schema::Type::UInt(16)".to_string(),
         // An interface field is a capability index, which this schema vocabulary does
-        // not describe; `Void` says so rather than naming a type that is not one.
-        SchemaType::Void | SchemaType::Interface(_) => {
+        // not describe; `Void` says so rather than naming a type that is not one. An
+        // unsupported type is in the same position, so it degrades the same way.
+        SchemaType::Void | SchemaType::Interface(_) | SchemaType::Unsupported(_) => {
             "::capnp::schema::Type::Void".to_string()
         }
         SchemaType::List(element) => {
@@ -832,7 +897,6 @@ fn schema_type(
                 list_element_static(element, path, modules)
             )
         }
-        SchemaType::Unsupported(_) => "::capnp::schema::Type::Void".to_string(),
     }
 }
 
@@ -924,14 +988,8 @@ fn write_builder(
             .collect();
         let enum_name = format!("{}Which", to_variant_name(&short_name(node)));
         let _ = writeln!(out, "        /// Selects the active union member.");
-        let _ = writeln!(
-            out,
-            "        ///"
-        );
-        let _ = writeln!(
-            out,
-            "        /// # Errors"
-        );
+        let _ = writeln!(out, "        ///");
+        let _ = writeln!(out, "        /// # Errors");
         let _ = writeln!(
             out,
             "        /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing."
@@ -940,7 +998,10 @@ fn write_builder(
             out,
             "        pub fn set_which(&self, which: {enum_name}) -> ::capnp::error::Result<()> {{"
         );
-        let _ = writeln!(out, "            self.builder.set_u16({offset}, which as u16)");
+        let _ = writeln!(
+            out,
+            "            self.builder.set_u16({offset}, which as u16)"
+        );
         let _ = writeln!(out, "        }}");
         let _ = writeln!(out, "        /// The active union member.");
         let _ = writeln!(out, "        #[must_use]");
@@ -1048,10 +1109,7 @@ fn write_mutators(
                     );
                 }
                 None => {
-                    let _ = writeln!(
-                        out,
-                        "            self.builder.{accessor}({offset}, {arg})"
-                    );
+                    let _ = writeln!(out, "            self.builder.{accessor}({offset}, {arg})");
                 }
             }
             let _ = writeln!(out, "        }}");
@@ -1081,7 +1139,11 @@ fn write_mutators(
             // index only means something against a table the *sender* builds. The
             // generated setter therefore takes the index rather than an object,
             // leaving export assignment to the connection that owns the table.
-            let _ = writeln!(out, "        /// Sets `{}` to capability table index `index`.", field.name);
+            let _ = writeln!(
+                out,
+                "        /// Sets `{}` to capability table index `index`.",
+                field.name
+            );
             let _ = writeln!(out, "        ///");
             let _ = writeln!(out, "        /// # Errors");
             let _ = writeln!(
@@ -1100,7 +1162,7 @@ fn write_mutators(
         }
         // A `Void` field occupies no space — selecting it in the union is the whole
         // write — and an unsupported field type has no representation to write. Both
-            // keep only their read-only accessor.
+        // keep only their read-only accessor.
         Type::Void | Type::Unsupported(_) => {}
         Type::Text => {
             let _ = writeln!(out, "        /// Sets `{}` from UTF-8 text.", field.name);
@@ -1204,7 +1266,11 @@ fn write_mutators(
                 return Ok(());
             };
             let target = module_of(*id, modules, self_path);
-            let _ = writeln!(out, "        /// Initializes `{}`, overwriting any previous value.", field.name);
+            let _ = writeln!(
+                out,
+                "        /// Initializes `{}`, overwriting any previous value.",
+                field.name
+            );
             let _ = writeln!(out, "        ///");
             let _ = writeln!(out, "        /// # Errors");
             let _ = writeln!(
@@ -1219,26 +1285,31 @@ fn write_mutators(
                 out,
                 "            let inner = self.builder.init_struct({offset}, {data_words}, {pointer_count})?;"
             );
-            let _ = writeln!(out, "            Ok({target}::Builder {{ builder: inner }})");
+            let _ = writeln!(
+                out,
+                "            Ok({target}::Builder {{ builder: inner }})"
+            );
             let _ = writeln!(out, "        }}");
         }
         Type::List(element) => {
             write_list_mutator(out, name, offset, element, modules, self_path, all);
         }
-
     }
     Ok(())
 }
 
 /// The module expression naming a struct node's `Builder`/`Reader`.
 fn module_of(id: u64, modules: &[(u64, String)], self_path: &[String]) -> String {
-    modules.iter().find(|(node_id, _)| *node_id == id).map_or_else(
-        || "self".to_string(),
-        |(_, module)| {
-            let segments: Vec<String> = module.split("::").map(str::to_string).collect();
-            path_to(self_path, &segments)
-        },
-    )
+    modules
+        .iter()
+        .find(|(node_id, _)| *node_id == id)
+        .map_or_else(
+            || "self".to_string(),
+            |(_, module)| {
+                let segments: Vec<String> = module.split("::").map(str::to_string).collect();
+                path_to(self_path, &segments)
+            },
+        )
 }
 
 /// Emits an initializer for a list field.
@@ -1255,7 +1326,10 @@ fn write_list_mutator(
     let Some(element_size) = crate::schema::element_size_of(element) else {
         return;
     };
-    let _ = writeln!(out, "        /// Initializes `{name}` with `count` elements, overwriting any previous value.");
+    let _ = writeln!(
+        out,
+        "        /// Initializes `{name}` with `count` elements, overwriting any previous value."
+    );
     let _ = writeln!(out, "        ///");
     let _ = writeln!(out, "        /// # Errors");
     let _ = writeln!(
@@ -1275,7 +1349,10 @@ fn write_list_mutator(
             out,
             "            let list = self.builder.init_struct_list({offset}, count, {data_words}, {pointer_count})?;"
         );
-        let _ = writeln!(out, "            let mut elements = Vec::with_capacity(count);");
+        let _ = writeln!(
+            out,
+            "            let mut elements = Vec::with_capacity(count);"
+        );
         let _ = writeln!(out, "            for index in 0..count {{");
         let _ = writeln!(
             out,
@@ -1315,7 +1392,10 @@ fn struct_shape(all: &[Node], id: u64) -> Option<(usize, usize)> {
     if node.kind != NodeKind::Struct {
         return None;
     }
-    Some((usize::from(node.data_word_count), usize::from(node.pointer_count)))
+    Some((
+        usize::from(node.data_word_count),
+        usize::from(node.pointer_count),
+    ))
 }
 
 /// Emits the discriminant accessors for a struct that declares a union.
@@ -1421,30 +1501,31 @@ fn write_list_accessor(
                     // module, so its path is derived from the element's own path
                     // rather than being appended to the type name.
                     if let Some(list_path) = list_module_path(self_path, &target_path, "_list") {
-                    let _ = writeln!(
-                        out,
-                        "        pub fn {method}(self, budget: &mut ::capnp::message::Budget) \
+                        let _ = writeln!(
+                            out,
+                            "        pub fn {method}(self, budget: &mut ::capnp::message::Budget) \
                          -> ::capnp::error::Result<{list_path}::Reader<'a>> {{"
-                    );
-                    let _ = writeln!(
-                        out,
-                        "            let body = self.reader.get_struct_list({offset}, budget)?;"
-                    );
-                    let _ = writeln!(
-                        out,
-                        "            let inner = ::capnp::wire::StructList::new(body, \
+                        );
+                        let _ = writeln!(
+                            out,
+                            "            let body = self.reader.get_struct_list({offset}, budget)?;"
+                        );
+                        let _ = writeln!(
+                            out,
+                            "            let inner = ::capnp::wire::StructList::new(body, \
                          self.reader.message())?;"
-                    );
-                    let _ = writeln!(out, "            Ok({list_path}::Reader {{ inner }})");
-                    let _ = writeln!(out, "        }}");
-                    // Presence check, as for every other pointer field: a null
-                    // pointer and an empty list both read as no elements, so without
-                    // this there is no way to distinguish them.
-                    let presence = format!("has_{name}");
-                    let _ = writeln!(out, "        #[must_use]");
-                    let _ = writeln!(out, "        pub fn {presence}(&self) -> bool {{");
-                    let _ = writeln!(out, "            self.reader.is_pointer_non_null({offset})");
-                    let _ = writeln!(out, "        }}");
+                        );
+                        let _ = writeln!(out, "            Ok({list_path}::Reader {{ inner }})");
+                        let _ = writeln!(out, "        }}");
+                        // Presence check, as for every other pointer field: a null
+                        // pointer and an empty list both read as no elements, so without
+                        // this there is no way to distinguish them.
+                        let presence = format!("has_{name}");
+                        let _ = writeln!(out, "        #[must_use]");
+                        let _ = writeln!(out, "        pub fn {presence}(&self) -> bool {{");
+                        let _ =
+                            writeln!(out, "            self.reader.is_pointer_non_null({offset})");
+                        let _ = writeln!(out, "        }}");
                     } else {
                         // No emitted module: the raw struct-list view is still usable.
                         typed_list(out, &method, offset, "get_struct_list", "wire::StructList");
@@ -1524,7 +1605,6 @@ fn list_module_path(from: &[String], to: &[String], suffix: &str) -> Option<Stri
     Some(format!("{base}::{last}{suffix}"))
 }
 
-
 /// The mask a default contributes to a field of `width` bits, as a Rust literal.
 ///
 /// `None` means the default is zero (no mask) or cannot be represented, and the plain
@@ -1566,7 +1646,6 @@ fn float_mask(default: &crate::schema::Default, width: u32) -> Option<String> {
         _ => None,
     }
 }
-
 
 /// Escapes bytes as a Rust byte-string literal.
 ///
@@ -1693,13 +1772,14 @@ fn write_accessors(
                         "            (self.reader.{accessor}({offset}) ^ {mask}) as {rust}"
                     );
                 } else {
-                    let _ = writeln!(
-                        out,
-                        "            self.reader.{accessor}({offset}) ^ {mask}"
-                    );
+                    let _ = writeln!(out, "            self.reader.{accessor}({offset}) ^ {mask}");
                 }
             } else {
-                let cast = if signed { format!(" as {rust}") } else { String::new() };
+                let cast = if signed {
+                    format!(" as {rust}")
+                } else {
+                    String::new()
+                };
                 let _ = writeln!(out, "            self.reader.{accessor}({offset}){cast}");
             }
             let _ = writeln!(out, "        }}");
@@ -1809,13 +1889,16 @@ fn write_accessors(
             // pointer slot. Reading it as a struct would consume a budget level and
             // read a pointer word that the writer never wrote, so the accessor has to
             // go through the integer path and then decode the code.
-            if let Some(path) = enums
-                .iter()
-                .find(|(node_id, _, _)| node_id == id)
-                .map(|(_, module, ty)| {
-                    let segments: Vec<String> = module.split("::").map(str::to_string).collect();
-                    format!("{}::{ty}", path_to(self_path, &segments))
-                }) {
+            if let Some(path) =
+                enums
+                    .iter()
+                    .find(|(node_id, _, _)| node_id == id)
+                    .map(|(_, module, ty)| {
+                        let segments: Vec<String> =
+                            module.split("::").map(str::to_string).collect();
+                        format!("{}::{ty}", path_to(self_path, &segments))
+                    })
+            {
                 {
                     let _ = writeln!(
                         out,
@@ -1836,10 +1919,7 @@ fn write_accessors(
                     // can read the field rather than lose it.
                     let _ = writeln!(out, "        /// The raw `{}` code.", field.name);
                     let _ = writeln!(out, "        #[must_use]");
-                    let _ = writeln!(
-                        out,
-                        "        pub fn {getter}(self) -> u16 {{"
-                    );
+                    let _ = writeln!(out, "        pub fn {getter}(self) -> u16 {{");
                     let _ = writeln!(out, "            self.reader.get_u16({offset})");
                     let _ = writeln!(out, "        }}");
                 }

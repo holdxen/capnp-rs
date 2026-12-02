@@ -77,8 +77,14 @@ fn generates_and_compiles_for_the_calculator_schema() {
     // produce one — nested builders, capability setters and primitive lists.
     let project = dir.join("project");
     std::fs::create_dir_all(project.join("src")).unwrap();
-    let capnp = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("capnp");
-    let rpc = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("capnp-rpc");
+    let capnp = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("capnp");
+    let rpc = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("capnp-rpc");
     std::fs::write(
         project.join("Cargo.toml"),
         format!(

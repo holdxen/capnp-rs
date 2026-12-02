@@ -437,10 +437,7 @@ fn non_capability_pointer_is_rejected() {
     let reader = Reader::new(&bytes).unwrap();
     let mut budget = Budget::new(64);
     let root = reader.root(&mut budget).unwrap();
-    assert_eq!(
-        root.get_capability(0).unwrap_err(),
-        Error::NotACapability
-    );
+    assert_eq!(root.get_capability(0).unwrap_err(), Error::NotACapability);
 }
 
 /// An absent pointer slot reads as capability index 0 rather than an error.
