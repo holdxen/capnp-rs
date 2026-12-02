@@ -939,6 +939,7 @@ RPC 层，从不进入 `capnp`。
 | 能力表随载荷传递 | ✅ | `Params`/`Results` 都带 `CapTable`；结果里的能力可被导出 |
 | 参数里的 capability（回调） | ✅ | `dispatch` 把 payload 的 capTable 解析成本地句柄；`Cap` 实现 `Capability`，回调可被调用；生成器为这类方法生成 `_with_caps` |
 | `releaseParamCaps` | ✅ | 调用方说「参数里的能力都释放了」时，按 question 记录的导出逐个减引用（否则每次带回调的调用泄漏一个 export）|
+| `sendResultsTo.yourself` / tail call | ✅ | `yourself` 的结果留在 answer 表不外发；`takeFromOtherQuestion` 把它移到转发方的 `Return` |
 | descriptor 方向 | ✅ | `CapSlot` 区分 `senderHosted`/`receiverHosted`/`receiverAnswer`/`none`，两侧 id 空间不混用 |
 | 方法返回 capability | ✅ | 结果根的 capability 被导出，`capTable` 描述它，调用方可继续调用 |
 | **与上游 C++ 实现互通** | ✅ | 双向：C++ 客户端调 Rust 服务端、Rust 客户端调 C++ 服务端，均返回 `Hello, Rust!` |

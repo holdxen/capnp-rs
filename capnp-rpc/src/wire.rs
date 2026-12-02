@@ -378,6 +378,85 @@ pub fn call_frame(
     encode(&builder)
 }
 
+/// Builds a `Call` whose results the callee should hold (`sendResultsTo.yourself`).
+///
+/// This is the first half of a tail call: the caller is forwarding a call and wants the
+/// results kept where they are, to be collected later with
+/// [`take_from_other_question_return`]. Sending them normally would deliver them twice.
+///
+/// `sendResultsTo` is a union of voids, so `yourself` is discriminant 1 and carries no
+/// data — selecting it is the whole write.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn call_frame_holding_results(
+    question_id: u32,
+    target_export: u32,
+    interface_id: u64,
+    method: u16,
+) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+        let call = root.init_struct(0, 3, 3)?;
+        call.set_u32(0, question_id)?;
+        call.set_u64(1, interface_id)?;
+        call.set_u16(2, method)?;
+        call.set_u16(3, 1)?; // sendResultsTo.yourself
+        let target = call.init_struct(0, 1, 1)?;
+        target.set_u16(2, 0)?; // importedCap
+        target.set_u32(0, target_export)?;
+        // An empty params payload: the shape a level-0 call with no arguments carries.
+        let payload = call.init_struct(1, 0, 2)?;
+        let _ = payload.init_struct_list(1, 0, 1, 1)?;
+    }
+    encode(&builder)
+}
+
+/// Builds a `Return` that says the results were sent elsewhere.
+///
+/// This is the second half of a tail call: the callee held the results because
+/// `sendResultsTo.yourself` asked it to, and this `Return` tells the caller there is
+/// nothing here to read. `Return.resultsSentElsewhere` is discriminant 3 and carries
+/// no data of its own, but the union still occupies the same data section as the
+/// variants that do.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn results_sent_elsewhere_return(question_id: u32) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        let ret = root.init_struct(0, 2, 1)?;
+        ret.set_u32(0, question_id)?;
+        ret.set_u16(3, 3)?; // which = resultsSentElsewhere
+    }
+    encode(&builder)
+}
+
+/// Builds a `Return` that redirects its results to another question's answer.
+///
+/// The third piece of a tail call: this answers a forwarded question by saying the
+/// results are already sitting in the answer for `other`, which the callee held on
+/// `sendResultsTo.yourself`.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn take_from_other_question_return(question_id: u32, other: u32) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        let ret = root.init_struct(0, 2, 1)?;
+        ret.set_u32(0, question_id)?;
+        ret.set_u16(3, 4)?; // which = takeFromOtherQuestion
+        ret.set_u32(2, other)?;
+    }
+    encode(&builder)
+}
+
 /// Builds a `Call` around an already-built params message.
 ///
 /// This is the entry point a schema-driven client uses: the caller assembles its

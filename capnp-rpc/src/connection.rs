@@ -598,6 +598,13 @@ impl Connection {
                 if let Some(finish) = self.finish_reply(&ret)? {
                     out.push(finish);
                 }
+                // A `takeFromOtherQuestion` is a forwarding caller collecting results
+                // it asked to have held; the answer it names owns them.
+                if let Return::TakeFromOtherQuestion { question_id, other } = &ret {
+                    if let Some(frame) = self.forward_taken(*question_id, *other)? {
+                        out.push(frame);
+                    }
+                }
             }
             Inbound::Finish(finish) => {
                 // A finish for an answer this side already dropped is legal: the peer
@@ -778,11 +785,27 @@ impl Connection {
         if self.answers.get(outcome.question)?.is_none() {
             return Err(Error::BuildFailed("the answer was finished already"));
         }
+        // The result is recorded either way: a `yourself` answer still holds it, and
+        // that is exactly what a later `takeFromOtherQuestion` picks up.
         self.answers
             .send_return_full(outcome.question, outcome.export, outcome.retained)?;
         // A capability may have been returned, which could unblock calls the peer
-        // deferred on this answer.
+        // deferred on this answer. A call asking for `yourself` still gets its
+        // pipelined calls dispatched: they were promised against this answer, and the
+        // results are here.
         self.drain_deferred(outcome.question)?;
+
+        let redirects = self
+            .answers
+            .get(outcome.question)?
+            .is_some_and(|answer| answer.redirects_results());
+        if redirects {
+            // `sendResultsTo.yourself` asked for the results to stay here. The caller
+            // will collect them with a `takeFromOtherQuestion`, so nothing goes out
+            // now — sending the reply anyway would deliver results it then has to
+            // discard.
+            return Ok(());
+        }
         self.done
             .lock()
             .map_err(|_| Error::BuildFailed("outgoing queue is poisoned"))?
@@ -1017,6 +1040,39 @@ impl Connection {
             self.exports.release(export, 1)?;
         }
         Ok(())
+    }
+
+    /// Answers a `takeFromOtherQuestion` by moving another answer's result here.
+    ///
+    /// The protocol's tail-call form: this side sent a `Call` with
+    /// `sendResultsTo.yourself`, so the callee held the results instead of returning
+    /// them; that `Return` said `takeFromOtherQuestion` and named the call it wants
+    /// them from. Moving the bytes is the whole operation — they were produced here and
+    /// never left, which is why this costs no round trip.
+    ///
+    /// Returns the frame to send, or `None` when the other answer has no result yet.
+    /// The protocol allows that order, though a sender that already saw its own return
+    /// leaves nothing to wait for.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the other answer is unknown, which means the peer
+    ///   named an answer this side never produced.
+    fn forward_taken(
+        &self,
+        question_id: QuestionId,
+        other: QuestionId,
+    ) -> Result<Option<Arc<Vec<u8>>>> {
+        let result = self.answers.take_result(other)?;
+        Ok(match result {
+            Some(result) => {
+                // The frame carries the *other* answer's exports as its capability
+                // table: those are the objects the result's indices name.
+                let reply = wire::results_return(question_id, &result.bytes, &result.caps)?;
+                self.queue_outbound(reply.clone())?;
+                Some(reply)
+            }
+            None => None,
+        })
     }
 
     /// Records a `Return` for a question a [`Cap`] asked, waking its waiter.
@@ -2366,6 +2422,90 @@ mod tests {
         assert!(
             connection.exports.is_empty().unwrap(),
             "the params' export was freed, not left in the table"
+        );
+    }
+
+    /// A `yourself` call holds its results instead of sending them.
+    ///
+    /// The caller is forwarding: it will collect the results with a
+    /// `takeFromOtherQuestion`. Sending the reply anyway would deliver them twice and
+    /// leave the forwarding return with nothing to take, so the frame must not appear.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_yourself_call_keeps_its_results() {
+        let server = Connection::new(Some(Arc::new(Answerer { value: 0x1234 })));
+        // The call names export 0, so the server has to have exported something.
+        let request = wire::encode_kind(MessageKind::Bootstrap, 1).unwrap();
+        let _ = server.handle(&request).await.expect("bootstrap");
+
+        let call = wire::call_frame_holding_results(1, 0, 0, 0).unwrap();
+        server.handle(&call).await.expect("the call dispatches");
+
+        // Nothing may come out: the answer exists but the caller asked it to stay.
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                server.next_outbound()
+            )
+            .await
+            .is_err(),
+            "a `yourself` call sends no results"
+        );
+
+        let answer = server.answers.get(1).unwrap().unwrap();
+        assert!(
+            answer.redirects_results(),
+            "the answer remembers the request"
+        );
+        assert!(
+            answer.result().is_some(),
+            "the result is held here, which is what the forwarder will collect"
+        );
+    }
+
+    /// A `takeFromOtherQuestion` moves the held result into the forwarded answer.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_take_from_other_question_moves_the_held_result() {
+        let server = Connection::new(Some(Arc::new(Answerer { value: 0xbeef })));
+        let request = wire::encode_kind(MessageKind::Bootstrap, 1).unwrap();
+        let _ = server.handle(&request).await.expect("bootstrap");
+
+        // The forwarded call: question 1, results held here.
+        let call = wire::call_frame_holding_results(1, 0, 0, 0).unwrap();
+        server
+            .handle(&call)
+            .await
+            .expect("the forwarded call dispatches");
+        // The forwarding call itself, question 2, which names answer 1.
+        let forwarded = wire::take_from_other_question_return(2, 1).unwrap();
+        // A `Return` is what the *callee* sends; here this side is the one forwarding,
+        // so what it receives is a `Return` for its own question 2 naming answer 1.
+        // `handle` has no matching arm for "a return that takes", so the test drives
+        // the step directly.
+        let frame = wire::Frame::parse(forwarded.clone()).unwrap();
+        let inbound = crate::loop_::receive(&frame, &forwarded).unwrap();
+        let crate::loop_::Inbound::Return(ret) = inbound else {
+            panic!("expected a return");
+        };
+        let Return::TakeFromOtherQuestion { other, .. } = ret else {
+            panic!("expected takeFromOtherQuestion");
+        };
+
+        let reply = server
+            .forward_taken(2, other)
+            .unwrap()
+            .expect("the held result was moved");
+        let reader = capnp::message::Reader::new(&reply).unwrap();
+        let mut budget = Budget::new(256);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        assert_eq!(ret.get_answer_id(), 2, "the forwarded question is answered");
+        let payload = ret.get_results(&mut budget).unwrap();
+        let content = payload.reader.get_struct(0, &mut budget).unwrap();
+        assert_eq!(
+            content.get_u32(0),
+            0xbeef,
+            "the value the held answer produced arrived through the redirect"
         );
     }
 }

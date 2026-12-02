@@ -603,7 +603,10 @@ pub fn apply_return(questions: &QuestionTable, ret: &Return) -> Result<QuestionI
 /// - [`capnp::error::Error::BuildFailed`] when the id is already open. The peer
 ///   reusing an id before finishing the previous call would corrupt both tables.
 pub fn open_answer(answers: &AnswerTable, call: &Call) -> Result<()> {
-    answers.open(call.question_id)
+    // `sendResultsTo.yourself` means the caller is forwarding this call and expects to
+    // collect the results with a later `takeFromOtherQuestion`; recording the flag here
+    // is what stops the results from being sent back to it.
+    answers.open_with(call.question_id, !call.results_to_caller)
 }
 
 #[cfg(test)]

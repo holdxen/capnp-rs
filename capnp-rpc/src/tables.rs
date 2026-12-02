@@ -126,6 +126,14 @@ pub struct Answer {
     /// exists. Ordering is preserved, because two calls on the same reference must be
     /// delivered in the order they were made.
     deferred: Vec<crate::loop_::Call>,
+    /// Whether the caller asked for the results to be held here
+    /// (`Call.sendResultsTo.yourself`).
+    ///
+    /// The caller is hop-by-hop forwarding this call: it will name this answer in a
+    /// later `Return.takeFromOtherQuestion` and expects the results to end up there.
+    /// Sending them to the caller instead would deliver them twice and leave the
+    /// forwarding `Return` with nothing to take.
+    redirect_results: bool,
 }
 
 impl Answer {
@@ -145,6 +153,13 @@ impl Answer {
     #[must_use]
     pub fn result(&self) -> Option<&AnswerResult> {
         self.result.as_ref()
+    }
+
+    /// Whether the caller asked for the results to be held here
+    /// (`Call.sendResultsTo.yourself`).
+    #[must_use]
+    pub fn redirects_results(&self) -> bool {
+        self.redirect_results
     }
 
     /// Calls waiting for this answer to return.
@@ -445,6 +460,18 @@ impl AnswerTable {
     /// - [`Error::BuildFailed`] when `id` is already open, which means the peer reused a
     ///   question id without finishing the previous call.
     pub fn open(&self, id: QuestionId) -> Result<()> {
+        self.open_with(id, false)
+    }
+
+    /// Opens an answer, recording whether the caller wants its results held here.
+    ///
+    /// `Call.sendResultsTo.yourself` is a tail call in progress: the caller will name
+    /// this answer in a later `Return.takeFromOtherQuestion`, so the results have to
+    /// stay put rather than be sent back.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the table's lock is poisoned, or when `id` is open.
+    pub fn open_with(&self, id: QuestionId, redirect_results: bool) -> Result<()> {
         let mut map = self
             .inner
             .lock()
@@ -459,9 +486,26 @@ impl AnswerTable {
                 result_export: None,
                 result: None,
                 deferred: Vec::new(),
+                redirect_results,
             },
         );
         Ok(())
+    }
+
+    /// Takes the retained result for `id`, leaving the answer without one.
+    ///
+    /// `takeFromOtherQuestion` moves the result into the forwarding `Return`. Keeping a
+    /// second copy here would let a transform resolve into bytes the peer has already
+    /// been told are elsewhere.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the answer table's lock is poisoned.
+    pub fn take_result(&self, id: QuestionId) -> Result<Option<AnswerResult>> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("answer table is poisoned"))?;
+        Ok(map.get_mut(&id).and_then(|answer| answer.result.take()))
     }
 
     /// Records that this side sent a `Return` for `id`.
