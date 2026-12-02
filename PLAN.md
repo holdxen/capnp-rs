@@ -32,7 +32,7 @@
 
 | 边界 | 性质 |
 |---|---|
-| RPC 只到 **level 1** | 协议允许；`Provide`/`Accept`/`Join` 与 `Disembargo.accept` 回 unimplemented。level 1 内的 `Resolve` 已实现 |
+| RPC 只到 **level 1** | 协议允许；`Provide`/`Accept`（level 3）、`Join`（level 4）、`SturdyRef`（level 2）与 `Disembargo.accept` 回 unimplemented。level 0 与 level 1 的消息**全部实现**（§11.10.9 是对照表） |
 | builder 句柄非 `Send` | **语义不可能**：写侧句柄带 arena 引用（§8.2） |
 | 多字节 list 无零拷贝 | safe Rust 无法表达 `&[u8] -> &[T]` 的对齐断言（§1.3） |
 | RPC 层有锁 | 由用户显式授权的例外（D8），且锁从不跨 `.await`（§11.10.1） |
@@ -1018,7 +1018,7 @@ RPC 层，从不进入 `capnp`。
    一个 `&mut self` 无法同时借出两次。
 4. **level 1 内的 `Resolve` 已实现**：`senderPromise` 描述符声明的 promise 收到
    `Resolve` 后，同一个 `Cap` 改为指向对端命名的新目标；解析成异常的 promise 让后续
-   调用直接报错而不是照常发帧。`Provide`、`Accept`、`Join`（level 3）仍走
+   调用直接报错而不是照常发帧。`Provide`/`Accept`（level 3）与 `Join`（level 4）仍走
    `unimplemented` 回显；`Disembargo` 的 `senderLoopback` 已应答，`accept` 形式回显。
 5. **flow control**：协议的可选优化，不实现也不影响正确性。
 6. **非零默认值**：`Default` 覆盖 bool / 全部整型宽度 / float32 / float64 / text / data。
@@ -1138,6 +1138,26 @@ list 那五处缺陷（§11.10.5）的根因是一条没有写下来的规则：
 
 读路径早有 `nesting_limit_bounds_pointer_chains` 一类测试，但 **copy 的多层 struct
 嵌套从未被测过**——而 copy 是 RPC 回传结果与 `unimplemented` 回显的必经路径。
+
+### 11.10.9 协议层级的对照表（照原文核过）
+
+「哪些消息属于哪一层」之前是凭记忆写的，其中一处错了：`Join` 是 **level 4**，不是
+level 3。这张表是按 `rpc.capnp` 每个声明后的 `# **(level N)**` 标注逐项核出来的。
+
+| level | 消息 |
+|---|---|
+| 0 | `Bootstrap` `Call` `Return` `Finish` `Exception`（以及 `QuestionId`/`AnswerId`） |
+| 1 | `Resolve` `Release` `Disembargo` `CapDescriptor`（以及 `ExportId`/`ImportId`） |
+| 2 | `SturdyRef` |
+| 3 | `Provide` `Accept` `ThirdPartyAnswer` `ThirdPartyCapDescriptor`（三方移交） |
+| 4 | `Join`（三方**引入**的认证，比 level 3 更靠后） |
+
+本实现的覆盖：level 0 与 level 1 全部；level 2 及以上未实现（`SturdyRef` 属于持久
+能力，需要地址簿，与传输无关）。
+
+**教训**：`Resolve` 曾经被我归进「level 3 与 unimplemented 都合规」，实际是 level 1，
+于是它在 PLAN 里以「范围」的面目存在了好几轮，而它是个真实缺口。凭记忆分层会漏掉
+必需的消息；对照 schema 原文才能确定。
 
 ### 11.10.8 `senderPromise` 与 `Resolve`
 
@@ -1344,14 +1364,14 @@ Cap'n Proto 里 null 指针表示「字段未设置」。对 list 字段，那�
 | P5 代码生成 | ✅ | reader/builder/client/server + 插件，`schema.capnp` 与 `calculator.capnp` 均 `-D warnings` 编译 |
 | P6 运行时反射 | ✅ | `StructSchema`/`DynamicStruct`/`ListValue`，且**生成代码自带描述** |
 | P7 异步 I/O | ✅ | `read_message_bytes` 分阶段读、packed 双向互通 |
-| P8 RPC | ⚠️ level 1 | bootstrap/call/return/finish/release/**resolve**、pipelining（含 transform）、双向 capability（**参数里的回调可被服务端 await**）、descriptor 方向、`Disembargo` 的 senderLoopback 回声；`Provide`/`Accept`/`Join` 与 `Disembargo.accept` 回显 unimplemented |
+| P8 RPC | ⚠️ level 1 | bootstrap/call/return/finish/release/**resolve**、pipelining（含 transform）、双向 capability（**参数里的回调可被服务端 await**）、descriptor 方向、`Disembargo` 的 senderLoopback 回声；`Provide`/`Accept`（L3）、`Join`（L4）与 `Disembargo.accept` 回显 unimplemented |
 | P9 稳定化 | ✅ | 混合读 1.06x、`no_std+alloc`、纯 `no_alloc` 读侧、文档零警告、打包验证到发布顺序 |
 
 **两项标记为 ⚠️ 的部分都是范围而非欠账**：
 
 - P6 的反射只覆盖「手写 schema 描述」的路子。生成代码产出 `StructSchema` 需要把
   字段名与偏移也写进生成文件，与「生成代码简洁」有张力；`dynamic_list` 同理。
-- P8 只做 level 1。`Provide`/`Accept`/`Join`（level 3 的三方能力）以及 `Disembargo`
+- P8 只做 level 1。`Provide`/`Accept`（level 3）与 `Join`（level 4）都是可选层级，`Disembargo`
   的 `accept` 形式都是协议的可选层级，回显 unimplemented 是协议允许的应答。
   `Disembargo` 本身的 `senderLoopback` 已经应答：本实现把所有 pipelined call 在发出
   该 promise 的 `Return` 之前派发完毕，因此禁运到达时没有在途调用，回声就是全部响应。
