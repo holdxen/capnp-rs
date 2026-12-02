@@ -373,6 +373,30 @@ pub struct Reader<'a, const N: usize> { segments: [Option<&'a [u8]>; N], .. }
 
 或者更彻底：`Reader` 泛型化在 segments 来源上（对齐上游 `Reader<S: ReaderSegments>` 的思路，但用 trait 而非裸指针）。**建议做后者**，与上游 `Reader<S>` 的接口形态一致，便于用户迁移。
 
+### 6.3.1 实测评估：泛型化的成本高于收益（暂缓）
+
+尝试过一次完整的 `Reader<'a, S: Segments<'a>>` 泛型化，做了 `Segments` trait
+（`Vec`/`&[u8]`/`SegmentArray<N>` 三种实现）并让 `Reader` 接受任意来源。编译通过的
+代价是**38 处签名要跟着改**：
+
+| 文件 | 需改的函数签名 |
+|---|---|
+| `wire/list_types.rs` | 10 |
+| `wire/resolve.rs` | 5 |
+| `message/struct_reader.rs` | 5 |
+| `message/canonical.rs` | 5 |
+| `wire/list.rs` | 4 |
+| `wire/struct_list.rs`, `message/cursor.rs` | 各 2 |
+| `wire/canonical.rs`, `serialize.rs`, `schema.rs` | 各 1 |
+
+问题不在数量，而在**扩散面**：`StructReader` 持有 `&'m Reader<'a>`，它又被所有列表类型、
+反射、canonical 复用，所以 `S` 参数会渗透到每一层的公开签名里。这会让生成的代码
+（`struct Reader<'a>`）也多一个类型参数，与「生成代码简洁」的目标冲突。
+
+**决定：暂不做。** `no_std + alloc` 已覆盖绝大多数嵌入式场景；纯 `no_alloc` 的收益
+不足以承担这个扩散面。若将来要做，更合适的方向是让 `Reader` 存
+`&'a [&'a [u8]]`（借用的段列表）而非泛型——调用方自己提供数组，类型参数不出现在句柄上。
+
 ### 6.4 验收标准
 
 - 读侧 API 覆盖 Cap'n Proto 全部元素类型（Void/Bit/Byte/2/4/8/Pointer/InlineComposite）
