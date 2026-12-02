@@ -24,7 +24,7 @@ use std::task::{Context, Poll};
 
 use capnp::error::{Error, Result};
 use capnp::serialize_packed::Block;
-use futures_util::io::AsyncRead;
+use futures_util::io::{AsyncRead, AsyncWrite};
 
 /// Decodes packed bytes pulled from `inner`.
 ///
@@ -169,6 +169,127 @@ where
     }
 }
 
+/// Encodes what is written to it into the packed format.
+///
+/// The counterpart of [`PackedRead`]: it accumulates bytes until a whole word is
+/// available, packs that word, and forwards the result to `inner`. Partial words are
+/// held in `partial`, because a caller may write any number of bytes at a time.
+///
+/// ## Compression
+///
+/// Words are packed one at a time, so runs are not formed: a run spans several words and
+/// this adapter sees them as they come. The output is therefore larger than a
+/// whole-message packer's on repetitive data — but it decodes identically, which is the
+/// property that matters, and a caller that wants maximum compression can pack a whole
+/// message with `capnp::serialize_packed::write_message_bytes` instead.
+///
+/// ## Flushing
+///
+/// `poll_flush` writes out whatever `inner` holds and packs nothing extra: a partial
+/// word cannot be packed until it is complete, so flushing mid-word leaves it buffered.
+pub struct PackedWrite<W> {
+    inner: W,
+    /// Bytes written but not yet forming a whole word.
+    partial: Vec<u8>,
+    /// Packed bytes waiting for the inner writer to accept them.
+    ///
+    /// Separate from `partial` because the two fail differently: `partial` is input
+    /// that is not yet packable, while this is output the inner writer refused. Draining
+    /// it on `Pending` would lose the data, since `poll_write` is called again with the
+    /// same input rather than with what was left over.
+    flushed: Vec<u8>,
+}
+
+impl<W> PackedWrite<W> {
+    /// Wraps `inner`, which receives packed bytes.
+    pub fn new(inner: W) -> Self {
+        Self {
+            inner,
+            partial: Vec::with_capacity(capnp::wire::BYTES_PER_WORD),
+            flushed: Vec::new(),
+        }
+    }
+
+    /// The inner writer, for a caller that needs it back.
+    ///
+    /// A partial word is lost by this call: it cannot be packed, and an unflushed
+    /// write would be a silent data loss, so it is reported instead.
+    ///
+    /// # Errors
+    /// [`Error::Truncated`] when the wrapped writer was given bytes that do not form a
+    /// whole word.
+    pub fn into_inner(self) -> Result<W> {
+        if self.partial.is_empty() && self.flushed.is_empty() {
+            Ok(self.inner)
+        } else {
+            Err(Error::Truncated)
+        }
+    }
+}
+
+impl<W> core::fmt::Debug for PackedWrite<W> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PackedWrite")
+            .field("partial", &self.partial.len())
+            .field("flushed", &self.flushed.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<W> AsyncWrite for PackedWrite<W>
+where
+    W: AsyncWrite + Unpin,
+{
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        this.partial.extend_from_slice(data);
+
+        // Pack every complete word into `pending` first, then write. A `Pending` from
+        // the inner writer must leave the bytes queued: `poll_write` will be called
+        // again with the same `data`, and draining here would drop what was not written.
+        while this.partial.len() >= capnp::wire::BYTES_PER_WORD {
+            let word: [u8; capnp::wire::BYTES_PER_WORD] = this.partial
+                [..capnp::wire::BYTES_PER_WORD]
+                .try_into()
+                .expect("slice of the requested length");
+            capnp::serialize_packed::pack_one_word(word, &mut this.flushed);
+            this.partial.drain(..capnp::wire::BYTES_PER_WORD);
+        }
+
+        if this.flushed.is_empty() {
+            return Poll::Ready(Ok(data.len()));
+        }
+        match Pin::new(&mut this.inner).poll_write(cx, &this.flushed) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Ready(Ok(0)) => Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "packed writer accepted no bytes",
+            ))),
+            Poll::Ready(Ok(n)) if n < this.flushed.len() => Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "short write",
+            ))),
+            Poll::Ready(Ok(_)) => {
+                this.flushed.clear();
+                Poll::Ready(Ok(data.len()))
+            }
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_close(cx)
+    }
+}
+
 /// Reads one packed message from `read` into an owned buffer.
 ///
 /// Mirrors `capnp::serialize_packed::read_message_bytes` for asynchronous sources: the
@@ -262,6 +383,67 @@ mod tests {
         let short = &REFERENCE_PACKED[..REFERENCE_PACKED.len() - 3];
         let error = block_on(read_message_bytes(Cursor::new(short), 1 << 20)).unwrap_err();
         assert_eq!(error, Error::Truncated);
+    }
+
+    /// What the adapter writes decodes back to the original bytes.
+    ///
+    /// It cannot be compared byte-for-byte with `write_message_bytes`, because packing
+    /// one word at a time loses run compression: a `0xff` run spans words and this
+    /// adapter never sees more than one. What must match is what a reader gets back.
+    #[test]
+    fn the_adapter_writes_a_decodable_stream() {
+        let mut packed = PackedWrite::new(Vec::new());
+        block_on(futures_util::io::AsyncWriteExt::write_all(
+            &mut packed,
+            &REFERENCE_UNPACKED,
+        ))
+        .expect("the write succeeds");
+        let written = packed.into_inner().expect("nothing was left partial");
+
+        // Decoded back, it is the message we started with.
+        let decoded =
+            block_on(read_message_bytes(Cursor::new(&written), 1 << 20)).expect("decodes");
+        assert_eq!(decoded, REFERENCE_UNPACKED);
+    }
+
+    /// A write split across word boundaries carries over the partial bytes.
+    ///
+    /// An `AsyncWrite` caller may write any number of bytes at a time; a writer that
+    /// dropped a partial word would corrupt every message whose write did not land on an
+    /// 8-byte boundary.
+    #[test]
+    fn a_split_write_keeps_the_partial_word() {
+        let mut packed = PackedWrite::new(Vec::new());
+        for chunk in REFERENCE_UNPACKED.chunks(3) {
+            block_on(futures_util::io::AsyncWriteExt::write_all(
+                &mut packed,
+                chunk,
+            ))
+            .expect("the write succeeds");
+        }
+        let written = packed.into_inner().expect("nothing was left partial");
+
+        let decoded =
+            block_on(read_message_bytes(Cursor::new(&written), 1 << 20)).expect("decodes");
+        assert_eq!(
+            decoded, REFERENCE_UNPACKED,
+            "3-byte chunks still produce the same message"
+        );
+    }
+
+    /// A trailing partial word is reported rather than silently dropped.
+    #[test]
+    fn a_trailing_partial_word_is_refused() {
+        let mut packed = PackedWrite::new(Vec::new());
+        block_on(futures_util::io::AsyncWriteExt::write_all(
+            &mut packed,
+            &REFERENCE_UNPACKED[..REFERENCE_UNPACKED.len() - 3],
+        ))
+        .expect("the write succeeds");
+        assert!(
+            packed.into_inner().is_err(),
+            "an incomplete word cannot be packed"
+        );
     }
 
     #[test]

@@ -315,6 +315,46 @@ pub fn message_size_from_table(decoded: &[u8]) -> Option<usize> {
 /// true until the run layout was corrected — a `0xff` run carries its first word
 /// inline before the count, while a `0x00` run carries only the count.
 ///
+/// Packs one word into a self-contained block, appending to `out`.
+///
+/// A streaming writer needs this rather than [`write_message_bytes`]: words arrive one
+/// at a time, and a whole-buffer packer would have to hold the entire message.
+///
+/// ## Why not just `pack_word`
+/// `pack_word` maps an all-nonzero word to tag `0xff`, but `0xff` in a stream means
+/// "an uncompressed run starts here" and must be followed by the run's count. Emitting
+/// the bare tag would make a reader look for a count that is not there. So an
+/// all-nonzero word is emitted as a one-word run — the tag, the word, and a zero count —
+/// which is what `write_message_bytes` does for the same case.
+pub fn pack_one_word(word: [u8; BYTES_PER_WORD], out: &mut Vec<u8>) {
+    if word.iter().all(|b| *b != 0) {
+        // `0xff` introduces a run: first word inline, then the count of additional words.
+        out.push(TAG_UNCOMPRESSED_RUN);
+        out.extend_from_slice(&word);
+        out.push(0);
+        return;
+    }
+    let (tag, payload) = pack_word(word);
+    if tag == TAG_ZERO_RUN {
+        out.push(TAG_ZERO_RUN);
+        out.push(0);
+        return;
+    }
+    let len = usize::from(PACKED_LENGTHS[usize::from(tag)]);
+    out.push(tag);
+    out.extend_from_slice(&payload[..len]);
+}
+
+/// Packs a serialized message into the packed stream format.
+///
+/// The segment table and each segment body are packed **separately**, mirroring how the
+/// writer emits them: a zero/full-word run may not span a segment boundary, and upstream
+/// rejects such a stream with `PackedInputDidNotEndCleanlyOnASegmentBoundary`.
+///
+/// Both directions interoperate with upstream: streams packed here are readable by
+/// upstream's reader, and streams packed by upstream are readable here. That was not
+/// true until the run layout was corrected — a `0xff` run carries its first word inline
+/// before the count, while a `0x00` run carries only the count.
 #[must_use]
 pub fn write_message_bytes(unpacked: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(unpacked.len());

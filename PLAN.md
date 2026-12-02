@@ -1144,17 +1144,22 @@ list 那五处缺陷（§11.10.5）的根因是一条没有写下来的规则：
 上游有 `capnp-futures::serialize_packed`（817 行）；本实现之前只有未压缩的流式读，
 packed 只在 `capnp` 里以同步形式存在。这是**独占模块缺失**，不是重构。
 
-实现方式是适配器而非新解码器：`PackedRead<R>` 实现 `AsyncRead`，内部调用
-`capnp::serialize_packed::unpack_next` 决定「一个 tag 意味着什么」，自己只决定
-**何时**去取更多 packed 字节。解码算术仍在唯一那个已与 C++ 逐字节对齐的实现里。
+实现方式是适配器而非新解码器：`PackedRead<R>` 实现 `AsyncRead`、`PackedWrite<W>` 实现
+`AsyncWrite`，内部调用 `capnp::serialize_packed` 的 `unpack_next` / `pack_one_word`，
+自己只决定**何时**读、**何时**写。解码算术仍在唯一那个已与 C++ 逐字节对齐的实现里。
+
+写侧有一个协议细节：`pack_word` 对全非零 word 返回 tag `0xff`，但 `0xff` 在流里的
+含义是「run 开头，后面跟 count」。把那个 tag 当独立 word 发出去，读者会去找一个不
+存在的 count。所以 `pack_one_word` 把全非零 word 发成**单 word run**（tag + word +
+count 0）——与 `write_message_bytes` 对同一情形的处理一致。
 
 三条性质：
 
 - **可以按需拉取**：一个块的大小只能从它的 tag 算出，所以适配器按块取字节，不会读
   过块边界。
 - **跨 await 无状态**：`pending` 与 `ready` 都是字段，取消安全。
-- **无 runtime 假设**：不 spawn、不需要 reactor，因此**全部 18 个测试在 Miri 下能跑**
-  ——包括新的 4 个。
+- **无 runtime 假设**：不 spawn、不需要 reactor，因此**全部 21 个测试在 Miri 下能跑**
+  ——包括读写两侧的 7 个。
 
 两条路径共用同一套验收规则：`read::finish_unpacked` 把已解包的字节交给
 `capnp::serialize::frame_length`，所以一条 packed 消息与同等大小的未压缩消息会被
