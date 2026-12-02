@@ -945,9 +945,10 @@ RPC 层，从不进入 `capnp`。
 1. **level-1 的 pipelining 已完整**。空/非空 transform 都能派发；「答案尚未返回就
    到达的调用」被排在该答案的队列里，answer 一产生就按到达顺序派发。协议要求的
    E-order（同一引用上的调用按发起顺序投递）由队列顺序保证。
-2. **真正的异步**：`Connection::handle` 是同步的，一次一帧；`block_on` 只驱动一次
-   轮询，会真正等待的 future 报错而不是被静默丢弃。要让连接并发，需要把传输层做成
-   可交错的（任务集 + 可挂起的 future）。这是下一阶段的主要工作。
+2. **异步**：`Capability::call` 接收 `Arc<Self>`，返回的 future 是 `'static`，所以
+   它能被 `tasks::TaskSet` 持有并被后续 `poll_tasks` 推进。会等待的 capability 不再
+   报错：它被挂起，事件源调用 waker 之后，下一次 `poll_tasks` 就产出 reply。仍未做
+   的是让 `handle` 本身可交错（一次处理一帧仍是设计前提）。
 3. **`Resolve` / `Release` 之外的 level-1 消息**：`Disembargo`、`Provide`、
    `Accept`、`Join` 仍走 `unimplemented` 回显。
 4. **flow control**：协议的可选优化，不实现也不影响正确性。

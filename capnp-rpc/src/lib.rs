@@ -18,6 +18,7 @@
 
 pub mod connection;
 pub mod loop_;
+pub mod tasks;
 pub mod walk;
 pub mod tables;
 pub mod wire;
@@ -40,13 +41,17 @@ pub trait Capability: Send + Sync {
 
     /// Invokes `method` with `params`, producing a results payload.
     ///
-    /// Returning a boxed future keeps the trait object-safe. The future is required to
-    /// be `Send` so a call can be driven by a thread-per-task or work-stealing executor.
+    /// The receiver is `Arc<Self>` rather than `&self` so the returned future does not
+    /// borrow the capability: it must be `'static` to be parked in the connection's task
+    /// list and resumed by a later poll. A capability that needs its own state across an
+    /// `await` clones the `Arc` it was given.
+    ///
+    /// Everything is `Send` so a work-stealing executor can move a task between threads.
     fn call(
-        &self,
+        self: Arc<Self>,
         method: u16,
         params: Params,
-    ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>>;
 }
 
 /// The capabilities a payload's pointer indices refer to.
@@ -351,10 +356,10 @@ mod tests {
         }
 
         fn call(
-            &self,
+            self: Arc<Self>,
             method: u16,
             _params: Params,
-        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + '_>> {
+        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
             Box::pin(async move {
                 if method != 0 {
                     return Err(Error::BuildFailed("unknown method"));
@@ -434,10 +439,10 @@ mod tests {
             }
 
             fn call(
-                &self,
+                self: Arc<Self>,
                 method: u16,
                 _params: Params,
-            ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + '_>> {
+            ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
                 Box::pin(async move {
                     *self.calls.lock().unwrap() += 1;
                     if method != 0 {

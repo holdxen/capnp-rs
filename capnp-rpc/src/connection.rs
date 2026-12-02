@@ -23,7 +23,7 @@
 //! only shared state it holds is the tables and the capability registry, each of which
 //! already synchronizes.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use capnp::error::{Error, Result};
 
@@ -45,10 +45,29 @@ pub struct Connection {
     exports: ExportTable,
     /// Promises the peer has taken on answers, resolved through [`Self::answers`].
     pipeline: PipelineTable,
+    /// Calls whose futures are still running.
+    tasks: crate::tasks::TaskSet,
+    /// Replies that became ready while another frame was being handled.
+    done: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
     /// The capability a `Bootstrap` returns.
     bootstrap: Option<Arc<dyn Capability>>,
     /// Locally available capabilities, consulted when a `Call` names an export.
     registry: Registry,
+}
+
+/// The result of starting a call.
+enum Dispatched {
+    /// The call completed. The reply is ready, and the answer table has been updated.
+    Reply {
+        /// The encoded `Return`.
+        reply: Arc<Vec<u8>>,
+        /// The export naming the result's root capability, if it had one.
+        export: Option<u32>,
+        /// The result, retained until `Finish`.
+        retained: Option<crate::tables::AnswerResult>,
+    },
+    /// The call is parked; its reply will come from [`Connection::poll_tasks`].
+    Suspended,
 }
 
 impl core::fmt::Debug for Connection {
@@ -72,6 +91,8 @@ impl Connection {
             answers: AnswerTable::new(),
             exports: ExportTable::new(),
             pipeline: PipelineTable::new(),
+            tasks: crate::tasks::TaskSet::new(),
+            done: Arc::new(Mutex::new(Vec::new())),
             bootstrap,
             registry: Registry::new(),
         }
@@ -139,15 +160,23 @@ impl Connection {
                     return Ok(out);
                 }
                 loop_::open_answer(&self.answers, &call)?;
-                let (reply, export, retained) = self.answer_call(&call)?;
-                // The result is retained because a pipelined call may address a
-                // capability inside it, which needs the bytes to still exist.
-                self.answers
-                    .send_return_full(call.question_id, export, retained)?;
-                out.push(reply);
-                // A capability may have been returned, which could unblock calls the
-                // peer deferred on this answer.
-                out.extend(self.drain_deferred(call.question_id)?);
+                match self.dispatch(&call)? {
+                    Dispatched::Reply {
+                        reply,
+                        export,
+                        retained,
+                    } => {
+                        // The result is retained because a pipelined call may address a
+                        // capability inside it, which needs the bytes to still exist.
+                        self.answers
+                            .send_return_full(call.question_id, export, retained)?;
+                        out.push(reply);
+                        // A capability may have been returned, which could unblock
+                        // calls the peer deferred on this answer.
+                        out.extend(self.drain_deferred(call.question_id)?);
+                    }
+                    Dispatched::Suspended => {}
+                }
             }
             Inbound::Return(ret) => {
                 loop_::apply_return(&self.questions, &ret)?;
@@ -241,53 +270,180 @@ impl Connection {
     /// reference stay in the order the peer made them.
     ///
     /// # Errors
-    /// Propagates dispatch errors. A deferred call that fails is reported as *its*
-    /// exception return, which is a reply the peer can match to its own question.
+    /// Propagates dispatch and table errors. A deferred call that fails is reported as
+    /// *its* exception return, which is a reply the peer can match to its own question.
     fn drain_deferred(&self, question_id: QuestionId) -> Result<Vec<Arc<Vec<u8>>>> {
         let deferred = self.answers.take_deferred(question_id)?;
         let mut out = Vec::with_capacity(deferred.len());
         for call in deferred {
+            // A deferred call never had its answer slot opened: `handle` defers before
+            // `open_answer`, and the slot is created here, when the call is finally
+            // dispatched. Opening it twice would report the id as reused.
             loop_::open_answer(&self.answers, &call)?;
-            let (reply, export, retained) = self.answer_call(&call)?;
-            self.answers
-                .send_return_full(call.question_id, export, retained)?;
-            out.push(reply);
-            // A nested promise on the answer just produced could unblock more calls.
-            out.extend(self.drain_deferred(call.question_id)?);
+            match self.dispatch(&call)? {
+                Dispatched::Reply {
+                    reply,
+                    export,
+                    retained,
+                } => {
+                    self.answers
+                        .send_return_full(call.question_id, export, retained)?;
+                    out.push(reply);
+                    // A nested promise on the answer just produced could unblock more.
+                    out.extend(self.drain_deferred(call.question_id)?);
+                }
+                // A deferred call whose capability waits is parked like any other; its
+                // reply arrives from `poll_tasks`, not from this call.
+                Dispatched::Suspended => {}
+            }
         }
         Ok(out)
     }
 
-    /// Dispatches a call and encodes its return.
+    /// Starts a call, parking its future and polling once.
     ///
-    /// Returns the reply and, when the result's root was a capability, the export
-    /// representing it — which is what a pipelined call on this answer resolves to.
-    fn answer_call(
-        &self,
-        call: &crate::loop_::Call,
-    ) -> Result<(Arc<Vec<u8>>, Option<u32>, Option<crate::tables::AnswerResult>)> {
+    /// Every call goes through the task set, including the ones that finish
+    /// immediately. Doing that means there is one path, not two: a capability that
+    /// answers synchronously simply completes on the first poll, and one that waits is
+    /// already in the right place to be resumed. Branching on the first poll instead
+    /// would duplicate the reply-encoding logic and, worse, would have to consume the
+    /// future to find out whether it was ready.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the target cannot be resolved or the task set is
+    ///   poisoned.
+    /// - Propagates frame-build errors from the parked call's encoding.
+    fn dispatch(&self, call: &crate::loop_::Call) -> Result<Dispatched> {
         let capability = self.resolve_target(call)?;
         let params = crate::Params::new(Arc::new(call.params.bytes.to_vec()))?;
-        // `block_on` reports whether the future could be driven at all; the
-        // capability's own result is nested inside. Conflating the two would turn a
-        // capability error into a transport error and lose the peer's explanation.
-        match block_on(capability.as_ref().call(call.method, params)) {
-            Ok(Ok(results)) => match self.encode_results(call.question_id, &results) {
-                Ok(reply) => Ok(reply),
-                // A result the peer could not interpret is reported as a call
-                // failure, not sent as a return that would silently mislead it.
-                Err(error) => Ok((
-                    wire::exception_return(call.question_id, &error.to_string())?,
-                    None,
-                    None,
-                )),
-            },
-            Ok(Err(error)) | Err(error) => Ok((
-                wire::exception_return(call.question_id, &error.to_string())?,
-                None,
-                None,
-            )),
+        let question = call.question_id;
+        let future = capability.call(call.method, params);
+
+        // The task owns everything it needs: the question, the capability's future and
+        // the connection's tables. Cloning the connection is cheap (every field is a
+        // reference-counted handle) and is what lets the task encode its own reply.
+        let this = self.clone();
+        self.tasks
+            .spawn(question, async move { this.complete_call(question, future.await) })?;
+
+        // One immediate advance so a synchronous capability replies on this frame, as a
+        // same-process peer expects.
+        for outcome in self.tasks.poll()? {
+            if outcome.question == question {
+                // The call finished during the immediate poll: report it the same way a
+                // deferred drain would.
+                return Ok(Self::ready(outcome));
+            }
+            // A different task finished first. Its reply belongs to an earlier call, so
+            // it is queued for delivery rather than dropped with this frame.
+            self.queue_done(outcome)?;
         }
+        Ok(Dispatched::Suspended)
+    }
+
+    /// Encodes a finished call's outcome and records it in the answer table.
+    fn complete_call(
+        &self,
+        question: QuestionId,
+        result: Result<crate::Results>,
+    ) -> crate::tasks::CallOutcome {
+        match self.encode_outcome(question, result) {
+            Ok(outcome) => outcome,
+            // Encoding cannot leave the peer without a reply, so a failure becomes an
+            // exception return rather than silence.
+            Err(error) => crate::tasks::CallOutcome {
+                question,
+                reply: wire::exception_return(question, &error.to_string())
+                    .unwrap_or_else(|_| std::sync::Arc::new(Vec::new())),
+                export: None,
+                retained: None,
+            },
+        }
+    }
+
+    fn encode_outcome(
+        &self,
+        question: QuestionId,
+        result: Result<crate::Results>,
+    ) -> Result<crate::tasks::CallOutcome> {
+        let (reply, export, retained) = match result {
+            Ok(results) => match self.encode_results(question, &results) {
+                Ok(parts) => parts,
+                // A result the peer could not interpret is reported as a call failure.
+                Err(error) => (
+                    wire::exception_return(question, &error.to_string())?,
+                    None,
+                    None,
+                ),
+            },
+            Err(error) => (
+                wire::exception_return(question, &error.to_string())?,
+                None,
+                None,
+            ),
+        };
+        Ok(crate::tasks::CallOutcome {
+            question,
+            reply,
+            export,
+            retained,
+        })
+    }
+
+    /// Wraps a finished call as a ready reply.
+    ///
+    /// Registration in the answer table is deliberately *not* done here: the same
+    /// finished call is reached by three paths (an immediate poll, a deferred drain,
+    /// and a background wake), and each of them registers exactly once. Doing it here
+    /// as well would report the answer id as reused on the second write.
+    fn ready(outcome: crate::tasks::CallOutcome) -> Dispatched {
+        Dispatched::Reply {
+            reply: outcome.reply,
+            export: outcome.export,
+            retained: outcome.retained,
+        }
+    }
+
+    /// Records a finished call and queues its reply for the next delivery.
+    ///
+    /// A background task finishing while another call is being dispatched belongs to
+    /// that call's sender, not this frame, so its reply waits in `done` until the
+    /// caller asks for pending replies.
+    fn queue_done(&self, outcome: crate::tasks::CallOutcome) -> Result<()> {
+        self.answers
+            .send_return_full(outcome.question, outcome.export, outcome.retained)?;
+        self.done
+            .lock()
+            .map_err(|_| Error::BuildFailed("outgoing queue is poisoned"))?
+            .push(outcome.reply);
+        Ok(())
+    }
+
+    /// Advances parked calls and returns the replies that became ready.
+    ///
+    /// The transport calls this between incoming frames (or whenever its own timer or
+    /// I/O says something may have changed). Replies from earlier calls that finished
+    /// in the background are delivered here too, so nothing is ever held indefinitely
+    /// without a way to ask for it.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when a lock is poisoned, or when a finished call's
+    ///   answer id is no longer open.
+    pub fn poll_tasks(&self) -> Result<Vec<Arc<Vec<u8>>>> {
+        let mut out = Vec::new();
+        if let Ok(mut queued) = self.done.lock() {
+            out.append(&mut queued);
+        }
+        for outcome in self.tasks.poll()? {
+            // The answer was opened when the call was dispatched, so recording here is
+            // the same step a synchronous reply takes.
+            self.answers
+                .send_return_full(outcome.question, outcome.export, outcome.retained)?;
+            out.push(outcome.reply);
+            // The call's answer may have unblocked deferred calls.
+            out.extend(self.drain_deferred(outcome.question)?);
+        }
+        Ok(out)
     }
 
     /// Encodes a successful call's results, exporting the capabilities they name.
@@ -440,26 +596,14 @@ impl Connection {
 /// future that actually waits (on I/O, say) would need the transport to interleave,
 /// which is the next increment. For now a pending future is reported rather than
 /// silently dropped.
-fn block_on<F: core::future::Future>(fut: F) -> Result<F::Output> {
-    use core::task::{Context, Poll, Waker};
-    let waker = Waker::noop();
-    let mut cx = Context::from_waker(waker);
-    let mut fut = std::pin::pin!(fut);
-    match fut.as_mut().poll(&mut cx) {
-        Poll::Ready(v) => Ok(v),
-        Poll::Pending => Err(Error::BuildFailed(
-            "a call returned pending; this connection cannot yet interleave",
-        )),
-    }
-}
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Results;
     use core::future::Future;
     use core::pin::Pin;
+    use core::task::{Context, Poll};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn assert_send_sync<T: Send + Sync>() {}
 
@@ -473,10 +617,10 @@ mod tests {
         }
 
         fn call(
-            &self,
+            self: Arc<Self>,
             _method: u16,
             _params: crate::Params,
-        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + '_>> {
+        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
             Box::pin(async { Err(Error::BuildFailed("refused")) })
         }
     }
@@ -633,10 +777,10 @@ mod tests {
         }
 
         fn call(
-            &self,
+            self: Arc<Self>,
             method: u16,
             _params: crate::Params,
-        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + '_>> {
+        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
             Box::pin(async move {
                 if method != 0 {
                     return Err(Error::BuildFailed("unknown method"));
@@ -857,10 +1001,10 @@ mod tests {
         }
 
         fn call(
-            &self,
+            self: Arc<Self>,
             method: u16,
             _params: crate::Params,
-        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + '_>> {
+        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
             Box::pin(async move {
                 if method != 0 {
                     return Err(Error::BuildFailed("unknown method"));
@@ -1048,10 +1192,10 @@ mod tests {
         }
 
         fn call(
-            &self,
+            self: Arc<Self>,
             method: u16,
             _params: crate::Params,
-        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + '_>> {
+        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
             Box::pin(async move {
                 if method != 0 {
                     return Err(Error::BuildFailed("unknown method"));
@@ -1125,6 +1269,109 @@ mod tests {
             0xd00d,
             "the returned capability answered with its own value"
         );
+    }
+
+    /// A capability whose call genuinely waits: it returns `Pending` once and is only
+    /// completed by an explicit wake, which is what real I/O does.
+    struct Slow {
+        waker: Arc<Mutex<Option<std::task::Waker>>>,
+        workflow: Arc<AtomicBool>,
+    }
+
+    struct WaitOnce {
+        waker: Arc<Mutex<Option<std::task::Waker>>>,
+        workflow: Arc<AtomicBool>,
+    }
+
+    impl Future for WaitOnce {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            if self.workflow.load(Ordering::Acquire) {
+                return Poll::Ready(());
+            }
+            // Remember how to wake, then report pending. The test flips the flag and
+            // calls the waker, which is exactly what an event source does.
+            *self.waker.lock().unwrap() = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+
+    impl Capability for Slow {
+        fn id(&self) -> u64 {
+            5
+        }
+
+        fn call(
+            self: Arc<Self>,
+            _method: u16,
+            _params: crate::Params,
+        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
+            let waker = self.waker.clone();
+            let workflow = self.workflow.clone();
+            Box::pin(async move {
+                WaitOnce { waker, workflow }.await;
+                let builder = capnp::message::Builder::new_default();
+                let root = builder.init_root_struct(1, 0)?;
+                root.set_u32(0, 0x600d)?;
+                Results::new(Arc::new(builder.to_bytes()?))
+            })
+        }
+    }
+
+    /// A call that waits is parked, and its reply is delivered when the connection is
+    /// polled again.
+    ///
+    /// This is the case the task set exists for: before it, a capability that returned
+    /// `Pending` could not be used at all, because the connection drove every call
+    /// exactly once.
+    #[test]
+    fn a_waiting_call_is_parked_and_replied_to_later() {
+        let waker: Arc<Mutex<Option<std::task::Waker>>> = Arc::new(Mutex::new(None));
+        let workflow = Arc::new(AtomicBool::new(false));
+        let server = Connection::new(Some(Arc::new(Slow {
+            waker: waker.clone(),
+            workflow: workflow.clone(),
+        })));
+        let client = Connection::new(None);
+
+        let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
+        let replies = server.handle(&request).unwrap();
+        let _ = client.handle(&replies[0]).unwrap();
+
+        // The call cannot answer immediately, so nothing is sent.
+        let call = wire::call_frame(1, 0, 0, 0).unwrap();
+        assert_eq!(
+            server.handle(&call).unwrap(),
+            Vec::<Arc<Vec<u8>>>::new(),
+            "a waiting call produces no reply yet"
+        );
+        assert!(
+            !server.tasks.is_empty(),
+            "the call is parked, not lost"
+        );
+
+        // The event source completes: flip the flag and wake the task.
+        workflow.store(true, Ordering::Release);
+        let w = waker.lock().unwrap().clone();
+        if let Some(w) = w {
+            w.wake();
+        }
+
+        // The next poll produces the reply.
+        let replies = server.poll_tasks().unwrap();
+        assert_eq!(replies.len(), 1, "the parked call replied");
+        let frame = wire::Frame::parse(replies[0].clone()).unwrap();
+        let reader = frame.reader().unwrap();
+        let mut budget = capnp::message::Budget::new(256);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        assert_eq!(ret.get_answer_id(), 1);
+        let payload = ret.get_results(&mut budget).unwrap();
+        let content = payload.reader.get_struct(0, &mut budget).unwrap();
+        assert_eq!(content.get_u32(0), 0x600d, "the value arrived late");
+        assert!(server.tasks.is_empty(), "the task is gone");
     }
 
     /// An abort ends the connection with the peer's reason.

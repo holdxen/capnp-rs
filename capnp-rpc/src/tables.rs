@@ -825,11 +825,11 @@ mod tests {
         }
 
         fn call(
-            &self,
+            self: Arc<Self>,
             _method: u16,
             _params: crate::Params,
         ) -> core::pin::Pin<
-            Box<dyn core::future::Future<Output = Result<crate::Results>> + Send + '_>,
+            Box<dyn core::future::Future<Output = Result<crate::Results>> + Send + 'static>,
         > {
             Box::pin(async { Err(Error::BuildFailed("noop")) })
         }
