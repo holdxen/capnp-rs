@@ -625,4 +625,144 @@ mod end_to_end {
         assert_eq!(end, 1);
         assert_eq!(question, 0, "the bootstrap question was the first id");
     }
+
+    /// A client floods a server that is also making outbound calls of its own.
+    ///
+    /// The server side runs the real `run` loop, so every read is cancelled whenever a
+    /// write wins and vice versa; `next_outbound` is cancelled at its `notified().await`
+    /// each time and the frame it was waiting for has to still be in the queue. The
+    /// client's calls give the server inbound work while the server's own answers give
+    /// it outbound work, so both select branches stay busy.
+    ///
+    /// Unlike a symmetric test, the server keeps serving until the client closes — which
+    /// is what a real server does, and why this one cannot deadlock waiting for the
+    /// peer to finish its own quota.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_server_keeps_serving_while_it_answers() {
+        const CALLS: usize = 300;
+
+        let (a, b) = tokio::io::duplex(256 * 1024);
+        let mut server = Transport::new(Connection::new(Some(Arc::new(Answerer))), a);
+        let mut client = Transport::new(Connection::new(None), b);
+
+        // The server runs its own loop: it reads requests and writes answers
+        // concurrently for the whole test.
+        let serving = tokio::spawn(async move {
+            server.run().await.expect("serve until the client closes");
+        });
+
+        // Bootstrap so the client has something to call.
+        let (_, request) = client.connection().start_bootstrap().unwrap();
+        client.write_frame(&request).await.unwrap();
+        let reply = client.read_frame().await.unwrap().expect("the return");
+        for finish in client.connection().handle(&reply).await.unwrap() {
+            client.write_frame(&finish).await.unwrap();
+        }
+
+        let params = {
+            let builder = capnp::message::Builder::new_default();
+            let root = builder.init_root_struct(1, 0).unwrap();
+            root.set_u32(0, 0x1234).unwrap();
+            builder.to_bytes().unwrap()
+        };
+        let cap = client.connection().capability(0);
+
+        // Calls and answers interleave: writing all of them first would fill the pipe
+        // and deadlock against the backpressure a real socket also applies.
+        for index in 0..CALLS {
+            for frame in cap.call(0, 0, &params).unwrap() {
+                client.write_frame(&frame).await.unwrap();
+            }
+            let reply =
+                tokio::time::timeout(std::time::Duration::from_secs(5), client.read_frame())
+                    .await
+                    .unwrap_or_else(|_| panic!("answer {index} arrived"))
+                    .expect("the read succeeded")
+                    .expect("the server answered");
+            for finish in client.connection().handle(&reply).await.unwrap() {
+                client.write_frame(&finish).await.unwrap();
+            }
+        }
+
+        drop(client);
+        tokio::time::timeout(std::time::Duration::from_secs(5), serving)
+            .await
+            .expect("the server loop ended within the timeout")
+            .expect("the server task did not panic");
+    }
+
+    /// Both ends are busy at once, and nothing written is lost.
+    ///
+    /// The transport's loop selects between reading and writing, so each branch is
+    /// cancelled every time the other wins. Two things would break if cancellation were
+    /// unsafe: a read cancelled mid-frame would drop the bytes it had consumed, and a
+    /// pending `next_outbound` cancelled at its await would drop the frame it was
+    /// about to take. Both are asserted here by flooding in both directions at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_flood_in_both_directions_loses_nothing() {
+        const FRAMES: usize = 300;
+
+        let (a, b) = tokio::io::duplex(256 * 1024);
+        let mut left = Transport::new(Connection::new(None), a);
+        let mut right = Transport::new(Connection::new(None), b);
+
+        // Payloads differ per side so a mix-up is visible. Each side writes without
+        // waiting for the other to read: the pipe fills, both directions contend, and
+        // the transport has to make progress under that pressure.
+        // Every frame needs one data word for its payload; the varying sizes make the
+        // reader's staged length calculation face different boundaries.
+        let sizes: [usize; 4] = [1, 1, 2, 3];
+
+        // Both write concurrently; neither can finish before the other reads.
+        let (left_sent, right_sent) = tokio::join!(
+            async {
+                let mut sent = Vec::new();
+                for index in 0..FRAMES {
+                    let builder = capnp::message::Builder::new_default();
+                    let root = builder
+                        .init_root_struct(sizes[index % sizes.len()], 0)
+                        .expect("root");
+                    root.set_u32(0, u32::try_from(index).expect("small index") + 1000)
+                        .expect("payload");
+                    let frame = builder.to_bytes().expect("serialize");
+                    left.write_frame(&frame).await.expect("left write");
+                    sent.push(frame);
+                }
+                sent
+            },
+            async {
+                let mut sent = Vec::new();
+                for index in 0..FRAMES {
+                    let builder = capnp::message::Builder::new_default();
+                    let root = builder
+                        .init_root_struct(sizes[index % sizes.len()], 0)
+                        .expect("root");
+                    root.set_u32(0, u32::try_from(index).expect("small index") + 2000)
+                        .expect("payload");
+                    let frame = builder.to_bytes().expect("serialize");
+                    right.write_frame(&frame).await.expect("right write");
+                    sent.push(frame);
+                }
+                sent
+            }
+        );
+
+        // Everything written arrives, in order, on the other side.
+        for (index, want) in left_sent.iter().enumerate() {
+            let got = tokio::time::timeout(std::time::Duration::from_secs(5), right.read_frame())
+                .await
+                .expect("right reads")
+                .expect("read succeeds")
+                .expect("a frame");
+            assert_eq!(&got, want, "right received frame {index} intact");
+        }
+        for (index, want) in right_sent.iter().enumerate() {
+            let got = tokio::time::timeout(std::time::Duration::from_secs(5), left.read_frame())
+                .await
+                .expect("left reads")
+                .expect("read succeeds")
+                .expect("a frame");
+            assert_eq!(&got, want, "left received frame {index} intact");
+        }
+    }
 }

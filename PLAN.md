@@ -1045,6 +1045,25 @@ RPC 特有的，而是任何 schema 都会遇到：
 守护测试：`a_burst_of_frames_is_delivered_in_order`（五帧按序送达）与
 `a_frame_queued_before_waiting_is_not_lost`（无人等待时先入队的帧仍能取到）。
 
+### 11.10.3 `select!` 的取消安全性
+
+`Transport::run` 用 `select!` 在「读下一帧」与「写出站帧」之间切换，每次切换都会取消
+另一条分支。两条分支都必须可安全取消：
+
+- **`read_frame`**：取消时它已读入的字节留在 `pending`（结构体字段，不是局部变量），
+  下次调用从那里继续。若把已读字节放在局部变量里，每个交错都可能丢半帧。
+- **`next_outbound`**：唯一的 await 点是 `notified().await`，此时队列已被排空，取消
+  不会丢失已取出的帧——取出的帧**已经返回**给调用方，调用方不一定用它。这里依赖
+  「取出即交付」的语义，所以 `next_outbound` 不能做「先取出、再等别的东西」。
+
+守护测试：`a_flood_in_both_directions_loses_nothing`（双向各 300 帧，不同尺寸，
+直接驱动 framing）与 `a_server_keeps_serving_while_it_answers`（server 跑真实 `run`
+循环，同时收请求与发答复，300 次调用）。
+
+**测试设计的坑**：我最初写成「两侧对称各发 200 次、各自服务」，它必然死锁——一侧
+完成配额就停止服务并 drop transport，另一侧还在等答复。真实的 server 服务到对端关闭
+为止，所以正确形状是「一侧持续服务，另一侧发固定次数」。
+
 ### 11.11 RPC 的性能画像（2026-12-03 实测）
 
 `bench/src/rpc_bench.rs` 测一次完整 call（best of 5，每次 1000 轮，release，
