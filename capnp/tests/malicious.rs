@@ -98,7 +98,10 @@ fn text_length_out_of_bounds() {
     let reader = Reader::new(&bytes).unwrap();
     let mut budget = Budget::new(4096);
     let root = reader.root(&mut budget).unwrap();
-    assert_eq!(root.get_text(0, &mut budget).unwrap_err(), Error::OutOfBounds);
+    assert_eq!(
+        root.get_text(0, &mut budget).unwrap_err(),
+        Error::OutOfBounds
+    );
 }
 
 /// Inline-composite list claiming 2^29 - 1 words (32-bit overflow in upstream).
@@ -112,8 +115,12 @@ fn inline_composite_word_count_overflow() {
     ]);
     let reader = Reader::new(&bytes).unwrap();
     let mut budget = Budget::new(4096);
-    // The root is a list, not a struct.
-    assert_eq!(reader.root(&mut budget).unwrap_err(), Error::NotAStruct);
+    // A 2^29 - 1 word list cannot fit in a 2-word segment, so the claim is rejected
+    // as out-of-bounds before the "this is a list, not a struct" distinction matters.
+    // Upstream reaches the same conclusion (`target_size()` returns an error); the
+    // specific error kind differs because this implementation validates the claimed
+    // body size during resolution.
+    assert_eq!(reader.root(&mut budget).unwrap_err(), Error::OutOfBounds);
 }
 
 /// Segment table declaring more segments than exist.
@@ -133,10 +140,7 @@ fn segment_count_limit_is_512() {
     // 511 segments: accepted by the count check (data will still be too short).
     let mut bytes = vec![0u8; 8];
     bytes[0..4].copy_from_slice(&510u32.to_le_bytes());
-    assert!(matches!(
-        Reader::new(&bytes).unwrap_err(),
-        Error::Truncated
-    ));
+    assert!(matches!(Reader::new(&bytes).unwrap_err(), Error::Truncated));
 
     // 512 segments: rejected on the count alone.
     bytes[0..4].copy_from_slice(&511u32.to_le_bytes());

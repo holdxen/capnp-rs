@@ -3,15 +3,15 @@
 //! This is deliberately a skeleton: it parses the segment table and hands out a
 //! root handle, but field accessors and list/union support come later.
 
-use crate::error::{Error, Result};
 use crate::BYTES_PER_WORD;
+use crate::error::{Error, Result};
 
 /// Maximum number of segments accepted in a message. Matches upstream's
 /// `serialize::SEGMENTS_COUNT_LIMIT`: 512 or more is rejected, so at most 511
 /// segments are allowed.
 pub const SEGMENTS_COUNT_LIMIT: usize = 512;
 
-use super::skeleton::{Budget, StructReader};
+use super::struct_reader::{Budget, StructReader};
 
 /// A parsed message: borrowed segment bytes plus the segment table.
 ///
@@ -96,12 +96,7 @@ impl<'a> Reader<'a> {
     /// Total bytes the message occupies, including the segment table.
     #[must_use]
     pub fn total_bytes(&self) -> usize {
-        self.table_bytes
-            + self
-                .segments
-                .iter()
-                .map(|s| s.len())
-                .sum::<usize>()
+        self.table_bytes + self.segments.iter().map(|s| s.len()).sum::<usize>()
     }
 
     /// The segment with the given id.
@@ -117,7 +112,9 @@ impl<'a> Reader<'a> {
         let start = index
             .checked_mul(BYTES_PER_WORD)
             .ok_or(Error::OutOfBounds)?;
-        let end = start.checked_add(BYTES_PER_WORD).ok_or(Error::OutOfBounds)?;
+        let end = start
+            .checked_add(BYTES_PER_WORD)
+            .ok_or(Error::OutOfBounds)?;
         let raw: [u8; 8] = self
             .segment(id)?
             .get(start..end)
@@ -128,7 +125,10 @@ impl<'a> Reader<'a> {
     }
 
     /// The root pointer lives at word 0 of segment 0.
+    ///
+    /// # Errors
+    /// Propagates out-of-bounds and traversal-limit errors.
     pub fn root(&self, budget: &mut Budget) -> Result<StructReader<'_, 'a>> {
-        StructReader::from_pointer(self, budget, 0, 0, self.word(0, 0)?)
+        StructReader::root(self, budget)
     }
 }

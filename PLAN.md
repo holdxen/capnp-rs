@@ -139,18 +139,33 @@ any_pointer_list.rs    214  │ io.rs 198
 
 ## 5. P1 — wire 解码内核（最高风险，最先做）
 
+> **状态（2026-12-02）：核心部分已完成。**
+
 ### 5.1 范围
 
 把上游 `private/layout.rs` 的读侧逻辑（约 1,200 行有效逻辑）全部 safe 重写：
 
-| 组件 | 上游位置 | 新位置（建议） |
+| 组件 | 上游位置 | 状态 |
 |---|---|---|
-| 指针解码（kind / offset / 尺寸字段） | `layout.rs:150-370` | `capnp/src/wire/pointer.rs` |
-| far / double-far 跟随 | `layout.rs:500-560` | `wire/far.rs` |
-| 边界校验（`interval_in_segment` / `offset_in_segment`） | `private/arena.rs:33-78` | `wire/bounds.rs` |
-| struct 体解析 | `layout.rs:2466` | `wire/struct_body.rs` |
-| struct 字段读（含 bool 位域、mask、union discriminant） | `layout.rs:3416-3480` | `wire/struct_body.rs` |
-| 遍历预算 | `private/read_limiter.rs` | `message/budget.rs`（已有） |
+| 指针解码（kind / offset / 尺寸字段） | `layout.rs:150-370` | ✅ `wire/pointer.rs` |
+| 元素尺寸与位宽 | `layout.rs` `ElementSize` | ✅ `wire/element.rs` |
+| far / double-far 跟随 | `layout.rs:500-560` | ✅ `wire/resolve.rs` |
+| 边界校验（`interval_in_segment` / `offset_in_segment`） | `private/arena.rs:33-78` | ✅ 并入 `wire/resolve.rs` |
+| struct 体解析 | `layout.rs:2466` | ✅ `wire::as_struct` + `message/struct_reader.rs` |
+| struct 字段读（标量 u16/u32/u64） | `layout.rs:3416-3480` | ✅ |
+| struct 字段读（bool 位域 / mask） | `layout.rs` | ⬜ 待 P2 |
+| union discriminant | `layout.rs` | ⬜ 待 P5（依赖 codegen） |
+| 遍历预算 | `private/read_limiter.rs` | ✅ `message/struct_reader.rs` 的 `Budget` |
+
+**实现中发现并修正了两个真实 bug**（都是旧 `skeleton.rs` 里的）：
+
+1. **double-far 语义搞反了**。上游 `follow_fars` 显示：double-far 的 landing pad 是
+   两字——word 0 是另一个 far 指针 F2（给出**位置**），word 1 是 tag（给出**描述**）。
+   旧实现把 tag 当作位置用。`wire/resolve.rs` 的
+   `double_far_uses_tag_for_description_not_location` 测试专门守护这个区分。
+2. **非 far / 单 far 的 body 位置漏算了 `+1+offset`**。旧实现返回指针自身位置，
+   而 body 应开始于指针后一字加有符号偏移。`body_word_index` 集中处理这个运算，
+   并在 `i64` 中计算以避免 32 位溢出。
 
 ### 5.2 必须明确的设计决策
 
@@ -273,9 +288,12 @@ arithmetic_side_effects = "deny"   # 阶段内先 warn，稳定后转 deny
 
 ### 5.4 验收标准
 
-- 移植上游 `capnp/tests/` 中全部与读侧相关的回归测试（见 §6 清单）
-- `cargo test --target i686-unknown-linux-gnu` 全绿
-- `cargo +nightly miri test` 无 UB（safe 代码理论上不该有，但 miri 还查整数溢出与越界）
+| 判据 | 状态 |
+|---|---|
+| 移植上游读侧回归测试（见 §7.1 清单） | ✅ 9 个，全部通过 |
+| `cargo +nightly miri test` 无 UB | ✅ 42 个测试全绿 |
+| `cargo test --target i686-unknown-linux-gnu` 全绿 | ⚠️ **环境受限**：`cargo check` 通过（32 位类型层正确），但 macOS 无 i686-linux 链接器，测试无法**运行**。CI（Linux）上必须执行；本地只能做到编译验证。 |
+| clippy 零警告（含 `--all-targets`） | ✅ |
 
 ---
 

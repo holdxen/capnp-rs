@@ -6,8 +6,8 @@
 
 pub use cursor::Cursor;
 pub use reader::{Reader, SEGMENTS_COUNT_LIMIT};
-pub use skeleton::{Budget, StructReader};
+pub use struct_reader::{Budget, StructReader};
 
 mod cursor;
 mod reader;
-mod skeleton;
+mod struct_reader;
