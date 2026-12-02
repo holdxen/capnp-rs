@@ -59,6 +59,8 @@ pub enum Inbound {
     /// A `Disembargo` asking this side to echo an embargo back once the pipelined calls
     /// on a promise are finished.
     Disembargo(Disembargo),
+    /// A promise the peer resolved to something else.
+    Resolve(Resolve),
 }
 
 /// What a call is addressed to.
@@ -200,6 +202,33 @@ pub struct Disembargo {
     pub embargo_id: u32,
 }
 
+/// What a promise resolved to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolveTarget {
+    /// Another export on the peer's side.
+    Export(u32),
+    /// The promise became an imported capability this side already holds.
+    Imported(u32),
+    /// The promise became a capability inside an answer this side holds.
+    Answer {
+        /// The question whose answer's result holds it.
+        question_id: u32,
+        /// The pointer fields to follow.
+        transform: Vec<u16>,
+    },
+    /// The promise broke, with the peer's reason.
+    Broken(String),
+}
+
+/// A `Resolve`: a promise now points at `target`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolve {
+    /// The promise being resolved.
+    pub promise_id: u32,
+    /// What it became.
+    pub target: ResolveTarget,
+}
+
 /// A capability release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -277,6 +306,7 @@ pub fn receive(frame: &wire::Frame, bytes: &[u8]) -> Result<Inbound> {
                 _ => Ok(Inbound::SendUnimplemented),
             }
         }
+        MessageKind::Resolve => read_resolve(msg, &mut budget),
         MessageKind::Release => {
             let release = msg.get_release(&mut budget)?;
             Ok(Inbound::Release(Release {
@@ -297,7 +327,6 @@ pub fn receive(frame: &wire::Frame, bytes: &[u8]) -> Result<Inbound> {
         // instead of blocking. A `Finish` for an unknown answer is the one case the
         // protocol says may be ignored silently, and that is decided by the table.
         MessageKind::Unimplemented
-        | MessageKind::Resolve
         | MessageKind::Provide
         | MessageKind::Accept
         | MessageKind::Join
@@ -371,6 +400,54 @@ fn read_call(
         // are not to be returned to the caller (level 1's `yourself`, or a level 3
         // third party, which this implementation does not support).
         results_to_caller: call.get_send_results_to().which_raw() == 0,
+    }))
+}
+
+/// Reads a `Resolve`: which promise, and what it became.
+///
+/// A `cap` is any descriptor, so the three directions a promise can point at arrive
+/// through the same union member — another export, a capability this side already
+/// holds, or one inside an answer. An `exception` means the promise broke.
+fn read_resolve(msg: wire::rpc_capnp::message::Reader<'_>, budget: &mut Budget) -> Result<Inbound> {
+    use wire::rpc_capnp::resolve::ResolveWhich;
+
+    let resolve = msg.get_resolve(budget)?;
+    let target = match resolve.which() {
+        Some(ResolveWhich::Cap) => {
+            let descriptor = resolve.get_cap(budget)?;
+            match descriptor_slot(&descriptor, budget)? {
+                CapSlot::PeerHosted(id) | CapSlot::LocalHosted { id, .. } => {
+                    ResolveTarget::Export(id)
+                }
+                CapSlot::PeerAnswer {
+                    question_id,
+                    transform,
+                } => ResolveTarget::Answer {
+                    question_id,
+                    transform,
+                },
+                // A promise resolving to a null descriptor is the peer saying
+                // "nothing"; that is a broken promise with no reason given.
+                CapSlot::None | CapSlot::Unsupported => {
+                    ResolveTarget::Broken(String::from("the promise resolved to no capability"))
+                }
+            }
+        }
+        Some(ResolveWhich::Exception) => {
+            let exception = resolve.get_exception(budget)?;
+            ResolveTarget::Broken(
+                String::from_utf8_lossy(exception.get_reason(budget)?).into_owned(),
+            )
+        }
+        None => {
+            return Err(capnp::error::Error::BuildFailed(
+                "resolve has an unknown union discriminant",
+            ));
+        }
+    };
+    Ok(Inbound::Resolve(Resolve {
+        promise_id: resolve.get_promise_id(),
+        target,
     }))
 }
 
@@ -727,11 +804,9 @@ mod tests {
     /// unblock the question instead of waiting forever.
     #[test]
     fn unsupported_kinds_are_echoed() {
-        for kind in [
-            MessageKind::Resolve,
-            MessageKind::Provide,
-            MessageKind::Join,
-        ] {
+        // `Resolve` is implemented now, so it is not in this list: a bare envelope with
+        // a `cap` union member missing is a *malformed* resolve, not an unsupported one.
+        for kind in [MessageKind::Provide, MessageKind::Join] {
             let bytes = Arc::new(wire::encode_kind(kind, 1).unwrap());
             assert_eq!(receive_bytes(&bytes).unwrap(), Inbound::SendUnimplemented);
         }

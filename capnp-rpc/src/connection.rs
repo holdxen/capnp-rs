@@ -23,7 +23,7 @@
 //! only shared state it holds is the tables and the capability registry, each of which
 //! already synchronizes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
@@ -59,6 +59,12 @@ pub struct Connection {
     /// not only while a frame is being handled, so it cannot return frames to a caller
     /// the way [`Cap::call`] does; it queues them here instead.
     outbound: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+    /// Promises the peer resolved, by promise id.
+    ///
+    /// A `senderPromise` descriptor names a capability that does not exist yet; the peer
+    /// follows up with a `Resolve` naming the object it became. Without this table a
+    /// call on a promise would keep addressing an export that was never valid.
+    redirects: Arc<Mutex<HashMap<u32, Redirect>>>,
     /// Questions opened by [`Cap`] that are waiting for their `Return`.
     pending: Arc<Mutex<BTreeMap<QuestionId, PendingReply>>>,
     /// Fires whenever a frame becomes available, so a transport can await one instead
@@ -73,6 +79,15 @@ struct PendingReply {
     waker: Option<core::task::Waker>,
     /// The answer, once it arrived.
     result: Option<Result<crate::Results>>,
+}
+
+/// What a resolved promise points at now.
+#[derive(Clone, Debug)]
+enum Redirect {
+    /// The promise became another export on the peer's side.
+    Export(u32),
+    /// The promise broke; its exception is kept as text for the next call to report.
+    Broken(Arc<String>),
 }
 
 /// A capability the peer exported, addressable through one connection.
@@ -98,10 +113,38 @@ impl core::fmt::Debug for Cap {
 }
 
 impl Cap {
-    /// The export id this capability names.
+    /// The export id this capability currently addresses.
+    ///
+    /// A promise that has been resolved reports the export it became; one that has not
+    /// reports the id the peer gave it, which is what a call must use until the
+    /// `Resolve` arrives.
     #[must_use]
     pub fn export_id(&self) -> u32 {
-        self.export_id
+        self.connection.redirect_of(self.export_id).map_or(
+            self.export_id,
+            |redirect| match redirect {
+                Redirect::Export(id) => id,
+                // A broken promise has no export; the call path reports the exception
+                // before it ever builds a frame.
+                Redirect::Broken(_) => self.export_id,
+            },
+        )
+    }
+
+    /// Whether this capability's promise broke, with the peer's reason.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the promise broke, carrying its reason.
+    fn check_broken(&self) -> Result<()> {
+        match self.connection.redirect_of(self.export_id) {
+            Some(Redirect::Broken(reason)) => {
+                // The reason is the peer's text, which `Error` cannot carry; printing it
+                // keeps the one thing that says what went wrong.
+                eprintln!("promise broke: {reason}");
+                Err(Error::BuildFailed("the peer's promise broke"))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Sends a call, returning the frames the transport must write.
@@ -131,6 +174,7 @@ impl Cap {
         method: u16,
         params: &crate::Params,
     ) -> Result<Vec<Arc<Vec<u8>>>> {
+        self.check_broken()?;
         let question = self.connection.questions().allocate(true)?;
         let (descriptors, exports) = self.connection.describe_cap_table(params.cap_table())?;
         // Recorded before the frame exists: if building fails the exports still need
@@ -138,9 +182,10 @@ impl Cap {
         self.connection
             .questions()
             .record_param_exports(question, exports)?;
+        let target = self.export_id();
         let frame = wire::call_with_cap_table(
             question,
-            self.export_id,
+            target,
             interface_id,
             method,
             params.bytes(),
@@ -201,15 +246,11 @@ impl Cap {
         params: &[u8],
         cap_table: &[wire::CapDescriptor],
     ) -> Result<(u32, Vec<Arc<Vec<u8>>>)> {
+        self.check_broken()?;
         let question = self.connection.questions().allocate(true)?;
-        let frame = wire::call_with_cap_table(
-            question,
-            self.export_id,
-            interface_id,
-            method,
-            params,
-            cap_table,
-        )?;
+        let target = self.export_id();
+        let frame =
+            wire::call_with_cap_table(question, target, interface_id, method, params, cap_table)?;
         Ok((question, vec![frame]))
     }
 
@@ -363,20 +404,16 @@ impl Cap {
         cap_table: &[wire::CapDescriptor],
         param_exports: Vec<u32>,
     ) -> Result<crate::Results> {
+        self.check_broken()?;
         let question = self.connection.questions.allocate(true)?;
         // Recorded before the frame is built, so a build failure cannot orphan the
         // exports `describe_cap_table` already created.
         self.connection
             .questions()
             .record_param_exports(question, param_exports)?;
-        let frame = wire::call_with_cap_table(
-            question,
-            self.export_id,
-            interface_id,
-            method,
-            params,
-            cap_table,
-        )?;
+        let target = self.export_id();
+        let frame =
+            wire::call_with_cap_table(question, target, interface_id, method, params, cap_table)?;
         // Register before queueing: a peer that answers on another thread would
         // otherwise find no waiter for its return.
         self.connection.wait_for(question)?;
@@ -469,6 +506,7 @@ impl Connection {
             bootstrap,
             registry: Registry::new(),
             outbound: Arc::new(Mutex::new(Vec::new())),
+            redirects: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::new(Mutex::new(BTreeMap::new())),
             wake: Arc::new(tokio::sync::Notify::new()),
         }
@@ -664,6 +702,35 @@ impl Connection {
                     disembargo.imported_cap,
                     disembargo.embargo_id,
                 )?);
+            }
+            Inbound::Resolve(resolve) => {
+                // The peer told this side what a promise became. Recording it is the
+                // whole handling: a call on that capability builds its frame when it
+                // runs, so it picks the new target up then.
+                use crate::loop_::ResolveTarget;
+                let target = match resolve.target {
+                    ResolveTarget::Export(id) | ResolveTarget::Imported(id) => Redirect::Export(id),
+                    // A promise resolving into an answer's result is the pipelining case
+                    // this level already handles through the pipeline table; the
+                    // redirect preserves the promise so a later call still resolves.
+                    ResolveTarget::Answer {
+                        question_id,
+                        transform,
+                    } => {
+                        self.pipeline.note(question_id)?;
+                        match self
+                            .pipeline
+                            .resolve(&self.answers, question_id, &transform)?
+                        {
+                            PromiseResult::Capability(id) => Redirect::Export(id),
+                            _ => Redirect::Broken(Arc::new(
+                                "the promise's answer holds no capability".to_string(),
+                            )),
+                        }
+                    }
+                    ResolveTarget::Broken(reason) => Redirect::Broken(Arc::new(reason)),
+                };
+                self.record_redirect(resolve.promise_id, target)?;
             }
             Inbound::Release(release) => {
                 // Dropping the last reference releases the capability, which is the
@@ -1011,6 +1078,31 @@ impl Connection {
             }
             notified.await;
         }
+    }
+
+    /// What `promise_id` resolved to, if it has.
+    ///
+    /// # Errors
+    /// A poisoned lock reports no redirect, which makes the call address the original
+    /// id — the same behaviour as an unresolved promise, so the failure degrades to what
+    /// the peer would have seen anyway.
+    fn redirect_of(&self, promise_id: u32) -> Option<Redirect> {
+        self.redirects
+            .lock()
+            .ok()
+            .and_then(|table| table.get(&promise_id).cloned())
+    }
+
+    /// Records that `promise_id` became `target`.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the redirect table's lock is poisoned.
+    fn record_redirect(&self, promise_id: u32, target: Redirect) -> Result<()> {
+        self.redirects
+            .lock()
+            .map_err(|_| Error::BuildFailed("the redirect table is poisoned"))?
+            .insert(promise_id, target);
+        Ok(())
     }
 
     /// Registers a waiter for `question`, so a `Return` can reach it.
@@ -2340,8 +2432,10 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn unsupported_message_is_echoed() {
         let connection = Connection::new(None);
-        let resolve = wire::encode_kind(MessageKind::Resolve, 1).unwrap();
-        let replies = connection.handle(&resolve).await.unwrap();
+        // `Provide` is still unsupported, so it is the message this test can use to
+        // check the echo.
+        let provide = wire::encode_kind(MessageKind::Provide, 1).unwrap();
+        let replies = connection.handle(&provide).await.unwrap();
         assert_eq!(replies.len(), 1);
         assert_eq!(
             wire::Frame::parse(replies[0].clone()).unwrap().kind(),
@@ -2667,6 +2761,96 @@ mod tests {
             2,
             "the answer belongs to the question that asked to take"
         );
+    }
+
+    /// A promise's calls follow the `Resolve` that named its real target.
+    ///
+    /// A `senderPromise` descriptor is the peer saying "I do not have this object yet;
+    /// I will send a `Resolve` when I do". A caller can pipeline against it immediately,
+    /// so calls arrive before the resolve does — those address the promise id. After the
+    /// resolve, the same `Cap` has to address the export the peer named instead, or
+    /// every later call would still name an id that was never a real export.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_resolved_promise_redirects_its_calls() {
+        let server = Connection::new(Some(Arc::new(Answerer { value: 0xbeef })));
+        let client = Connection::new(None);
+
+        // The server exports its bootstrap capability as export 0. `start_bootstrap`
+        // allocates the question the client's own `handle` needs in order to match the
+        // return to it.
+        let (_question, request) = client.start_bootstrap().unwrap();
+        let replies = server.handle(&request).await.unwrap();
+        let finishes = client.handle(&replies[0]).await.unwrap();
+        for finish in &finishes {
+            server.handle(finish).await.unwrap();
+        }
+
+        // The client holds a promise that the server will resolve to export 0.
+        let promise = client.capability(7);
+
+        // Before the resolve, the call addresses the promise id, which the server does
+        // not know — the failure is the honest one a promise would give a level-0 peer.
+        let frames = promise.call(0, 0, &params_message()).unwrap();
+        assert!(
+            server.handle(&frames[0]).await.is_err(),
+            "an unresolved promise names no real export"
+        );
+
+        // The `Resolve` names the object it became.
+        let resolve = wire::resolve_to_export(7, 0).unwrap();
+        client.handle(&resolve).await.expect("the resolve applies");
+
+        // Now the same `Cap` addresses export 0 and the call succeeds.
+        let frames = promise.call(0, 0, &params_message()).unwrap();
+        server
+            .handle(&frames[0])
+            .await
+            .expect("the call reaches the export");
+        let reply = server.next_outbound().await.expect("the call was answered");
+        // The client records the return so its question table closes; without this a
+        // later call would be told the answer id is unknown.
+        let _ = client
+            .handle(&reply)
+            .await
+            .expect("the client reads its return");
+        let reader = capnp::message::Reader::new(&reply).unwrap();
+        let mut budget = Budget::new(256);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        let payload = ret.get_results(&mut budget).unwrap();
+        let content = payload.reader.get_struct(0, &mut budget).unwrap();
+        assert_eq!(content.get_u32(0), 0xbeef, "the resolved target answered");
+    }
+
+    /// A promise resolved to an exception refuses calls with that reason.
+    ///
+    /// The alternative is worse than an error: a call on a broken promise would build a
+    /// frame naming an export that does not exist, and the peer would answer with an
+    /// unrelated failure — or not answer at all.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_broken_promise_refuses_calls() {
+        let connection = Connection::new(None);
+        let resolve = wire::resolve_to_exception(9, "the object went away").unwrap();
+        connection
+            .handle(&resolve)
+            .await
+            .expect("the resolve applies");
+
+        let broken = connection.capability(9);
+        let error = broken.call(0, 0, &params_message()).unwrap_err();
+        assert!(
+            error.to_string().contains("promise broke"),
+            "the call reports the broken promise, got: {error}"
+        );
+    }
+
+    /// The params message the resolve tests send: one data word.
+    fn params_message() -> Vec<u8> {
+        let builder = capnp::message::Builder::new_default();
+        let root = builder.init_root_struct(1, 0).unwrap();
+        root.set_u32(0, 0x1234).unwrap();
+        builder.to_bytes().unwrap()
     }
 
     /// A remote exception's kind reaches the caller, not just its text.

@@ -21,7 +21,7 @@
 | 零拷贝读取 | text / data / u8 list 直接返回 segment 切片，不分配 |
 | wire 格式互通 | **与 C++ 官方向两个方向都跑通** `Hello, Rust!`；8 个 C++ 布局字节级对照测试 |
 | 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 79 个测试） |
-| RPC | level 1 完整，含 pipelining、双向 capability、参数回调、tail call |
+| RPC | level 1 完整，含 `Resolve`/`senderPromise`、pipelining、双向 capability、参数回调、tail call |
 | 代码生成 | reader / builder / client / server + `capnp` 插件，真实 schema 全绿 |
 | `no_std` | `no_std + alloc` 与纯 `no_alloc` 读侧两条轨道都通过 |
 | 性能 | 混合读 1.06x 上游；RPC 往返 11.7 µs（本地）/ 33.5 µs（socket） |
@@ -32,7 +32,7 @@
 
 | 边界 | 性质 |
 |---|---|
-| RPC 只到 **level 1** | 协议允许；`Provide`/`Accept`/`Join` 与 `Disembargo.accept` 回 unimplemented |
+| RPC 只到 **level 1** | 协议允许；`Provide`/`Accept`/`Join` 与 `Disembargo.accept` 回 unimplemented。level 1 内的 `Resolve` 已实现 |
 | builder 句柄非 `Send` | **语义不可能**：写侧句柄带 arena 引用（§8.2） |
 | 多字节 list 无零拷贝 | safe Rust 无法表达 `&[u8] -> &[T]` 的对齐断言（§1.3） |
 | RPC 层有锁 | 由用户显式授权的例外（D8），且锁从不跨 `.await`（§11.10.1） |
@@ -1016,7 +1016,9 @@ RPC 层，从不进入 `capnp`。
    「写出站帧」。这不是优化而是正确性：服务端 await 回调时，回调的 `Call` 必须在
    它自己的 `Return` 到达之前发出，否则双方各持一帧互等。socket 因此拆成读/写两半，
    一个 `&mut self` 无法同时借出两次。
-4. **`Resolve` / `Release` 之外的 level-1 消息**：`Provide`、`Accept`、`Join` 仍走
+4. **level 1 内的 `Resolve` 已实现**：`senderPromise` 描述符声明的 promise 收到
+   `Resolve` 后，同一个 `Cap` 改为指向对端命名的新目标；解析成异常的 promise 让后续
+   调用直接报错而不是照常发帧。`Provide`、`Accept`、`Join`（level 3）仍走
    `unimplemented` 回显；`Disembargo` 的 `senderLoopback` 已应答，`accept` 形式回显。
 5. **flow control**：协议的可选优化，不实现也不影响正确性。
 6. **非零默认值**：`Default` 覆盖 bool / 全部整型宽度 / float32 / float64 / text / data。
@@ -1136,6 +1138,24 @@ list 那五处缺陷（§11.10.5）的根因是一条没有写下来的规则：
 
 读路径早有 `nesting_limit_bounds_pointer_chains` 一类测试，但 **copy 的多层 struct
 嵌套从未被测过**——而 copy 是 RPC 回传结果与 `unimplemented` 回显的必经路径。
+
+### 11.10.8 `senderPromise` 与 `Resolve`
+
+`senderPromise` 是 level 1 的描述符：对端说「这个对象我还没有，稍后用 `Resolve` 告诉你
+它变成了什么」。调用方可以**立即**对它做 pipelined 调用，那些调用在 `Resolve` 到达前
+就发出去了。
+
+之前 `Resolve` 落进 unimplemented 回显，于是 promise 永远停在它最初那个 id 上——而那个
+id 从来不是真实 export。实现之后：
+
+- `Connection` 维护一张 `promise_id → 目标` 表（`Export(id)` 或 `Broken(理由)`）。
+- `Cap` 每次构造帧前查这张表：已解析就改用新 id，未解析就用 promise id（与 level-0
+  对端看到的行为一致）。
+- 解析成异常的 promise 让调用**直接**报错，而不是照常发一帧指向不存在的 export。
+- `Resolve` 也能指向「某个 answer 的结果里的能力」，这时走已有的 pipeline 表解析。
+
+守卫测试：`a_resolved_promise_redirects_its_calls`（解析前调用失败、解析后成功）与
+`a_broken_promise_refuses_calls`。
 
 ### 11.10.5 null 指针读成空列表（已修）
 
@@ -1324,7 +1344,7 @@ Cap'n Proto 里 null 指针表示「字段未设置」。对 list 字段，那�
 | P5 代码生成 | ✅ | reader/builder/client/server + 插件，`schema.capnp` 与 `calculator.capnp` 均 `-D warnings` 编译 |
 | P6 运行时反射 | ✅ | `StructSchema`/`DynamicStruct`/`ListValue`，且**生成代码自带描述** |
 | P7 异步 I/O | ✅ | `read_message_bytes` 分阶段读、packed 双向互通 |
-| P8 RPC | ⚠️ level 1 | bootstrap/call/return/finish/release、pipelining（含 transform）、双向 capability（**参数里的回调可被服务端 await**）、descriptor 方向、`Disembargo` 的 senderLoopback 回声；`Provide`/`Accept`/`Join` 与 `Disembargo.accept` 回显 unimplemented |
+| P8 RPC | ⚠️ level 1 | bootstrap/call/return/finish/release/**resolve**、pipelining（含 transform）、双向 capability（**参数里的回调可被服务端 await**）、descriptor 方向、`Disembargo` 的 senderLoopback 回声；`Provide`/`Accept`/`Join` 与 `Disembargo.accept` 回显 unimplemented |
 | P9 稳定化 | ✅ | 混合读 1.06x、`no_std+alloc`、纯 `no_alloc` 读侧、文档零警告、打包验证到发布顺序 |
 
 **两项标记为 ⚠️ 的部分都是范围而非欠账**：

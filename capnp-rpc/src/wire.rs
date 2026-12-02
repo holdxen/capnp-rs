@@ -807,6 +807,49 @@ pub fn exception_return(question_id: u32, reason: &str) -> Result<Arc<Vec<u8>>> 
     encode(&builder)
 }
 
+/// Builds a `Resolve` naming another export.
+///
+/// A `senderPromise` descriptor said the peer would send this: the promise named
+/// `promise_id` is now the object exported as `export_id`. Until it arrives, a call on
+/// the promise addresses an id that was never valid.
+///
+/// `Resolve` declares 1 data word and 1 pointer, and its union sits at u16 slot 2.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn resolve_to_export(promise_id: u32, export_id: u32) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Resolve.to_discriminant().unwrap_or(5))?;
+        let resolve = root.init_struct(0, 1, 1)?;
+        resolve.set_u32(0, promise_id)?;
+        resolve.set_u16(2, 0)?; // cap
+        let cap = resolve.init_struct(0, 1, 1)?;
+        cap.set_u16(0, 1)?; // senderHosted
+        cap.set_u32(1, export_id)?;
+    }
+    encode(&builder)
+}
+
+/// Builds a `Resolve` saying the promise broke, with `reason`.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn resolve_to_exception(promise_id: u32, reason: &str) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Resolve.to_discriminant().unwrap_or(5))?;
+        let resolve = root.init_struct(0, 1, 1)?;
+        resolve.set_u32(0, promise_id)?;
+        resolve.set_u16(2, 1)?; // exception
+        let exception = resolve.init_struct(0, 1, 3)?;
+        exception.set_text(0, reason)?;
+    }
+    encode(&builder)
+}
+
 /// Builds a `Finish` for `question_id`.
 ///
 /// `releaseResultCaps` defaults true, which releases any capabilities the result
