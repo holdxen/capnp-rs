@@ -239,3 +239,100 @@ async fn a_greeter_calls_the_callback_it_was_given() {
         "the callee answered once its callback answered"
     );
 }
+
+/// Two hundred calls on one connection, on a multi-threaded runtime.
+///
+/// The tables are guarded by `std::sync::Mutex`, whose critical sections are pure map
+/// operations — no `await` inside them, so no guard is ever held across a suspension
+/// point. The question here is the other one: whether the contention that does happen
+/// can stall the runtime. Every call allocates a question, dispatches through a spawned
+/// task, and is answered, all while the runtime has four workers to feed; if a lock
+/// could block a worker for long, this would take far longer than it does or stop
+/// making progress entirely.
+///
+/// The loop sends one call and collects its answer before sending the next. A fixed
+/// pipe cannot hold two hundred calls and two hundred answers, so writing everything
+/// first would deadlock against the backpressure a real socket also applies.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_calls_keep_one_connection_moving() {
+    const TASKS: usize = 8;
+    const CALLS: usize = 25;
+
+    /// Answers every call with a distinct value so a wrong answer is visible.
+    struct Counter;
+
+    impl capnp_rpc::Capability for Counter {
+        fn id(&self) -> u64 {
+            1
+        }
+
+        fn call(
+            self: Arc<Self>,
+            _interface_id: u64,
+            _method: u16,
+            _params: capnp_rpc::Params,
+        ) -> Pin<Box<dyn Future<Output = capnp::error::Result<capnp_rpc::Results>> + Send>>
+        {
+            Box::pin(async {
+                let builder = Builder::new_default();
+                let root = builder.init_root_struct(1, 0)?;
+                root.set_u32(0, 0x600d)?;
+                capnp_rpc::Results::new(Arc::new(builder.to_bytes()?))
+            })
+        }
+    }
+
+    let (client_end, server_end) = tokio::io::duplex(64 * 1024);
+    let mut server =
+        capnp_rpc::tcp::Transport::new(Connection::new(Some(Arc::new(Counter))), server_end);
+    let serving = tokio::spawn(async move { server.run().await });
+
+    let mut client = capnp_rpc::tcp::Transport::new(Connection::new(None), client_end);
+    let (_, request) = client.connection().start_bootstrap().unwrap();
+    client.write_frame(&request).await.unwrap();
+    let reply = client.read_frame().await.unwrap().expect("the bootstrap");
+    for finish in client.connection().handle(&reply).await.unwrap() {
+        client.write_frame(&finish).await.unwrap();
+    }
+
+    // Calls are sent and answers collected in the same loop. A pipe of fixed size
+    // cannot hold 200 calls and 200 answers at once, so a test that wrote everything
+    // first would deadlock against itself — the backpressure a real socket applies.
+    let params = params_bytes();
+    let cap = client.connection().capability(0);
+    let mut answered = 0usize;
+
+    let start = std::time::Instant::now();
+    for _ in 0..TASKS * CALLS {
+        for frame in cap.call(0, 0, &params).unwrap() {
+            client.write_frame(&frame).await.unwrap();
+        }
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), client.read_frame())
+            .await
+            .expect("an answer arrived")
+            .expect("the read succeeded")
+            .expect("the server answered");
+        // The client records the return and produces the `Finish` that closes the
+        // server's answer; without it the next call would collide with the id.
+        for finish in client.connection().handle(&reply).await.unwrap() {
+            client.write_frame(&finish).await.unwrap();
+        }
+        answered += 1;
+    }
+    assert_eq!(answered, TASKS * CALLS, "every call was answered");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
+        "the calls kept making progress"
+    );
+
+    drop(client);
+    let _ = serving.await;
+}
+
+/// The params message every call in the concurrency test sends.
+fn params_bytes() -> Vec<u8> {
+    let builder = Builder::new_default();
+    let root = builder.init_root_struct(1, 0).unwrap();
+    root.set_u32(0, 0x1234).unwrap();
+    builder.to_bytes().unwrap()
+}

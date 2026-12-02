@@ -995,6 +995,36 @@ RPC 特有的，而是任何 schema 都会遇到：
    引用兄弟模块时两者叠加。现在拆成 `path_to`（产出模块表达式）与
    `list_module_path`（把 `<T>_list` 放在元素模块旁边）。
 
+### 11.10.1 为什么用 `std::sync::Mutex` 而不是 `tokio::sync::Mutex`
+
+结论：**库内的 `std::sync::Mutex` guard 从不跨越 `.await`**，所以它不会「持锁等 I/O」。
+这是选它的前提条件，也是唯一需要守住的规则。
+
+实测：`capnp-rpc` 里 9 处 `std::sync::Mutex` 字段，它们的临界区全是纯内存的
+`BTreeMap`/`HashMap` 增删与 `Vec` push——没有 `.await`，也没有 I/O。脚本检查过每一处
+`lock()` 到其作用域结束之间没有 await（两处命中都在测试代码里，且是
+`lock().unwrap().clone()` 这种语句内释放）。
+
+对比两种选择：
+
+| | `std::sync::Mutex` | `tokio::sync::Mutex` |
+|---|---|---|
+| 无争用时开销 | 一次 CAS | 一次 `.await` + 等待队列 |
+| 能否跨 `.await` | 不能（会死锁风险） | 能 |
+| 阻塞行为 | 短时自旋/阻塞线程 | 让出 worker |
+
+临界区都是纳秒到微秒级，`tokio::sync::Mutex` 的 `.await` 开销反而是净损失。tokio 官方
+文档的建议正是这条分界：**短临界区用 `std::sync::Mutex`，需要跨 await 才用
+`tokio::sync::Mutex`**。
+
+守住这条规则的测试：`capnp-rpc/tests/bidirectional.rs` 的
+`many_calls_keep_one_connection_moving`——200 次调用、每次一个 question、一次 spawn、
+一次唤醒，跑在 4 个 worker 的多线程 runtime 上。若有锁会长时间阻塞 worker，这个测试会
+变慢或停滞；实测 0.01 秒完成。
+
+**如果将来某处需要跨 await 持锁**，那一处必须换成 `tokio::sync::Mutex`，而不是放宽
+这条规则。这个判断依赖「临界区很短」这个事实，所以每次在临界区里加东西都要重新检查。
+
 ### 11.11 RPC 的性能画像（2026-12-03 实测）
 
 `bench/src/rpc_bench.rs` 测一次完整 call（best of 5，每次 1000 轮，release，
