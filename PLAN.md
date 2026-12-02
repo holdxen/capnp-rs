@@ -1139,6 +1139,24 @@ list 那五处缺陷（§11.10.5）的根因是一条没有写下来的规则：
 读路径早有 `nesting_limit_bounds_pointer_chains` 一类测试，但 **copy 的多层 struct
 嵌套从未被测过**——而 copy 是 RPC 回传结果与 `unimplemented` 回显的必经路径。
 
+### 11.10.10 packed 编码的交叉验证
+
+packed 编码有自己的 writer 与 reader，往返测试抓不住**两边一致地错**：如果 tag 布局
+理解反了，编码解码仍然自洽，每一条测试都会通过。
+
+现在有一份来自参考实现的真实字节：`capnp convert json:binary` 与 `binary:packed`
+对同一条消息的输出。测试做两件事：
+
+1. **解**：`read_message_bytes` 解出的结果必须逐字节等于 `capnp convert packed:binary`
+   的输出——即参考实现自己对同一份 packed 字节的解码。
+2. **编**：把解出的字节再打包，必须逐字节等于参考实现打包的那 27 字节。这一条比第
+   一条严：不同的 tag 选择也能解出同样结果，只有真的「选同一组 tag」才会字节相同。
+
+写这个测试的过程本身值得记：第一版我把 `json:binary` 的输出当成这条消息的 binary
+写进常量，测试失败，看起来像解包 bug。实际是 `json:binary` 与 `packed:binary` 对
+**同一个 JSON** 产生了不同的消息（段长 3 vs 6 words）——我拿错了一份 reference。
+用 `cmp` 确认两个方向的 C++ 输出彼此一致后，才发现是常量错了、实现是对的。
+
 ### 11.10.9 协议层级的对照表（照原文核过）
 
 「哪些消息属于哪一层」之前是凭记忆写的，其中一处错了：`Join` 是 **level 4**，不是
