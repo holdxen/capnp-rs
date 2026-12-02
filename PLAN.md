@@ -1091,6 +1091,24 @@ RPC 层，从不进入 `capnp`。
 primitive（走另一条分支），要么根本没有 `List(Text)`/`List(List)`/`List(Struct)` 字段。
 **生成器的覆盖缺口和 schema 的形状缺口重合时，两侧的测试都不会报错。**
 
+### 11.6.3 形状覆盖（第二轮）：typed list 与默认值 union 又找出三处
+
+把 schema 扩到 `List(Text)` / `List(Data)` / `List(Enum)` / `List(UInt32)` 与「成员带
+非零默认值的 union」之后，又找出三处：
+
+| 问题 | 性质 |
+|---|---|
+| `element_size_of` 把 `Type::Enum` 归到 `ElementSize::Pointer` | 生成器：`List(Enum)` 的 `init_list` 分配指针大小的元素，2 字节写入 `NotAList`；`EnumList::new` 又拒绝这个形状 |
+| 生成的枚举没有 `TryFrom<u16>` | 生成器：`EnumList::get<T>` 要求它，于是**对生成的枚举类型根本不可用**——方法存在、没有类型能满足 |
+| `List(Text)` / `List(Data)` 的元素是指针，`init_*` 只给 `ListBody`，无写入入口 | 运行时 API 缺口：新增 `set_pointer_list_text` / `set_pointer_list_data` |
+
+第一处是最隐蔽的：enum 在**字段**里是 u16（`get_u16`），在**列表元素**里也是 u16，但
+`element_size_of` 把它和 struct/interface/text/data 一起归为指针。两个位置的宽度不同，
+而生成器只在 list 那一侧读错了。
+
+第二处的形状值得记：生成器产出的类型不满足运行时 API 的 trait 约束。这类缺口在「生成
+代码能编译」的测试里看不出来——因为那个测试从不调用 `EnumList::get`。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是

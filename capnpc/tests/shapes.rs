@@ -41,7 +41,7 @@ mod tests {
     #[test]
     fn scalars_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(4, 6).unwrap();
+        let root = builder.init_root_struct(5, 11).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_u8_field(200).unwrap();
         shapes.set_i32_field(-7).unwrap();
@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn non_zero_defaults_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(4, 6).unwrap();
+        let root = builder.init_root_struct(5, 11).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_u16_default(0).unwrap();
         shapes.set_i64_default(0).unwrap();
@@ -95,7 +95,7 @@ mod tests {
 
         // And an untouched message must report the defaults, not zero.
         let fresh = Builder::new_default();
-        let root = fresh.init_root_struct(4, 6).unwrap();
+        let root = fresh.init_root_struct(5, 11).unwrap();
         let empty = super::shapes_capnp::shapes::Builder { builder: root };
         // Leave everything unset.
         let _ = empty;
@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn a_group_shares_the_parent_storage() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(4, 6).unwrap();
+        let root = builder.init_root_struct(5, 11).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let details = shapes.reborrow_details();
         details.set_count(42).unwrap();
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn struct_and_nested_lists_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(4, 6).unwrap();
+        let root = builder.init_root_struct(5, 11).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
 
         let children = shapes.init_children(3).unwrap();
@@ -227,11 +227,158 @@ mod tests {
         }
     }
 
+    /// A list of text, a list of data and a list of enums: each has its own reader
+    /// type, and each element is a pointer or a widened primitive.
+    #[test]
+    fn typed_lists_round_trip() {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(5, 11).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+
+        // `List(Text)`: each element is a pointer to a byte list.
+        let names = shapes.init_names(2).unwrap();
+        shapes.builder.set_pointer_list_text(names, 0, "first").unwrap();
+        shapes.builder.set_pointer_list_text(names, 1, "second").unwrap();
+
+        // `List(Data)`: the same shape, without a NUL terminator.
+        let blobs = shapes.init_blobs(2).unwrap();
+        shapes.builder.set_pointer_list_data(blobs, 0, &[1, 2, 3]).unwrap();
+        shapes.builder.set_pointer_list_data(blobs, 1, &[4]).unwrap();
+
+        // `List(Enum)`: a widened primitive, so the element write is a value write.
+        let kinds = shapes.init_kinds(2).unwrap();
+        for (index, kind) in [
+            super::shapes_capnp::shapes::kind::Kind::First,
+            super::shapes_capnp::shapes::kind::Kind::Second,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            shapes
+                .builder
+                .set_primitive_list_element(
+                    kinds,
+                    index,
+                    &u16::from(kind as u16).to_le_bytes(),
+                )
+                .unwrap();
+        }
+
+        // `List(UInt32)`: a plain primitive list.
+        let counts = shapes.init_counts(3).unwrap();
+        for (index, value) in [7u32, 8, 9].into_iter().enumerate() {
+            shapes
+                .builder
+                .set_primitive_list_element(counts, index, &value.to_le_bytes())
+                .unwrap();
+        }
+
+        let bytes = builder.to_bytes().unwrap();
+        let (reader, mut budget) = read(&bytes);
+        let root = reader.root(&mut budget).unwrap();
+        let shapes = super::shapes_capnp::shapes::Reader { reader: root };
+
+        let names = shapes.get_names(&mut budget).unwrap();
+        assert_eq!(names.len(), 2, "two names");
+        assert_eq!(names.get(0, &mut budget).unwrap(), b"first", "name 0");
+        assert_eq!(names.get(1, &mut budget).unwrap(), b"second", "name 1");
+
+        let blobs = shapes.get_blobs(&mut budget).unwrap();
+        assert_eq!(blobs.len(), 2, "two blobs");
+        assert_eq!(blobs.get(0, &mut budget).unwrap(), &[1, 2, 3], "blob 0");
+        assert_eq!(blobs.get(1, &mut budget).unwrap(), &[4], "blob 1");
+
+        let kinds = shapes.get_kinds(&mut budget).unwrap();
+        assert_eq!(kinds.len(), 2, "two kinds");
+        // `EnumList::get` decodes through the caller's `TryFrom<u16>`, so an unknown code
+        // is reported rather than defaulted.
+        let first: Result<super::shapes_capnp::shapes::kind::Kind, _> = kinds.get(0);
+        assert_eq!(
+            first.unwrap(),
+            super::shapes_capnp::shapes::kind::Kind::First,
+            "kind 0"
+        );
+        let second: Result<super::shapes_capnp::shapes::kind::Kind, _> = kinds.get(1);
+        assert_eq!(
+            second.unwrap(),
+            super::shapes_capnp::shapes::kind::Kind::Second,
+            "kind 1"
+        );
+
+        let counts = shapes.get_counts(&mut budget).unwrap();
+        assert_eq!(counts.element_count, 3, "three counts");
+        for (index, want) in [7u32, 8, 9].into_iter().enumerate() {
+            let got = ::capnp::wire::list::element_bytes(counts, index, &reader).unwrap();
+            assert_eq!(
+                u32::from_le_bytes(got.try_into().expect("4 bytes")),
+                want,
+                "count {index}"
+            );
+        }
+    }
+
+    /// Union members carry non-zero defaults, so a write exercises both the discriminant
+    /// and the `value XOR default` mask at once. Getting either wrong reads back as a
+    /// different member or a different value.
+    #[test]
+    fn defaulted_union_members_round_trip() {
+        for (which, kind) in [
+            (0u16, "plain"),
+            (1, "flag"),
+            (2, "note"),
+            (3, "missing"),
+        ] {
+            let builder = Builder::new_default();
+            let root = builder.init_root_struct(5, 11).unwrap();
+            let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+            let choice = shapes.reborrow_choice();
+
+            match which {
+                0 => choice.set_plain(0).unwrap(),
+                1 => choice.set_flag(false).unwrap(),
+                2 => choice.set_note("changed").unwrap(),
+                _ => choice.set_which(
+                    super::shapes_capnp::shapes::choice::ChoiceWhich::Missing,
+                )
+                .unwrap(),
+            }
+            let bytes = builder.to_bytes().unwrap();
+
+            let (reader, mut budget) = read(&bytes);
+            let root = reader.root(&mut budget).unwrap();
+            let shapes = super::shapes_capnp::shapes::Reader { reader: root };
+            let choice = shapes.get_choice();
+            use super::shapes_capnp::shapes::choice::ChoiceWhich;
+            assert_eq!(
+                choice.which(),
+                Some(match which {
+                    0 => ChoiceWhich::Plain,
+                    1 => ChoiceWhich::Flag,
+                    2 => ChoiceWhich::Note,
+                    _ => ChoiceWhich::Missing,
+                }),
+                "{kind} selects its member"
+            );
+            match which {
+                // 500 is the default, so writing 0 must read back 0 rather than 500.
+                0 => assert_eq!(choice.get_plain(), 0, "plain: 0 against a default of 500"),
+                // The default is `true`, so writing `false` must read back false.
+                1 => assert!(!choice.get_flag(), "flag: false against a default of true"),
+                2 => assert_eq!(
+                    choice.get_note(&mut budget).unwrap(),
+                    b"changed",
+                    "note: text against a default"
+                ),
+                _ => {}
+            }
+        }
+    }
+
     /// An interface field is a capability table index, not a pointer to follow.
     #[test]
     fn an_interface_field_round_trips_its_index() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(4, 6).unwrap();
+        let root = builder.init_root_struct(5, 11).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_target(0).unwrap();
         let bytes = builder.to_bytes().unwrap();

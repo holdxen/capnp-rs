@@ -31,8 +31,29 @@ struct Shapes {
   children @12 :List(Child);
   matrix @13 :List(List(UInt32));
 
+  # The typed list views: each of these has its own reader type, and the getter that
+  # refers to it had never been generated into a crate that depends only on `capnp`.
+  names @15 :List(Text);
+  blobs @16 :List(Data);
+  kinds @17 :List(Kind);
+  counts @18 :List(UInt32);
+
+  # A union whose members have non-zero defaults. `value XOR default` and the union
+  # discriminant meet here: both a masked write and a selection.
+  choice :union {
+    plain @19 :UInt16 = 500;
+    flag @20 :Bool = true;
+    note @21 :Text = "none";
+    missing @22 :Void;
+  }
+
   # An interface field: the wire carries a capability table index.
   target @14 :Target;
+
+  enum Kind {
+    first @0;
+    second @1;
+  }
 
   struct Child {
     id @0 :UInt32;

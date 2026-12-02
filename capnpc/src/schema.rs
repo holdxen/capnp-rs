@@ -666,12 +666,14 @@ pub fn element_size_of(ty: &Type) -> Option<ElementSize> {
             64 => Some(ElementSize::EightBytes),
             _ => None,
         },
-        Type::Struct(_)
-        | Type::Enum(_)
-        | Type::Interface(_)
-        | Type::List(_)
-        | Type::Text
-        | Type::Data => Some(ElementSize::Pointer),
+        // An enum's wire type is a 16-bit code, so a list of them is a list of 16-bit
+        // elements — not pointers. Grouping it with the pointer-element types (as this
+        // did) makes `init_list` allocate pointer-sized elements that a 2-byte write
+        // cannot address, and makes `EnumList::new` reject the list it just built.
+        Type::Enum(_) => Some(ElementSize::TwoBytes),
+        Type::Struct(_) | Type::Interface(_) | Type::List(_) | Type::Text | Type::Data => {
+            Some(ElementSize::Pointer)
+        }
         Type::Unsupported(_) => None,
     }
 }

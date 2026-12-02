@@ -405,6 +405,85 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         })
     }
 
+    /// Writes `text` to element `index` of a pointer-element list.
+    ///
+    /// ## Why this is separate from `set_primitive_list_element`
+    ///
+    /// A `List(Text)` element is a pointer, not a value: writing it means allocating a
+    /// byte list and pointing at it. That is a different operation from a primitive
+    /// element's in-place byte write, and a primitive setter that accepted pointers
+    /// would have to know every pointer target's shape.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when `list` is not a pointer-element list.
+    /// - [`Error::OutOfBounds`] when `index` is past the list.
+    pub fn set_pointer_list_text(
+        &self,
+        list: crate::wire::ListBody,
+        index: usize,
+        text: &str,
+    ) -> Result<()> {
+        let ptr_word = Self::pointer_list_slot(&list, index)?;
+        let count = text.len() + 1; // include NUL
+        let words = count.div_ceil(BYTES_PER_WORD);
+        let body_start = self.arena.reserve(self.segment_id, words)?;
+        self.write_pointer(
+            ptr_word,
+            ptr_word,
+            body_start,
+            Kind::List,
+            (crate::wire::ElementSize::Byte as u32)
+                | (u32::try_from(count).map_err(|_| Error::OutOfBounds)? << 3),
+        )?;
+        let byte_start = body_start * BYTES_PER_WORD;
+        self.arena
+            .write_bytes_at(self.segment_id, byte_start, text.as_bytes())
+    }
+
+    /// Writes `bytes` to element `index` of a pointer-element list as a byte list.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when `list` is not a pointer-element list.
+    /// - [`Error::OutOfBounds`] when `index` is past the list.
+    pub fn set_pointer_list_data(
+        &self,
+        list: crate::wire::ListBody,
+        index: usize,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let ptr_word = Self::pointer_list_slot(&list, index)?;
+        // A byte list's element count is its byte count; unlike text there is no NUL.
+        let count = bytes.len();
+        let words = count.div_ceil(BYTES_PER_WORD);
+        let body_start = self.arena.reserve(self.segment_id, words)?;
+        self.write_pointer(
+            ptr_word,
+            ptr_word,
+            body_start,
+            Kind::List,
+            (crate::wire::ElementSize::Byte as u32)
+                | (u32::try_from(count).map_err(|_| Error::OutOfBounds)? << 3),
+        )?;
+        let byte_start = body_start * BYTES_PER_WORD;
+        self.arena
+            .write_bytes_at(self.segment_id, byte_start, bytes)
+    }
+
+    /// The word index of element `index` in a pointer-element list.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when `list` is not a pointer-element list.
+    /// - [`Error::OutOfBounds`] when `index` is past the list.
+    fn pointer_list_slot(list: &crate::wire::ListBody, index: usize) -> Result<usize> {
+        if list.element_size != crate::wire::ElementSize::Pointer {
+            return Err(Error::NotAList);
+        }
+        if index >= list.element_count {
+            return Err(Error::OutOfBounds);
+        }
+        list.word_index.checked_add(index).ok_or(Error::OutOfBounds)
+    }
+
     /// Writes `bytes` to element `index` of a primitive list.
     ///
     /// ## Why a byte slice rather than a typed setter

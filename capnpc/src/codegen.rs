@@ -849,6 +849,20 @@ fn write_enum(out: &mut String, node: &Node, path: &[String]) {
     let _ = writeln!(out, "        }}");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "}}");
+    // `wire::EnumList::get` decodes through the caller's `TryFrom<u16>`, so a generated
+    // enum without this cannot be read from a list of enums at all: the method exists
+    // and no generated type satisfies it.
+    let _ = writeln!(out);
+    let _ = writeln!(out, "impl ::core::convert::TryFrom<u16> for {name} {{");
+    let _ = writeln!(out, "    type Error = u16;");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "    fn try_from(code: u16) -> ::core::result::Result<Self, u16> {{"
+    );
+    let _ = writeln!(out, "        Self::from_code(code).ok_or(code)");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
 }
 
 /// `PhoneNumber` -> `PhoneNumber`, `some_value` -> `SomeValue`.
