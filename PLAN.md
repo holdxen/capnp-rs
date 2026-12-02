@@ -1382,6 +1382,40 @@ let describing = if describing.kind() == Kind::Far {
 被 `count == 0` 拒绝，用 `saturating` 得 `u32::MAX` 被上限拒绝——两条路都拒绝，
 选哪个都不影响可观测行为。
 
+### 11.6.13 反向检查（第五轮）：算术与预算，产出低但确认了一条 32 位限制
+
+上轮判断剩余模块的变异产出会低。这轮验证了，结果符合预期——但也确认了一个本地测不到
+的真实限制。
+
+| 还原 | 结果 |
+|---|---|
+| `round_bits_up_to_words` 用 `/` 而非 `div_ceil` | CAUGHT |
+| `charge` 用 `saturating_sub` 而非 `checked_sub` | CAUGHT |
+| `descend` 去掉嵌套上限检查 | CAUGHT |
+| `ElementSize::Bit` 的位宽 | CAUGHT |
+| `ElementSize::Pointer` 的位宽 | CAUGHT |
+| `charge_amplified` 的 `usize::try_from` | **64 位等价，32 位不等价** |
+
+**最后一条是这一轮唯一的实质发现**。在 `aarch64` 上 `usize::try_from(u64)` 永不失败，
+所以把 `try_from` 换成 `as` 不改变任何可观测行为，变异测试报 MISSED 是正确的。但在
+**32 位**上二者截然不同：`as` 会把一个恶意的 2^32 元素 void 列表截断成小数值，几乎
+不消耗预算——而这正是 `Budget` 存在的原因（§11.6.9 的放大攻击防护）。
+
+项目同时瞄准两种字宽（§5.3），但本地无法运行 32 位测试：`i686-unknown-linux-gnu` 目标
+可以**编译**（`cargo check --target i686-unknown-linux-gnu` 通过），却无法链接——
+macOS 上 `ld` 不认 `--as-needed`、`--eh-frame-hdr` 等 GNU 选项。所以 32 位语义只能靠
+注释与本轮的记录来保证，不能靠测试。
+
+这一条已写进 `charge_amplified` 的文档注释，说明为何用易错形式而非 `as`，并指出变异
+测试报 MISSED 正是这个原因。
+
+**顺带**：`round_bytes_up_to_words` 原本就有边界测试（含 `usize::MAX` 饱和），所以它
+的变异不是缺口——它是通过 `round_bits_up_to_words` 实现的，后者已被覆盖。
+
+**结论**：五轮共约 45 个变异，抓出 13 处缺失覆盖与 4 个等价变异。继续对算术层做变异
+的边际收益已接近零；若要继续，方向应转向 `capnp-rpc`（连接状态机、表管理），那里还
+没做过系统的变异检查。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是

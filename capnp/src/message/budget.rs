@@ -78,6 +78,15 @@ impl Budget {
     ///
     /// # Errors
     /// Returns [`Error::LimitExceeded`] when the count exceeds the remaining budget.
+    ///
+    /// ## Why the conversion is fallible
+    ///
+    /// On a 64-bit target `usize::try_from(u64)` never fails, so `count as usize` would
+    /// be indistinguishable here and the mutation sweep reports this line as uncaught.
+    /// On a 32-bit target it is the whole point: `as` would truncate a hostile
+    /// 2^32-element void list to a small number and charge almost nothing, where
+    /// `try_from` refuses it. The project targets both widths (§5.3), so the fallible
+    /// form stays even though only one of them can demonstrate it.
     pub fn charge_amplified(&mut self, count: u64) -> Result<()> {
         let count = usize::try_from(count).map_err(|_| Error::LimitExceeded)?;
         self.charge(count)
