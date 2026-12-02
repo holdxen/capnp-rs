@@ -751,7 +751,7 @@ pub fn get_params(self, budget: &mut Budget) -> Result<payload::Reader<'a>> { ..
 | union 判别式读取 | ✅ |
 | 动态与静态一致性验证 | ✅ |
 | 生成的代码产出 schema 描述 | ⬜ 反射只有手写 schema 可用，生成代码不带 `StructSchema` |
-| `dynamic_list`（逐元素动态读） | ⬜ `Value::List` 只给长度与元素尺寸 |
+| `dynamic_list`（逐元素动态读） | ✅ `ListValue` 持有 body + message，`get(index, budget)` 按 schema 解释元素；struct / primitive / text / data / 嵌套列表 / bool 均覆盖 |
 | 泛型 schema 的精确相等 | ⬜ 有意不做，见 §10.1 |
 
 ### 10.1 设计取舍：`&'static` 表，不引入注册表
@@ -1063,7 +1063,7 @@ RPC 特有的，而是任何 schema 都会遇到：
 | P3 恶意输入 | ✅ | `malicious.rs` 15 个用例；`get_data_field_overflow` 论证为类型层面不可达 |
 | P4 写入路径 | ✅ | RefCell arena、三种分配器、canonicalize、跨消息 copy |
 | P5 代码生成 | ✅ | reader/builder/client/server + 插件，`schema.capnp` 与 `calculator.capnp` 均 `-D warnings` 编译 |
-| P6 运行时反射 | ⚠️ 部分 | `StructSchema`/`DynamicStruct` 可用；生成代码不产出 schema 描述，`dynamic_list` 缺 |
+| P6 运行时反射 | ⚠️ 部分 | `StructSchema`/`DynamicStruct`/`ListValue` 可用；生成代码不产出 schema 描述 |
 | P7 异步 I/O | ✅ | `read_message_bytes` 分阶段读、`write_queue` 无原子、packed 双向互通 |
 | P8 RPC | ⚠️ level 1 | bootstrap/call/return/finish/release、pipelining（含 transform）、双向 capability、TCP、任务集；`Disembargo`/`Provide`/`Accept`/`Join` 回显 unimplemented |
 | P9 稳定化 | ✅ | 混合读 1.06x、`no_std+alloc`、纯 `no_alloc` 读侧、文档零警告、打包验证到发布顺序 |

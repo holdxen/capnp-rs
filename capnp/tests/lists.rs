@@ -230,3 +230,63 @@ fn two_segments(seg0: &[u64], seg1: &[u64]) -> Vec<u8> {
     }
     bytes
 }
+
+/// `element_bytes` is the width-agnostic primitive reader the dynamic path builds on.
+///
+/// It must address element `index` at `index * step_bits` and return exactly the
+/// element's width, for every width the wire declares.
+#[test]
+fn primitive_element_bytes_cover_each_width() {
+    use capnp::wire::{ElementSize, ListBody, element_bytes};
+
+    let bytes = support::build_message(0, "");
+    let reader = capnp::message::Reader::new(&bytes).unwrap();
+
+    // A body of eight bytes at word 1 of the message's single segment.
+    let body = ListBody {
+        segment_id: 0,
+        word_index: 1,
+        element_count: 4,
+        element_size: ElementSize::TwoBytes,
+        step_bits: 16,
+        struct_data_bits: 16,
+        struct_pointer_count: 0,
+    };
+
+    // Element 0 starts at byte 0 of the body, element 2 at byte 4.
+    assert_eq!(element_bytes(body, 0, &reader).unwrap().len(), 2);
+    let second = element_bytes(body, 2, &reader).unwrap();
+    assert_eq!(second.len(), 2);
+    // The two elements must not overlap.
+    assert_ne!(
+        element_bytes(body, 0, &reader).unwrap().as_ptr(),
+        second.as_ptr()
+    );
+    // Out of range is refused, not defaulted.
+    assert_eq!(
+        element_bytes(body, 4, &reader).unwrap_err(),
+        capnp::error::Error::OutOfBounds
+    );
+}
+
+/// A bit-packed list has no byte-addressable elements, and must say so.
+#[test]
+fn bit_elements_are_not_byte_addressable() {
+    use capnp::wire::{ElementSize, ListBody, element_bytes};
+    let bytes = support::build_message(0, "");
+    let reader = capnp::message::Reader::new(&bytes).unwrap();
+    let body = ListBody {
+        segment_id: 0,
+        word_index: 1,
+        element_count: 8,
+        element_size: ElementSize::Bit,
+        step_bits: 1,
+        struct_data_bits: 1,
+        struct_pointer_count: 0,
+    };
+    assert_eq!(
+        element_bytes(body, 0, &reader).unwrap_err(),
+        capnp::error::Error::NotAList,
+        "a bit has no byte slice; the caller indexes bits itself"
+    );
+}

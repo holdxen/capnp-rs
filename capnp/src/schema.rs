@@ -173,16 +173,143 @@ pub enum Value<'a> {
     /// A nested struct, read dynamically.
     Struct(DynamicStruct<'a>),
     /// A list, left as the resolved shape rather than decoded element by element.
-    List(ListValue),
+    List(ListValue<'a>),
 }
 
 /// A list seen through the dynamic API.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ListValue {
+///
+/// Holds the resolved body and the message, so elements are read on demand rather than
+/// decoded up front: a list the caller only measures costs nothing more than the
+/// pointer follow that produced it.
+#[derive(Clone, Copy, Debug)]
+pub struct ListValue<'a> {
+    list: crate::wire::ListBody,
+    msg: &'a Reader<'a>,
+    /// The element type the schema declared, which decides how bytes are interpreted.
+    element: &'static Type,
+}
+
+impl<'a> ListValue<'a> {
     /// Number of elements.
-    pub len: usize,
-    /// Element size code.
-    pub element_size: ElementSize,
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.list.element_count
+    }
+
+    /// Whether the list is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.list.element_count == 0
+    }
+
+    /// The element size code, as the wire declared it.
+    #[must_use]
+    pub const fn element_size(&self) -> ElementSize {
+        self.list.element_size
+    }
+
+    /// Reads element `index`.
+    ///
+    /// # Errors
+    /// - [`Error::OutOfBounds`] when the index is out of range.
+    /// - [`Error::NotAList`] when the element layout does not match the declared type,
+    ///   which a schema-evolution mismatch can cause.
+    pub fn get(&self, index: usize, budget: &mut Budget) -> Result<Value<'a>> {
+        read_element(self.list, self.element, index, self.msg, budget)
+    }
+}
+
+/// Reads one element of `list` as the declared `element` type.
+fn read_element<'a>(
+    list: crate::wire::ListBody,
+    element: &'static Type,
+    index: usize,
+    msg: &'a Reader<'a>,
+    budget: &mut Budget,
+) -> Result<Value<'a>> {
+    match element {
+        Type::Void => Ok(Value::Void),
+        Type::Bool => {
+            // Bits are packed, so a boolean element is addressed by bit index rather
+            // than by the byte slice `element_bytes` returns.
+            if index >= list.element_count {
+                return Err(Error::OutOfBounds);
+            }
+            let bit = u64::try_from(index)
+                .ok()
+                .and_then(|i| i.checked_mul(u64::from(list.step_bits)))
+                .ok_or(Error::OutOfBounds)?;
+            let byte_offset = usize::try_from(bit / 8).map_err(|_| Error::OutOfBounds)?;
+            let start = list
+                .word_index
+                .checked_mul(crate::wire::BYTES_PER_WORD)
+                .and_then(|w| w.checked_add(byte_offset))
+                .ok_or(Error::OutOfBounds)?;
+            let byte = *msg
+                .segment(list.segment_id)?
+                .get(start)
+                .ok_or(Error::OutOfBounds)?;
+            Ok(Value::Bool(byte & (1 << (bit % 8)) != 0))
+        }
+        Type::UInt(w) | Type::Int(w) => {
+            let bytes = crate::wire::element_bytes(list, index, msg)?;
+            Ok(match (element, *w) {
+                (Type::UInt(8), 8) => Value::UInt(u64::from(bytes[0])),
+                (Type::UInt(16), 16) => Value::UInt(u64::from(u16::from_le_bytes(
+                    bytes.try_into().map_err(|_| Error::NotAList)?,
+                ))),
+                (Type::UInt(32), 32) => Value::UInt(u64::from(u32::from_le_bytes(
+                    bytes.try_into().map_err(|_| Error::NotAList)?,
+                ))),
+                (Type::UInt(_), _) => Value::UInt(u64::from_le_bytes(
+                    bytes.try_into().map_err(|_| Error::NotAList)?,
+                )),
+                (Type::Int(8), 8) => Value::Int(i64::from(bytes[0].cast_signed())),
+                (Type::Int(16), 16) => Value::Int(i64::from(i16::from_le_bytes(
+                    bytes.try_into().map_err(|_| Error::NotAList)?,
+                ))),
+                (Type::Int(32), 32) => Value::Int(i64::from(i32::from_le_bytes(
+                    bytes.try_into().map_err(|_| Error::NotAList)?,
+                ))),
+                (Type::Int(_), _) => Value::Int(i64::from_le_bytes(
+                    bytes.try_into().map_err(|_| Error::NotAList)?,
+                )),
+                // A width the schema declared but this match does not handle: refuse
+                // rather than interpret the bytes with the wrong width.
+                _ => return Err(Error::NotAList),
+            })
+        }
+        Type::Float(w) => {
+            let bytes = crate::wire::element_bytes(list, index, msg)?;
+            Ok(Value::Float(if *w == 32 {
+                f64::from(f32::from_le_bytes(
+                    bytes.try_into().map_err(|_| Error::NotAList)?,
+                ))
+            } else {
+                f64::from_le_bytes(bytes.try_into().map_err(|_| Error::NotAList)?)
+            }))
+        }
+        Type::Text => {
+            let text = crate::wire::TextList::new(list, msg)?.get(index, budget)?;
+            Ok(Value::Text(text))
+        }
+        Type::Data => {
+            let data = crate::wire::DataList::new(list, msg)?.get(index, budget)?;
+            Ok(Value::Data(data))
+        }
+        Type::Struct(schema) => {
+            let inner = crate::wire::StructList::new(list, msg)?.get(index, budget)?;
+            Ok(Value::Struct(DynamicStruct::new(inner, schema)))
+        }
+        Type::List(inner) => {
+            let nested = crate::wire::ListList::new(list, msg)?.get(index, budget)?;
+            Ok(Value::List(ListValue {
+                list: nested,
+                msg,
+                element: inner,
+            }))
+        }
+    }
 }
 
 /// A dynamically-typed view of a struct.
@@ -289,12 +416,13 @@ impl<'a> DynamicStruct<'a> {
                 let inner = self.reader.get_struct(offset, &mut budget)?;
                 Ok(Value::Struct(DynamicStruct::new(inner, schema)))
             }
-            Type::List(_) => {
+            Type::List(element) => {
                 let mut budget = Budget::new(usize::MAX);
                 let list = self.reader.get_primitive_list(offset, &mut budget)?;
                 Ok(Value::List(ListValue {
-                    len: list.element_count,
-                    element_size: list.element_size,
+                    list,
+                    msg: self.reader.message(),
+                    element,
                 }))
             }
         }

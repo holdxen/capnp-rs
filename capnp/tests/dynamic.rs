@@ -264,3 +264,103 @@ fn dynamic_struct_is_send_and_sync() {
     assert_send_sync::<schema::StructSchema>();
     assert_send_sync::<Budget>();
 }
+
+/// A schema with list fields, so the dynamic reader has to interpret elements rather
+/// than just report their count.
+///
+/// ```capnp
+/// struct Lists {
+///   items @0 :List(Item);
+/// }
+/// struct Item { value @0 :UInt16; }
+/// ```
+mod lists {
+    use super::{Budget, Builder, Field, Reader, StructSchema, Type, Value, schema};
+
+    static ITEM_FIELDS: &[Field] = &[Field {
+        name: "value",
+        offset: 0,
+        ty: Type::UInt(16),
+        discriminant: None,
+    }];
+
+    static ITEM_SCHEMA: StructSchema = StructSchema {
+        name: "Item",
+        data_words: 1,
+        pointer_count: 0,
+        discriminant_offset: None,
+        fields: ITEM_FIELDS,
+    };
+
+    static ITEM_TYPE: Type = Type::Struct(&ITEM_SCHEMA);
+    static ITEM_LIST_TYPE: Type = Type::List(&ITEM_TYPE);
+
+    static LIST_FIELDS: &[Field] = &[Field {
+        name: "items",
+        offset: 0,
+        ty: ITEM_LIST_TYPE,
+        discriminant: None,
+    }];
+
+    static LISTS_SCHEMA: StructSchema = StructSchema {
+        name: "Lists",
+        data_words: 0,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: LIST_FIELDS,
+    };
+
+    /// A message holding two items, values 11 and 22.
+    fn build() -> Vec<u8> {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(0, 1).unwrap();
+        let items = root.init_struct_list(0, 2, 1, 0).unwrap();
+        for (index, value) in [11u16, 22].into_iter().enumerate() {
+            let item = root.get_struct_element(items, index).unwrap();
+            item.set_u32(0, u32::from(value)).unwrap();
+        }
+        builder.to_bytes().unwrap()
+    }
+
+    /// A struct list's elements are read one at a time through their own schema.
+    #[test]
+    fn a_struct_list_is_readable_element_by_element() {
+        let bytes = build();
+        let reader = Reader::new(&bytes).unwrap();
+        let mut budget = Budget::new(256);
+        let root = schema::read_root(&reader, &LISTS_SCHEMA, &mut budget).unwrap();
+
+        let Value::List(list) = root.get("items").unwrap() else {
+            panic!("items is a list");
+        };
+        assert_eq!(list.len(), 2, "the dynamic list agrees on its length");
+
+        let Value::Struct(first) = list.get(0, &mut budget).unwrap() else {
+            panic!("an item is a struct");
+        };
+        assert!(
+            matches!(first.get("value").unwrap(), Value::UInt(11)),
+            "element 0 is read through its own schema"
+        );
+        let Value::Struct(second) = list.get(1, &mut budget).unwrap() else {
+            panic!("an item is a struct");
+        };
+        assert!(matches!(second.get("value").unwrap(), Value::UInt(22)));
+    }
+
+    /// An out-of-range index is an error, not a default.
+    #[test]
+    fn a_list_index_past_the_end_is_refused() {
+        let bytes = build();
+        let reader = Reader::new(&bytes).unwrap();
+        let mut budget = Budget::new(256);
+        let root = schema::read_root(&reader, &LISTS_SCHEMA, &mut budget).unwrap();
+        let Value::List(list) = root.get("items").unwrap() else {
+            panic!("items is a list");
+        };
+        assert!(matches!(
+            list.get(5, &mut budget),
+            Err(capnp::error::Error::OutOfBounds)
+        ));
+    }
+}

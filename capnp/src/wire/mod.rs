@@ -18,7 +18,7 @@ pub use element::{
     BITS_PER_WORD, BITS_PER_WORD_U32, BITS_PER_WORD_U64, BYTES_PER_WORD, ElementSize,
     round_bytes_up_to_words,
 };
-pub use list::{Expected, ListBody, as_byte_slice, as_list, check_expected};
+pub use list::{Expected, ListBody, as_byte_slice, as_list, check_expected, element_bytes};
 pub use list_types::{AnyPointerList, DataList, EnumList, ListList, TextList};
 pub use pointer::{Kind, Pointer, body_word_index};
 pub use primitive::Primitive;

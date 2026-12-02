@@ -250,6 +250,57 @@ pub fn get_u8(list: ListBody, index: usize, msg: &Reader<'_>) -> Result<u8> {
         .ok_or(Error::OutOfBounds)
 }
 
+/// Reads element `index` of a primitive list as its little-endian bytes.
+///
+/// Returning the bytes rather than a typed value lets one helper serve every width:
+/// the caller knows its element type and converts, while the addressing rule — element
+/// `index` sits at `index * step_bits` from the body start — lives in one place.
+///
+/// # Errors
+/// - [`Error::NotAList`] when the elements are pointers or inline-composite structs,
+///   which have no primitive byte representation.
+/// - [`Error::OutOfBounds`] when the index is out of range or the element leaves its
+///   segment.
+pub fn element_bytes<'a>(
+    list: ListBody,
+    index: usize,
+    msg: &Reader<'a>,
+) -> Result<&'a [u8]> {
+    if !matches!(
+        list.element_size,
+        ElementSize::Bit
+            | ElementSize::Byte
+            | ElementSize::TwoBytes
+            | ElementSize::FourBytes
+            | ElementSize::EightBytes
+            | ElementSize::Void
+    ) {
+        return Err(Error::NotAList);
+    }
+    if index >= list.element_count {
+        return Err(Error::OutOfBounds);
+    }
+    let width_bits = u64::from(list.step_bits);
+    let offset_bits = width_bits
+        .checked_mul(u64::try_from(index).map_err(|_| Error::OutOfBounds)?)
+        .ok_or(Error::OutOfBounds)?;
+    // A sub-byte element (a `Bit`) has no byte slice; the caller indexes bits itself.
+    if width_bits < 8 || offset_bits % 8 != 0 {
+        return Err(Error::NotAList);
+    }
+    let byte_offset = usize::try_from(offset_bits / 8).map_err(|_| Error::OutOfBounds)?;
+    let width = usize::try_from(width_bits / 8).map_err(|_| Error::OutOfBounds)?;
+    let start = list
+        .word_index
+        .checked_mul(BYTES_PER_WORD)
+        .and_then(|w| w.checked_add(byte_offset))
+        .ok_or(Error::OutOfBounds)?;
+    let end = start.checked_add(width).ok_or(Error::OutOfBounds)?;
+    msg.segment(list.segment_id)?
+        .get(start..end)
+        .ok_or(Error::OutOfBounds)
+}
+
 /// Returns the whole byte tail of a byte-sized list, for text/data access.
 ///
 /// The returned slice borrows the *segment bytes*, not the `Reader`, so it lives as
