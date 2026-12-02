@@ -19,6 +19,7 @@ pub const BITS_PER_WORD: usize = 64;
 
 pub mod error;
 pub mod message;
+pub mod schema;
 pub mod wire;
 
 #[cfg(feature = "std")]

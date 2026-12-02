@@ -91,6 +91,44 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         self.set_data_field::<2>(field_index, value.to_le_bytes())
     }
 
+    /// Writes a 32-bit float data field.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field lies outside the data section.
+    pub fn set_f32(&self, field_index: usize, value: f32) -> Result<()> {
+        self.set_data_field::<4>(field_index, value.to_le_bytes())
+    }
+
+    /// Writes a 64-bit float data field.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field lies outside the data section.
+    pub fn set_f64(&self, field_index: usize, value: f64) -> Result<()> {
+        self.set_data_field::<8>(field_index, value.to_le_bytes())
+    }
+
+    /// Writes pointer field `i` as a data blob.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field index is out of range.
+    pub fn set_data(&self, i: usize, bytes: &[u8]) -> Result<()> {
+        let ptr_word = self.pointer_word(i).ok_or(Error::OutOfBounds)?;
+        let count = bytes.len();
+        let words = count.div_ceil(BYTES_PER_WORD);
+        let body_start = self.arena.reserve(self.segment_id, words)?;
+        self.write_pointer(
+            ptr_word,
+            ptr_word,
+            body_start,
+            Kind::List,
+            (crate::wire::ElementSize::Byte as u32)
+                | (u32::try_from(count).map_err(|_| Error::OutOfBounds)? << 3),
+        )?;
+        let byte_start = body_start * BYTES_PER_WORD;
+        self.arena
+            .write_bytes_at(self.segment_id, byte_start, bytes)
+    }
+
     /// Reads back a 32-bit data field.
     ///
     /// # Errors

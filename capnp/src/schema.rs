@@ -1,0 +1,366 @@
+//! Runtime schema descriptions for dynamic access.
+//!
+//! A generated accessor knows its field offsets because they are baked into its code.
+//! Dynamic access needs the same information as *data*, so a message can be read by
+//! field name. This module supplies that description; [`super::dynamic`] uses it.
+//!
+//! The descriptions are plain `&'static` tables rather than anything registry-like:
+//! there is no global state, no `TypeId` lookup and no initialisation order to get
+//! wrong. A generated module can hand out a `&'static StructSchema` and a caller can
+//! hold as many as it likes.
+
+use crate::error::{Error, Result};
+use crate::message::{Budget, Reader, StructReader};
+use crate::wire::ElementSize;
+
+/// What a field's value looks like on the wire.
+#[derive(Clone, Copy, Debug)]
+pub enum Type {
+    /// No value.
+    Void,
+    /// One bit.
+    Bool,
+    /// An unsigned integer of the given width in bits.
+    UInt(u8),
+    /// A signed integer of the given width in bits.
+    Int(u8),
+    /// A 32- or 64-bit float.
+    Float(u8),
+    /// `Text`: a NUL-terminated byte list.
+    Text,
+    /// `Data`: an arbitrary byte list.
+    Data,
+    /// A list whose elements are described by the payload.
+    List(&'static Type),
+    /// A nested struct with the given schema.
+    Struct(&'static StructSchema),
+}
+
+impl PartialEq for Type {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            // Struct and list types compare by identity of their schema pointer: two
+            // distinct schemas describing the same shape are still distinct types here.
+            (Self::Struct(a), Self::Struct(b)) => core::ptr::eq(*a, *b),
+            (Self::List(a), Self::List(b)) => a == b,
+            // Payload-free variants: equal exactly when the variants match.
+            (Self::Void, Self::Void)
+            | (Self::Bool, Self::Bool)
+            | (Self::Text, Self::Text)
+            | (Self::Data, Self::Data) => true,
+            (Self::UInt(a), Self::UInt(b))
+            | (Self::Int(a), Self::Int(b))
+            | (Self::Float(a), Self::Float(b)) => *a == *b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Type {}
+
+impl Type {
+    /// The wire element size this type occupies inside the data section, or `None` for
+    /// pointer-valued types.
+    #[must_use]
+    pub fn data_bits(&self) -> Option<u32> {
+        match self {
+            Self::Void => Some(0),
+            Self::Bool => Some(1),
+            // Integer and float widths are both stored directly in bits.
+            Self::UInt(w) | Self::Int(w) | Self::Float(w) => Some(u32::from(*w)),
+            Self::Text | Self::Data | Self::List(_) | Self::Struct(_) => None,
+        }
+    }
+
+    /// Whether this type lives in the pointer section.
+    #[must_use]
+    pub fn is_pointer(&self) -> bool {
+        self.data_bits().is_none()
+    }
+
+    /// Element size a list of these values would use.
+    #[must_use]
+    pub fn element_size(&self) -> ElementSize {
+        match self {
+            Self::Void => ElementSize::Void,
+            Self::Bool => ElementSize::Bit,
+            Self::UInt(w) | Self::Int(w) => match *w {
+                8 => ElementSize::Byte,
+                16 => ElementSize::TwoBytes,
+                32 => ElementSize::FourBytes,
+                _ => ElementSize::EightBytes,
+            },
+            Self::Float(w) => match *w {
+                32 => ElementSize::FourBytes,
+                _ => ElementSize::EightBytes,
+            },
+            Self::Text | Self::Data | Self::List(_) | Self::Struct(_) => ElementSize::Pointer,
+        }
+    }
+}
+
+/// One field of a struct.
+#[derive(Debug)]
+pub struct Field {
+    /// Name as written in the schema.
+    pub name: &'static str,
+    /// Position within the section this field lives in, in units of `ty`'s size.
+    pub offset: u32,
+    /// The field's type.
+    pub ty: Type,
+    /// Union discriminant value, or `None` when the field is not in a union.
+    pub discriminant: Option<u16>,
+}
+
+/// A struct's shape: its size and its fields.
+#[derive(Debug)]
+pub struct StructSchema {
+    /// Name as written in the schema, for error messages.
+    pub name: &'static str,
+    /// Data-section size, in words.
+    pub data_words: usize,
+    /// Pointer-section size.
+    pub pointer_count: usize,
+    /// Union discriminant offset, in `u16` units, when the struct has a union.
+    pub discriminant_offset: Option<u32>,
+    /// The struct's fields, in declaration order.
+    pub fields: &'static [Field],
+}
+
+impl StructSchema {
+    /// Looks a field up by name.
+    #[must_use]
+    pub fn field(&self, name: &str) -> Option<&'static Field> {
+        self.fields.iter().find(|f| f.name == name)
+    }
+
+    /// A field by declaration index.
+    #[must_use]
+    pub fn field_at(&self, index: usize) -> Option<&'static Field> {
+        self.fields.get(index)
+    }
+
+    /// The union discriminant value, when this struct has a union.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the discriminant slot is outside the data section.
+    pub fn which(&self, reader: &StructReader<'_, '_>) -> Result<Option<u16>> {
+        let Some(offset) = self.discriminant_offset else {
+            return Ok(None);
+        };
+        Ok(Some(reader.get_u16(offset as usize)))
+    }
+}
+
+/// A dynamically-read value.
+#[derive(Clone, Debug)]
+pub enum Value<'a> {
+    /// A `Void` field.
+    Void,
+    /// A boolean.
+    Bool(bool),
+    /// An unsigned integer.
+    UInt(u64),
+    /// A signed integer.
+    Int(i64),
+    /// A float.
+    Float(f64),
+    /// Text, as raw bytes without the NUL terminator.
+    Text(&'a [u8]),
+    /// A data blob.
+    Data(&'a [u8]),
+    /// A nested struct, read dynamically.
+    Struct(DynamicStruct<'a>),
+    /// A list, left as the resolved shape rather than decoded element by element.
+    List(ListValue),
+}
+
+/// A list seen through the dynamic API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListValue {
+    /// Number of elements.
+    pub len: usize,
+    /// Element size code.
+    pub element_size: ElementSize,
+}
+
+/// A dynamically-typed view of a struct.
+#[derive(Clone, Copy, Debug)]
+pub struct DynamicStruct<'a> {
+    reader: StructReader<'a, 'a>,
+    schema: &'static StructSchema,
+}
+
+impl<'a> DynamicStruct<'a> {
+    /// Wraps a struct handle with a schema.
+    #[must_use]
+    pub fn new(reader: StructReader<'a, 'a>, schema: &'static StructSchema) -> Self {
+        Self { reader, schema }
+    }
+
+    /// The schema backing this view.
+    #[must_use]
+    pub fn schema(&self) -> &'static StructSchema {
+        self.schema
+    }
+
+    /// The underlying handle.
+    #[must_use]
+    pub fn reader(&self) -> StructReader<'a, 'a> {
+        self.reader
+    }
+
+    /// The active union member's discriminant, if this struct has a union.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the discriminant slot is outside the data section.
+    pub fn which(&self) -> Result<Option<u16>> {
+        self.schema.which(&self.reader)
+    }
+
+    /// Reads a field by name.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the name is not in the schema.
+    /// - [`Error::OutOfBounds`] when the field's slot is outside its section.
+    pub fn get(&self, name: &str) -> Result<Value<'a>> {
+        let field = self
+            .schema
+            .field(name)
+            .ok_or(Error::BuildFailed("no such field in the schema"))?;
+        self.get_field(field)
+    }
+
+    /// Reads a field by declaration index.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the index is out of range.
+    /// - [`Error::OutOfBounds`] when the field's slot is outside its section.
+    pub fn get_at(&self, index: usize) -> Result<Value<'a>> {
+        let field = self
+            .schema
+            .field_at(index)
+            .ok_or(Error::BuildFailed("field index out of range"))?;
+        self.get_field(field)
+    }
+
+    /// Reads the field described by `field`.
+    ///
+    /// A field belonging to a union that is not active still reads (its slot exists in
+    /// the message); callers wanting union semantics should check [`Self::which`] first.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when a data slot or pointer slot is missing.
+    pub fn get_field(&self, field: &'static Field) -> Result<Value<'a>> {
+        let offset = usize::try_from(field.offset).map_err(|_| Error::OutOfBounds)?;
+        match field.ty {
+            Type::Void => Ok(Value::Void),
+            Type::Bool => Ok(Value::Bool(self.reader.get_bool_field(offset))),
+            Type::UInt(8) => Ok(Value::UInt(u64::from(self.reader.get_u8(offset)))),
+            Type::UInt(16) => Ok(Value::UInt(u64::from(self.reader.get_u16(offset)))),
+            Type::UInt(32) => Ok(Value::UInt(u64::from(self.reader.get_u32(offset)))),
+            Type::UInt(_) => Ok(Value::UInt(self.reader.get_u64(offset))),
+            Type::Int(8) => Ok(Value::Int(i64::from(
+                self.reader.get_u8(offset).cast_signed(),
+            ))),
+            Type::Int(16) => Ok(Value::Int(i64::from(
+                self.reader.get_u16(offset).cast_signed(),
+            ))),
+            Type::Int(32) => Ok(Value::Int(i64::from(
+                self.reader.get_u32(offset).cast_signed(),
+            ))),
+            Type::Int(_) => Ok(Value::Int(self.reader.get_u64(offset).cast_signed())),
+            Type::Float(32) => Ok(Value::Float(f64::from(self.reader.get_f32(offset)))),
+            Type::Float(_) => Ok(Value::Float(self.reader.get_f64(offset))),
+            Type::Text => {
+                // `get_text` needs a budget, and dynamic reads have none of their own,
+                // so an unlimited one is used: the caller already chose how much to trust
+                // the message by constructing the reader.
+                let mut budget = Budget::new(usize::MAX);
+                Ok(Value::Text(self.reader.get_text(offset, &mut budget)?))
+            }
+            Type::Data => {
+                let mut budget = Budget::new(usize::MAX);
+                Ok(Value::Data(self.reader.get_data(offset, &mut budget)?))
+            }
+            Type::Struct(schema) => {
+                let mut budget = Budget::new(usize::MAX);
+                let inner = self.reader.get_struct(offset, &mut budget)?;
+                Ok(Value::Struct(DynamicStruct::new(inner, schema)))
+            }
+            Type::List(_) => {
+                let mut budget = Budget::new(usize::MAX);
+                let list = self.reader.get_primitive_list(offset, &mut budget)?;
+                Ok(Value::List(ListValue {
+                    len: list.element_count,
+                    element_size: list.element_size,
+                }))
+            }
+        }
+    }
+}
+
+/// Reads the root of `reader` through `schema`.
+///
+/// # Errors
+/// Propagates traversal errors from [`Reader::root`].
+pub fn read_root<'a>(
+    reader: &'a Reader<'a>,
+    schema: &'static StructSchema,
+    budget: &mut Budget,
+) -> Result<DynamicStruct<'a>> {
+    let root = reader.root(budget)?;
+    Ok(DynamicStruct::new(root, schema))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn field_lookup_by_name_and_index() {
+        static TEXT: Type = Type::Text;
+        static FIELDS: &[Field] = &[
+            Field {
+                name: "id",
+                offset: 0,
+                ty: Type::UInt(32),
+                discriminant: None,
+            },
+            Field {
+                name: "name",
+                offset: 0,
+                ty: Type::Text,
+                discriminant: None,
+            },
+            Field {
+                name: "items",
+                offset: 1,
+                ty: Type::List(&TEXT),
+                discriminant: None,
+            },
+        ];
+        static SCHEMA: StructSchema = StructSchema {
+            name: "Test",
+            data_words: 1,
+            pointer_count: 3,
+            discriminant_offset: None,
+            fields: FIELDS,
+        };
+
+        assert_eq!(SCHEMA.field("id").map(|f| f.name), Some("id"));
+        assert_eq!(SCHEMA.field("nope").map(|f| f.name), None);
+        assert_eq!(SCHEMA.field_at(2).map(|f| f.name), Some("items"));
+        assert_eq!(SCHEMA.field_at(3).map(|f| f.name), None);
+    }
+
+    #[test]
+    fn type_widths_and_sections() {
+        assert_eq!(Type::UInt(16).data_bits(), Some(16));
+        assert_eq!(Type::Bool.data_bits(), Some(1));
+        assert!(Type::Text.is_pointer());
+        assert!(!Type::UInt(32).is_pointer());
+        assert_eq!(Type::UInt(16).element_size(), ElementSize::TwoBytes);
+        assert_eq!(Type::Text.element_size(), ElementSize::Pointer);
+    }
+}

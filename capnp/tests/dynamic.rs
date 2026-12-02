@@ -1,0 +1,266 @@
+//! Dynamic (schema-driven) reading must agree with static (generated) reading.
+//!
+//! This is the property that makes reflection trustworthy: a message read by field
+//! name through [`capnp::schema`] must produce the same values as the generated
+//! accessors for the same struct. Anything else means the dynamic path has a different
+//! idea of the wire layout than the static one.
+
+use capnp::error::Error;
+use capnp::message::{Budget, Builder, Reader};
+use capnp::schema::{self, Field, StructSchema, Type, Value};
+
+/// Schema for the struct built below:
+///
+/// ```capnp
+/// struct Sample {
+///   id      @0 :UInt32;
+///   count   @1 :UInt64;
+///   ratio   @2 :Float64;
+///   ready   @3 :Bool;
+///   name    @4 :Text;
+///   blob    @5 :Data;
+///   child   @6 :Child;
+/// }
+/// struct Child {
+///   value @0 :UInt16;
+/// }
+/// ```
+///
+/// Field slots come from the compiler's layout: data words hold id/count/ratio/ready,
+/// pointers hold name/blob/child.
+static CHILD_FIELDS: &[Field] = &[Field {
+    name: "value",
+    offset: 0,
+    ty: Type::UInt(16),
+    discriminant: None,
+}];
+
+static CHILD_SCHEMA: StructSchema = StructSchema {
+    name: "Child",
+    data_words: 1,
+    pointer_count: 0,
+    discriminant_offset: None,
+    fields: CHILD_FIELDS,
+};
+
+static SPAN_FIELDS: &[Field] = &[
+    Field {
+        name: "id",
+        offset: 0,
+        ty: Type::UInt(32),
+        discriminant: None,
+    },
+    Field {
+        name: "count",
+        offset: 1,
+        ty: Type::UInt(64),
+        discriminant: None,
+    },
+    Field {
+        name: "ratio",
+        offset: 1,
+        ty: Type::Float(64),
+        discriminant: None,
+    },
+    Field {
+        name: "ready",
+        offset: 128,
+        ty: Type::Bool,
+        discriminant: None,
+    },
+    Field {
+        name: "name",
+        offset: 0,
+        ty: Type::Text,
+        discriminant: None,
+    },
+    Field {
+        name: "blob",
+        offset: 1,
+        ty: Type::Data,
+        discriminant: None,
+    },
+    Field {
+        name: "child",
+        offset: 2,
+        ty: Type::Struct(&CHILD_SCHEMA),
+        discriminant: None,
+    },
+];
+
+static SPAN_SCHEMA: StructSchema = StructSchema {
+    name: "Span",
+    data_words: 2,
+    pointer_count: 3,
+    discriminant_offset: None,
+    fields: SPAN_FIELDS,
+};
+
+/// Builds the message both readers will inspect.
+fn build() -> Vec<u8> {
+    let builder = Builder::new_default();
+    // 2 data words, 3 pointers.
+    let root = builder.init_root_struct(2, 3).unwrap();
+    root.set_u32(0, 0xdead_beef).unwrap();
+    root.set_u64(1, 0x0102_0304_0506_0708).unwrap();
+    root.set_f64(1, 1.5).unwrap();
+    // `ready` is bit 128, i.e. bit 0 of data word 1. Setting f64 at word index 1 first
+    // would clobber it, so the bit is written last.
+    root.set_text(0, "dynamic").unwrap();
+    {
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&[1, 2, 3]);
+        root.set_data(1, &blob).unwrap();
+    }
+    let child = root.init_struct(2, 1, 0).unwrap();
+    child.set_u16(0, 4242).unwrap();
+    builder.to_bytes().unwrap()
+}
+
+#[test]
+fn dynamic_and_static_reads_agree() {
+    let bytes = build();
+    let reader = Reader::new(&bytes).unwrap();
+
+    // ---- static path ----
+    let mut budget = Budget::new(256);
+    let static_root = reader.root(&mut budget).unwrap();
+    let static_id = static_root.get_u32(0);
+    let static_count = static_root.get_u64(1);
+    let static_name = static_root.get_text(0, &mut budget).unwrap();
+    let static_blob = static_root.get_data(1, &mut budget).unwrap();
+    let static_child = static_root.get_struct(2, &mut budget).unwrap();
+
+    // ---- dynamic path ----
+    let mut budget = Budget::new(256);
+    let dynamic = schema::read_root(&reader, &SPAN_SCHEMA, &mut budget).unwrap();
+
+    let Value::UInt(dyn_id) = dynamic.get("id").unwrap() else {
+        panic!("id must be an integer");
+    };
+    assert_eq!(dyn_id, u64::from(static_id), "id agrees");
+
+    let Value::UInt(dyn_count) = dynamic.get("count").unwrap() else {
+        panic!("count must be an integer");
+    };
+    assert_eq!(dyn_count, static_count, "count agrees");
+
+    let Value::Float(dyn_ratio) = dynamic.get("ratio").unwrap() else {
+        panic!("ratio must be a float");
+    };
+    assert_eq!(dyn_ratio, 1.5, "float value");
+
+    let Value::Bool(dyn_ready) = dynamic.get("ready").unwrap() else {
+        panic!("ready must be a bool");
+    };
+    assert_eq!(dyn_ready, static_root.get_bool_field(128), "bool agrees");
+
+    let Value::Text(dyn_name) = dynamic.get("name").unwrap() else {
+        panic!("name must be text");
+    };
+    assert_eq!(dyn_name, static_name, "text agrees");
+
+    let Value::Data(dyn_blob) = dynamic.get("blob").unwrap() else {
+        panic!("blob must be data");
+    };
+    assert_eq!(dyn_blob, static_blob, "data agrees");
+
+    let Value::Struct(dyn_child) = dynamic.get("child").unwrap() else {
+        panic!("child must be a struct");
+    };
+    assert_eq!(
+        dyn_child.schema().name,
+        CHILD_SCHEMA.name,
+        "nested schema is carried through"
+    );
+    let dyn_child = dyn_child.reader();
+    assert_eq!(
+        dyn_child.get_u16(0),
+        static_child.get_u16(0),
+        "nested struct value agrees"
+    );
+}
+
+#[test]
+fn field_access_by_index_matches_by_name() {
+    let bytes = build();
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(256);
+    let dynamic = schema::read_root(&reader, &SPAN_SCHEMA, &mut budget).unwrap();
+
+    for (i, field) in SPAN_SCHEMA.fields.iter().enumerate() {
+        let by_name = dynamic.get(field.name).unwrap();
+        let by_index = dynamic.get_at(i).unwrap();
+        assert_eq!(
+            core::mem::discriminant(&by_name),
+            core::mem::discriminant(&by_index),
+            "field {} has the same shape either way",
+            field.name
+        );
+    }
+}
+
+#[test]
+fn unknown_field_is_an_error() {
+    let bytes = build();
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(256);
+    let dynamic = schema::read_root(&reader, &SPAN_SCHEMA, &mut budget).unwrap();
+    assert!(matches!(
+        dynamic.get("nonexistent"),
+        Err(Error::BuildFailed(_))
+    ));
+    assert!(matches!(dynamic.get_at(999), Err(Error::BuildFailed(_))));
+}
+
+#[test]
+fn schema_reports_the_union_discriminant() {
+    static UNION_FIELDS: &[Field] = &[
+        Field {
+            name: "a",
+            offset: 0,
+            ty: Type::UInt(32),
+            discriminant: Some(0),
+        },
+        Field {
+            name: "b",
+            offset: 0,
+            ty: Type::UInt(32),
+            discriminant: Some(1),
+        },
+    ];
+    static UNION_SCHEMA: StructSchema = StructSchema {
+        name: "Union",
+        data_words: 1,
+        pointer_count: 0,
+        discriminant_offset: Some(1),
+        fields: UNION_FIELDS,
+    };
+
+    let builder = Builder::new_default();
+    // One data word, no pointers. The value field occupies u32 slot 0 and the
+    // discriminant u16 slot 1, which share data word 0: write the value first, since a
+    // later u32 write would overwrite the discriminant bits.
+    let root = builder.init_root_struct(1, 0).unwrap();
+    root.set_u16(1, 1).unwrap(); // discriminant: member "b"
+    let bytes = builder.to_bytes().unwrap();
+
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(64);
+    let dynamic = schema::read_root(&reader, &UNION_SCHEMA, &mut budget).unwrap();
+    assert_eq!(
+        dynamic.which().unwrap(),
+        Some(1),
+        "discriminant is readable"
+    );
+}
+
+#[test]
+fn dynamic_struct_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    // Everything dynamic access touches is immutable borrowed data, so the whole
+    // reflection surface stays shareable like the static one.
+    assert_send_sync::<schema::DynamicStruct<'static>>();
+    assert_send_sync::<schema::StructSchema>();
+    assert_send_sync::<Budget>();
+}

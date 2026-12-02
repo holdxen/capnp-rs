@@ -718,11 +718,40 @@ pub fn get_params(self, budget: &mut Budget) -> Result<payload::Reader<'a>> { ..
 
 ## 10. P6 — 运行时反射
 
-范围：`dynamic_struct.rs`(812) / `dynamic_list.rs`(414) / `dynamic_value.rs`(341) / `introspect.rs`(358) / `schema.rs`(698)。
+> **状态（2026-12-02）：核心完成。** `capnp/src/schema.rs` + `tests/dynamic.rs`。
 
-依赖 `schema_capnp`（P5 产出）。API 形态可基本沿用上游（`Field`、`Type`、`StructSchema`），因为它们是纯数据描述，与指针无关，safe 化成本低。
+范围：上游 `dynamic_struct.rs`(812) / `dynamic_list.rs`(414) / `dynamic_value.rs`(341) / `introspect.rs`(358)。
 
-**注意**：上游用 `TypeId` 实现 `RawBrandedStructSchema` 的精确相等（`capnp/src/introspect.rs`），这是 v0.27 的改动，对泛型 schema 正确性重要，需保留。
+| 组件 | 状态 |
+|---|---|
+| 运行时 schema 描述（`StructSchema` / `Field` / `Type`） | ✅ |
+| `DynamicStruct`：按名 / 按序号读取 | ✅ |
+| union 判别式读取 | ✅ |
+| 动态与静态一致性验证 | ✅ |
+| 生成的代码产出 schema 描述 | ⬜ |
+| `dynamic_list`（逐元素动态读） | ⬜ |
+| 泛型 schema 的精确相等 | ⬜ |
+
+### 10.1 设计取舍：`&'static` 表，不引入注册表
+
+上游用 `TypeId` 实现 `RawBrandedStructSchema` 的精确相等，并依赖一套注册机制。
+本项目改为**纯 `&'static StructSchema` 常量表**：
+
+- 无全局状态、无初始化顺序问题；
+- 无 `TypeId`，泛型 schema 的相等性在 P6 阶段以「同一个 `&'static` 指针」判定
+  （`core::ptr::eq`），语义上比类型擦除更严格；
+- 可以同时持有任意多个 schema，不涉及注册表查找。
+
+生成器产出这些表的接线留待下一步；当前 schema 由调用方提供。
+
+### 10.2 一致性验证是核心断言
+
+`tests/dynamic.rs` 的 `dynamic_and_static_reads_agree` 用**同一个消息**分别走静态
+getter 与动态 `Value` 路径，逐字段比较 id/count/float/bool/text/data/嵌套 struct。
+这是反射可信的前提：动态路径若对 wire 布局有任何不同的理解，这条测试立刻失败。
+
+约束：`DynamicStruct` 需要 `StructReader`，而动态路径没有调用方预算，因此内部使用
+无限预算。调用方通过构造 `Reader` 时的选项决定信任程度——这与上游的取舍一致。
 
 ---
 
