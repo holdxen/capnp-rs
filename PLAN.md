@@ -959,8 +959,10 @@ RPC 层，从不进入 `capnp`。
 3. **`Resolve` / `Release` 之外的 level-1 消息**：`Disembargo`、`Provide`、
    `Accept`、`Join` 仍走 `unimplemented` 回显。
 4. **flow control**：协议的可选优化，不实现也不影响正确性。
-5. **非零默认值**：`Default` 现在覆盖 bool / 全部整型宽度 / float32 / float64。
-   超过 64 位的默认值（text/data）仍报 `Unsupported`——生成器拒绝而不是写零。
+5. **非零默认值**：`Default` 覆盖 bool / 全部整型宽度 / float32 / float64 / text / data。
+   text 与 data 从 `Value` 的 pointer slot 0 读出，生成时以字节字面量嵌入（含转义）。
+   仍不可表达的是 list / struct / enum / interface 的非零默认值（报 `Unsupported`，
+   生成器拒绝而不是写零）。
 6. ~~`Finish` 的时机~~（已解决）。曾经必须发 `releaseResultCaps = true`，因为写
    `false` 会被对端读成 `true`——`releaseResultCaps` 默认 true，而 Cap'n Proto 用
    `value XOR default` 编码。修了掩码之后 `false` 就是 false，调用方可以保留结果里的

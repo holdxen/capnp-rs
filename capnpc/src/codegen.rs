@@ -838,7 +838,7 @@ fn write_mutators(
             } else {
                 "value".to_string()
             };
-            match int_mask(field.default, *width) {
+            match int_mask(&field.default, *width) {
                 Some(mask) => {
                     let _ = writeln!(
                         out,
@@ -946,7 +946,7 @@ fn write_mutators(
                 out,
                 "        pub fn {setter}(&self, value: {rust}) -> ::capnp::error::Result<()> {{"
             );
-            match float_mask(field.default, *width) {
+            match float_mask(&field.default, *width) {
                 // A float default is XORed as raw bits, so the mask is applied by the
                 // runtime rather than to the `f32`/`f64` value itself.
                 Some(mask) => {
@@ -1327,13 +1327,13 @@ fn list_module_path(from: &[String], to: &[String], suffix: &str) -> Option<Stri
 ///
 /// `None` means the default is zero (no mask) or cannot be represented, and the plain
 /// accessor is emitted.
-fn int_mask(default: crate::schema::Default, width: u32) -> Option<String> {
+fn int_mask(default: &crate::schema::Default, width: u32) -> Option<String> {
     use crate::schema::Default;
     // Signed and unsigned defaults share a bit pattern, so each is reduced to the
     // unsigned value of the field's width first.
     // Signed defaults are reduced to their bit pattern, which is what the wire stores;
     // `cast_unsigned` states that rather than looking like a lossy conversion.
-    let raw: u64 = match default {
+    let raw: u64 = match *default {
         Default::Int8(v) => u64::from(v.cast_unsigned()),
         Default::Int16(v) => u64::from(v.cast_unsigned()),
         Default::Int32(v) => u64::from(v.cast_unsigned()),
@@ -1355,14 +1355,41 @@ fn int_mask(default: crate::schema::Default, width: u32) -> Option<String> {
     })
 }
 
-fn float_mask(default: crate::schema::Default, width: u32) -> Option<String> {
+fn float_mask(default: &crate::schema::Default, width: u32) -> Option<String> {
     use crate::schema::Default;
     match (default, width) {
-        (Default::Float32(v), 32) => Some(format!("{:#010x}u32", v.to_bits())),
+        (&Default::Float32(v), 32) => Some(format!("{:#010x}u32", v.to_bits())),
         (Default::Float64(v), 64) => Some(format!("{:#018x}u64", v.to_bits())),
         // `Zero` and non-float defaults need no mask from this function.
         _ => None,
     }
+}
+
+
+/// Escapes bytes as a Rust byte-string literal.
+///
+/// A generated default must survive whatever the schema contains: quotes,
+/// backslashes, and bytes that are not valid UTF-8 at all. Escaping every
+/// non-printable byte keeps the literal valid and readable.
+fn byte_string_literal(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() + 4);
+    out.push_str("b\"");
+    for &b in bytes {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x20..=0x7e => out.push(char::from(b)),
+            _ => {
+                use core::fmt::Write as _;
+                let _ = write!(out, "\\x{b:02x}");
+            }
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Emits a getter that returns the raw list body for primitive elements.
@@ -1453,7 +1480,7 @@ fn write_accessors(
             };
             let _ = writeln!(out, "        #[must_use]");
             let _ = writeln!(out, "        pub fn {getter}(self) -> {rust} {{");
-            if let Some(mask) = int_mask(field.default, *width) {
+            if let Some(mask) = int_mask(&field.default, *width) {
                 // A nonzero default is stored XORed, so the plain read would report a
                 // value the schema never wrote. The XOR happens in the unsigned width
                 // the wire stores, so a signed field converts after masking; the
@@ -1497,6 +1524,21 @@ fn write_accessors(
                 "        pub fn {getter}(self, budget: &mut ::capnp::message::Budget) \
                  -> ::capnp::error::Result<&'a [u8]> {{"
             );
+            if let crate::schema::Default::Text(bytes) = &field.default {
+                // An absent text pointer means the default, not an empty string; the
+                // literal is `'static`, so it satisfies the returned lifetime while a
+                // written field still borrows the message.
+                let _ = writeln!(
+                    out,
+                    "            if !self.reader.is_pointer_non_null({offset}) {{"
+                );
+                let _ = writeln!(
+                    out,
+                    "                return Ok({});",
+                    byte_string_literal(bytes)
+                );
+                let _ = writeln!(out, "            }}");
+            }
             let _ = writeln!(out, "            self.reader.get_text({offset}, budget)");
             let _ = writeln!(out, "        }}");
             let _ = writeln!(out, "        #[must_use]");
@@ -1510,6 +1552,18 @@ fn write_accessors(
                 "        pub fn {getter}(self, budget: &mut ::capnp::message::Budget) \
                  -> ::capnp::error::Result<&'a [u8]> {{"
             );
+            if let crate::schema::Default::Data(bytes) = &field.default {
+                let _ = writeln!(
+                    out,
+                    "            if !self.reader.is_pointer_non_null({offset}) {{"
+                );
+                let _ = writeln!(
+                    out,
+                    "                return Ok({});",
+                    byte_string_literal(bytes)
+                );
+                let _ = writeln!(out, "            }}");
+            }
             let _ = writeln!(out, "            self.reader.get_data({offset}, budget)");
             let _ = writeln!(out, "        }}");
         }
@@ -1627,7 +1681,7 @@ fn write_accessors(
             };
             let _ = writeln!(out, "        #[must_use]");
             let _ = writeln!(out, "        pub fn {getter}(self) -> {rust} {{");
-            match float_mask(field.default, *width) {
+            match float_mask(&field.default, *width) {
                 Some(mask) => {
                     let _ = writeln!(
                         out,

@@ -1377,6 +1377,9 @@ pub mod hello_world {
 
     impl<'a> Reader<'a> {
         pub fn get_name(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
+            if !self.reader.is_pointer_non_null(0) {
+                return Ok(b"");
+            }
             self.reader.get_text(0, budget)
         }
         #[must_use]
@@ -1497,6 +1500,9 @@ pub mod hello_world {
 
     impl<'a> Reader<'a> {
         pub fn get_message(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
+            if !self.reader.is_pointer_non_null(0) {
+                return Ok(b"");
+            }
             self.reader.get_text(0, budget)
         }
         #[must_use]

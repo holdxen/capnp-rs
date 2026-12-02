@@ -229,7 +229,7 @@ pub struct Node {
 /// Cap'n Proto stores `value XOR default`, and the XOR is width-specific: a `UInt16`
 /// default of `65000` XORs the low 16 bits only. Carrying the raw bits per width keeps
 /// the generator honest without teaching it every default's meaning.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Default {
     /// The zero value, which needs no masking.
     Zero,
@@ -255,10 +255,15 @@ pub enum Default {
     Float32(f32),
     /// A 64-bit float default.
     Float64(f64),
-    /// A text or data default, or one this crate does not encode yet.
+    /// A text default, carried as UTF-8 bytes.
     ///
-    /// Text defaults are rare and need the string carried into the generated code; the
-    /// generator refuses rather than writing a zero default it knows is wrong.
+    /// Text is compared and stored as bytes rather than as a `String`: a schema may
+    /// declare non-UTF-8 text, and re-encoding it would change what the message means.
+    Text(Vec<u8>),
+    /// A data default, carried as raw bytes.
+    Data(Vec<u8>),
+    /// A default this crate does not encode yet: a non-empty list, struct, enum or
+    /// interface. Writing zero for one of those would contradict the schema.
     Unsupported,
 }
 
@@ -587,9 +592,11 @@ fn read_default(
         9 => Default::UInt64(value.get_u64(1)),
         10 => Default::Float32(value.get_f32(1)),
         11 => Default::Float64(value.get_f64(1)),
-        // `text`, `data`, `list`, `enum`, `struct`, `interface`, `anyPointer`: a
-        // non-zero default of these needs more than raw bits, and writing zero would
-        // silently contradict the schema.
+        // Text and data defaults live in the `Value` pointer slot and are read like any
+        // other text field. A list, struct, enum or interface default needs more than
+        // these bytes can express, and writing zero would contradict the schema.
+        12 => Default::Text(value.get_text(0, budget)?.to_vec()),
+        13 => Default::Data(value.get_data(0, budget)?.to_vec()),
         _ => Default::Unsupported,
     })
 }
