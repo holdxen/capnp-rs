@@ -191,6 +191,29 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         Ok(bytes[0])
     }
 
+    /// Reads back a bit with a default-value mask.
+    ///
+    /// The stored bit is `value XOR default`, so the mask applies in both directions.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the bit lies outside the data section.
+    pub fn get_bool_field_mask(&self, bit_index: usize, default: bool) -> Result<bool> {
+        Ok(self.get_bool_field(bit_index)? ^ default)
+    }
+
+    /// Writes a single bit with a default-value mask.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the bit lies outside the data section.
+    pub fn set_bool_field_mask(
+        &self,
+        bit_index: usize,
+        value: bool,
+        default: bool,
+    ) -> Result<()> {
+        self.set_bool_field(bit_index, value ^ default)
+    }
+
     /// Reads back a single bit at `bit_index`.
     ///
     /// # Errors

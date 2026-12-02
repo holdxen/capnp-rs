@@ -251,6 +251,14 @@ pub struct Enumerant {
 pub struct Field {
     /// Field name as written in the schema.
     pub name: String,
+    /// The field's declared default, for the one kind this generator needs to encode.
+    ///
+    /// Cap'n Proto stores `value XOR default` on the wire, so a field defaulting to
+    /// `true` sets its bit when the value is `false`. Only a `Bool` default matters
+    /// here: every other nonzero default is a value this crate does not yet read from
+    /// the schema, and treating them as zero would be a silent misreading rather than
+    /// an honest gap.
+    pub bool_default: bool,
     /// For a group field, the id of the group node; `None` for a normal field.
     ///
     /// A group has no storage of its own: its members are addressed relative to the
@@ -486,8 +494,22 @@ fn read_field(f: capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> R
         read_type_at(&f, field_field::TYPE, budget)?
     };
 
+    // `slot.defaultValue` is a `Value` union; its discriminant 1 is `bool`. A field
+    // whose default is the zero value leaves the slot empty, so absence means `false`.
+    let bool_default = if f.is_pointer_non_null(field_field::DEFAULT_VALUE) {
+        let value = f.get_struct(field_field::DEFAULT_VALUE, budget)?;
+        if value.get_u16(0) == 1 {
+            value.get_bool_field(0)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
     Ok(Field {
         name,
+        bool_default,
         group_id,
         code_order,
         offset,

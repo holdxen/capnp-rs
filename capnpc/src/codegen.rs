@@ -824,6 +824,11 @@ fn write_mutators(
             let _ = writeln!(out, "        }}");
         }
         Type::Bool => {
+            let call = if field.bool_default {
+                format!("set_bool_field_mask({offset}, value, true)")
+            } else {
+                format!("set_bool_field({offset}, value)")
+            };
             let _ = writeln!(out, "        /// Sets `{}`.", field.name);
             let _ = writeln!(out, "        ///");
             let _ = writeln!(out, "        /// # Errors");
@@ -835,10 +840,7 @@ fn write_mutators(
                 out,
                 "        pub fn {setter}(&self, value: bool) -> ::capnp::error::Result<()> {{"
             );
-            let _ = writeln!(
-                out,
-                "            self.builder.set_bool_field({offset}, value)"
-            );
+            let _ = writeln!(out, "            self.builder.{call}");
             let _ = writeln!(out, "        }}");
         }
         Type::Interface(_) => {
@@ -1360,9 +1362,16 @@ fn write_accessors(
             let _ = writeln!(out, "        }}");
         }
         Type::Bool => {
+            // A field defaulting to `true` is stored inverted (`value XOR default`),
+            // so reading the raw bit would report the opposite of what was written.
+            let accessor = if field.bool_default {
+                format!("get_bool_field_mask({offset}, true)")
+            } else {
+                format!("get_bool_field({offset})")
+            };
             let _ = writeln!(out, "        #[must_use]");
             let _ = writeln!(out, "        pub fn {getter}(self) -> bool {{");
-            let _ = writeln!(out, "            self.reader.get_bool_field({offset})");
+            let _ = writeln!(out, "            self.reader.{accessor}");
             let _ = writeln!(out, "        }}");
         }
         Type::Void => {

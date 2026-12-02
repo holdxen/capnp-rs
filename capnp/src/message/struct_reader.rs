@@ -115,6 +115,17 @@ impl<'m, 'a> StructReader<'m, 'a> {
         }
     }
 
+    /// Reads a single bit with a default-value mask.
+    ///
+    /// Cap'n Proto stores `value XOR default` on the wire, so a field defaulting to
+    /// `true` sets its bit when the *logical* value is `false`. Passing the default
+    /// recovers the logical value; reading the raw bit instead inverts it, which is
+    /// how a `releaseResultCaps = false` once reached a peer as `true`.
+    #[must_use]
+    pub fn get_bool_field_mask(&self, bit_index: usize, default: bool) -> bool {
+        self.get_bool_field(bit_index) ^ default
+    }
+
     /// Reads a 16-bit data field with a default-value masks.
     ///
     /// Cap'n Proto stores `value ^ default` on the wire for fields with a nonzero

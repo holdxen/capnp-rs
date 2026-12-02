@@ -716,13 +716,13 @@ impl Connection {
         // `releaseResultCaps` says the **caller** is done with the capabilities the
         // result carried, so the callee may drop its exports.
         //
-        // Sending `true` here is a real limitation rather than a choice: this side
-        // sends the `Finish` as soon as it records the return, so a caller that wants to
-        // keep calling a returned capability has nothing left to hold — the reference
-        // implementation drops the export and the next call is answered with "Message
-        // target is not a current export ID". Deferring the `Finish` until the caller
-        // releases the capability needs a release hook this level does not have.
-        wire::finish_frame(question_id)
+        // A caller that intends to call a returned capability must keep it, so the
+        // flag is cleared. This was impossible to get right until the field's encoding
+        // was: `releaseResultCaps` defaults to `true`, and Cap'n Proto stores
+        // `value XOR default`, so writing the logical `false` as a zero bit told the
+        // peer to release — and the next call was answered with "Message target is not
+        // a current export ID". The bit is now masked, so `false` means false.
+        wire::finish_with(question_id, false)
     }
 
     /// Echoes an unsupported message back as `unimplemented`.

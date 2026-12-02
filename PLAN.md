@@ -959,11 +959,10 @@ RPC 层，从不进入 `capnp`。
 3. **`Resolve` / `Release` 之外的 level-1 消息**：`Disembargo`、`Provide`、
    `Accept`、`Join` 仍走 `unimplemented` 回显。
 4. **flow control**：协议的可选优化，不实现也不影响正确性。
-5. **`Finish` 的时机**：调用方记录 Return 后立即发 `Finish`，因此**不能保留**结果里的
-   capability——参考实现会随 `releaseResultCaps` 释放 export，下一次调用回
-   「Message target is not a current export ID」。要真正支持「拿到 cap 后继续调用」，
-   需要把 `Finish` 推迟到调用方释放该 cap 时，也就是给 `Cap` 加一个 release 钩子。
-   这是当前 RPC 层最后一块结构性缺口，已在 calculator 示例里实测确认。
+5. ~~`Finish` 的时机~~（已解决）。曾经必须发 `releaseResultCaps = true`，因为写
+   `false` 会被对端读成 `true`——`releaseResultCaps` 默认 true，而 Cap'n Proto 用
+   `value XOR default` 编码。修了掩码之后 `false` 就是 false，调用方可以保留结果里的
+   capability 继续调用（`CA` 侧见 `capnp/tests/bool_defaults.rs`）。
 
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 

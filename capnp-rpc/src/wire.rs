@@ -234,9 +234,9 @@ pub fn bootstrap_return(question_id: u32, export_id: u32) -> Result<Arc<Vec<u8>>
         // `Return` declares 2 data words and 1 pointer.
         let ret = root.init_struct(0, 2, 1)?;
         ret.set_u32(0, question_id)?;
-        // `releaseParamCaps` defaults true; a `Bootstrap` has no params to release,
-        // but writing it keeps the message identical to what upstream emits.
-        ret.set_bool_field(32, true)?;
+        // `releaseParamCaps` defaults true and is stored inverted; a `Bootstrap` has no
+        // params to release, so the logical value is true (stored bit 0).
+        ret.set_bool_field_mask(32, true, true)?;
         // `results` is union discriminant 0.
         ret.set_u16(3, 0)?;
 
@@ -528,7 +528,7 @@ pub fn exception_return(question_id: u32, reason: &str) -> Result<Arc<Vec<u8>>> 
 
         let ret = root.init_struct(0, 2, 1)?;
         ret.set_u32(0, question_id)?;
-        ret.set_bool_field(32, true)?; // releaseParamCaps
+        ret.set_bool_field_mask(32, true, true)?; // releaseParamCaps (default true)
         ret.set_u16(3, 1)?; // Return.which = exception
 
         // `Exception` declares 1 data word and 3 pointers; `reason` is pointer 0.
@@ -564,7 +564,11 @@ pub fn finish_with(question_id: u32, release_result_caps: bool) -> Result<Arc<Ve
         root.set_u16(0, MessageKind::Finish.to_discriminant().unwrap_or(4))?;
         let finish = root.init_struct(0, 1, 0)?;
         finish.set_u32(0, question_id)?;
-        finish.set_bool_field(32, release_result_caps)?;
+        // `releaseResultCaps` **defaults to true**, and Cap'n Proto stores
+        // `value XOR default`. Writing the logical value directly inverts it: `false`
+        // stores 0, which decodes as `0 XOR true = true`, so a caller asking to keep
+        // its capabilities would tell the peer to release them.
+        finish.set_bool_field_mask(32, release_result_caps, true)?;
     }
     encode(&builder)
 }
@@ -670,7 +674,7 @@ pub fn results_return(
 
         let ret = root.init_struct(0, 2, 1)?;
         ret.set_u32(0, question_id)?;
-        ret.set_bool_field(32, true)?; // releaseParamCaps
+        ret.set_bool_field_mask(32, true, true)?; // releaseParamCaps (default true)
         ret.set_u16(3, 0)?; // Return.which = results
 
         // `Payload` declares no data words and two pointers: `content` and `capTable`.
