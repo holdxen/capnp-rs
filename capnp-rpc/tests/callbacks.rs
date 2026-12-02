@@ -162,7 +162,10 @@ async fn a_local_capability_has_no_self_description() {
 /// method, a timer — not only while `Connection::handle` is running. The queue is the
 /// only path such a call has to the wire, so a transport that forgot to drain it would
 /// leave the callback unanswered.
-#[tokio::test]
+// `multi_thread` and a deadline for the same reason as the in-crate tests: a regression
+// that stops the frame reaching the queue would otherwise block `next_outbound` forever,
+// and on a `current_thread` runtime the timeout's timer could not advance either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_capability_call_queues_its_frame() {
     let connection = Connection::new(None);
     let cap = Arc::new(connection.capability(3));
@@ -180,10 +183,13 @@ async fn a_capability_call_queues_its_frame() {
         let _ = call.await;
     });
 
-    let queued = connection
-        .next_outbound()
-        .await
-        .expect("the call frame reached the queue");
+    let queued = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        connection.next_outbound(),
+    )
+    .await
+    .expect("the call frame reached the queue within the timeout")
+    .expect("the call frame reached the queue");
     assert_eq!(
         wire::Frame::parse(queued).expect("frame").kind(),
         wire::MessageKind::Call,

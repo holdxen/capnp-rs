@@ -1578,6 +1578,34 @@ panic 并说明「它是在打转，不是在等待」。
 MSRV 是 1.87，而 `Waker::noop` 在 1.85 稳定。`cargo +1.87 check` 通过，注释与那份额外的
 `NoopWake` 一并删除。
 
+### 11.6.18 反向检查（第十轮）：异步测试审计收尾
+
+上两轮修的是「测试无法可靠报告失败」。这轮把审计推广到集成测试，收尾。
+
+| 位置 | 状态 |
+|---|---|
+| `connection.rs` 40 个 async 测试 | 11 处 `next_outbound` 已有 deadline（§11.6.16） |
+| `tcp.rs` 12 个 async 测试 | 11 处 `read_frame` 已有 deadline（§11.6.17） |
+| `capnp-futures` 三个模块 | 有界执行器（§11.6.17） |
+| `bidirectional.rs` 2 个测试 | 本来就是 `multi_thread` + timeout，只有一处裸 `read_frame` |
+| `callbacks.rs` 6 个测试 | **裸 `#[tokio::test]` 且 `next_outbound` 无 deadline** |
+
+只有两处需要改：
+
+1. `callbacks.rs::a_capability_call_queues_its_frame` 是**唯一一个**仍在默认
+   `current_thread` runtime 上裸等帧的测试。改为 `multi_thread, worker_threads = 2` 并加
+   5 秒 deadline。变异验证：注释掉 `queue_outbound` 后，这条测试 5 秒后报
+   「the call frame reached the queue within the timeout」而不是挂起。
+2. `bidirectional.rs` 的 bootstrap 读取是同一个文件里唯一没被 deadline 包的等待——其余等
+   待都有。属不对称而非风险，一并补齐。
+
+**examples 有意不改**：`calculator_end_to_end.rs` 与 `hello_world_client.rs` 里的裸
+`read_frame` 是演示程序，阻塞到对端回复正是它们的正常行为。给它们加 deadline 会把「服务
+端没起」变成「超时 panic」，用户的诊断体验变差。
+
+**审计结论**：异步测试的每一处「等外来事件」现在都有截止时间，且都在能推进 timer 的
+runtime 上。剩下的是 `capnp-futures` 的同步执行器，已有 poll 上限。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是

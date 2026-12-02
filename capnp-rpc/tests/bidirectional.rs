@@ -290,7 +290,11 @@ async fn many_calls_keep_one_connection_moving() {
     let mut client = capnp_rpc::tcp::Transport::new(Connection::new(None), client_end);
     let (_, request) = client.connection().start_bootstrap().unwrap();
     client.write_frame(&request).await.unwrap();
-    let reply = client.read_frame().await.unwrap().expect("the bootstrap");
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(5), client.read_frame())
+        .await
+        .expect("the bootstrap reply arrives within the timeout")
+        .unwrap()
+        .expect("the bootstrap");
     for finish in client.connection().handle(&reply).await.unwrap() {
         client.write_frame(&finish).await.unwrap();
     }
