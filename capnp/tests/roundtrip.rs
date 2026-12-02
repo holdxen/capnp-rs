@@ -468,27 +468,12 @@ fn absent_capability_reads_as_index_zero() {
 fn unpacks_bytes_written_by_the_cpp_implementation() {
     use capnp::serialize_packed;
 
-    // 27 packed bytes for a 56-byte message.
-    const PACKED: &[u8] = &[
-        0x10, 0x06, 0x50, 0x02, 0x01, 0x01, 0x07, 0x03, 0x39, 0x30, 0x11, 0x01, 0x62, 0xff, 0x70,
-        0x61, 0x63, 0x6b, 0x65, 0x64, 0x2d, 0x74, 0x00, 0x07, 0x65, 0x73, 0x74,
-    ];
-    // The same message as `capnp convert packed:binary` wrote it — the reference
-    // implementation's own decoding of the bytes above.
-    const UNPACKED: &[u8] = &[
-        0x00, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, // 1 segment, 6 words
-        0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, 0x00, // root pointer
-        0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // id = 7
-        0x39, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // count = 12345
-        0x01, 0x00, 0x00, 0x00, 0x62, 0x00, 0x00, 0x00, // name pointer -> 10 bytes
-        0x70, 0x61, 0x63, 0x6b, 0x65, 0x64, 0x2d, 0x74, // "packed-t"
-        0x65, 0x73, 0x74, 0x00, 0x00, 0x00, 0x00, 0x00, // "est" + padding
-    ];
-
-    let unpacked = serialize_packed::read_message_bytes(PACKED, 1 << 20)
-        .expect("the foreign packed bytes unpack");
+    let unpacked =
+        serialize_packed::read_message_bytes(&serialize_packed::REFERENCE_PACKED, 1 << 20)
+            .expect("the foreign packed bytes unpack");
     assert_eq!(
-        unpacked, UNPACKED,
+        unpacked,
+        serialize_packed::REFERENCE_UNPACKED,
         "unpacking must reproduce the message byte for byte"
     );
 
@@ -496,8 +481,8 @@ fn unpacks_bytes_written_by_the_cpp_implementation() {
     // different-but-equivalent packing would unpack the same, so this is the check that
     // the encoder agrees on tag choice rather than merely being readable.
     assert_eq!(
-        serialize_packed::write_message_bytes(UNPACKED),
-        PACKED,
+        serialize_packed::write_message_bytes(&serialize_packed::REFERENCE_UNPACKED),
+        serialize_packed::REFERENCE_PACKED,
         "packing must choose the same tags the reference implementation does"
     );
 }

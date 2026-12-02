@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 pub mod read;
+pub mod serialize_packed;
 pub mod write_queue;
 
 use std::future::Future;

@@ -314,6 +314,7 @@ pub fn message_size_from_table(decoded: &[u8]) -> Option<usize> {
 /// upstream's reader, and streams packed by upstream are readable here. That was not
 /// true until the run layout was corrected — a `0xff` run carries its first word
 /// inline before the count, while a `0x00` run carries only the count.
+///
 #[must_use]
 pub fn write_message_bytes(unpacked: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(unpacked.len());
@@ -431,6 +432,37 @@ fn segment_sizes(unpacked: &[u8]) -> Vec<usize> {
     sizes
 }
 
+/// A packed message written by the C++ implementation, for cross-checks.
+///
+/// These 27 bytes are `capnp convert binary:packed` output for
+/// `Value { id = 7, count = 12345, name = "packed-test" }`. Tests in this crate and in
+/// `capnp-futures` use them as the fixed point: a decoder that agrees with its own
+/// encoder can still be wrong, and bytes from another implementation are what settles it.
+///
+/// The unpacked form is [`REFERENCE_UNPACKED`], which is `capnp convert packed:binary`
+/// output for the same input.
+pub const REFERENCE_PACKED: [u8; 27] = [
+    0x10, 0x06, 0x50, 0x02, 0x01, 0x01, 0x07, 0x03, 0x39, 0x30, 0x11, 0x01, 0x62, 0xff, 0x70, 0x61,
+    0x63, 0x6b, 0x65, 0x64, 0x2d, 0x74, 0x00, 0x07, 0x65, 0x73, 0x74,
+];
+
+/// The unpacked form of [`REFERENCE_PACKED`], as the C++ implementation decodes it.
+///
+/// 56 bytes: a one-segment table declaring six words, then the `Value` body. Having both
+/// forms in one place is the point — a test that checks either direction can use them
+/// without restating the bytes.
+pub const REFERENCE_UNPACKED: [u8; 56] = [
+    0x00, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, 0x00,
+    0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x39, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x00, 0x00, 0x62, 0x00, 0x00, 0x00, 0x70, 0x61, 0x63, 0x6b, 0x65, 0x64, 0x2d, 0x74,
+    0x65, 0x73, 0x74, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// Packs an unpacked message into the packed stream format.
+///
+/// # Errors-free
+/// This cannot fail: a byte run that is not a parseable message is packed as a single
+/// word run, which a lenient reader still decodes.
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -57,6 +57,37 @@ where
     Ok(all)
 }
 
+/// Validates an already-unpacked message and checks it against `word_limit`.
+///
+/// The packed path decodes into a buffer first and then needs the same acceptance rules
+/// the binary path applies. Sharing them here means a packed and an unpacked message of
+/// the same size are accepted or refused together.
+///
+/// # Errors
+/// - [`Error::Truncated`] when `bytes` is shorter than the declared frame.
+/// - [`Error::BadSegmentCount`] / [`Error::LimitExceeded`] from the framing arithmetic.
+pub fn finish_unpacked(bytes: &[u8], word_limit: usize) -> Result<Vec<u8>> {
+    if bytes.len() < BYTES_PER_WORD {
+        return Err(Error::Truncated);
+    }
+    let first: [u8; BYTES_PER_WORD] = bytes[..BYTES_PER_WORD]
+        .try_into()
+        .map_err(|_| Error::Truncated)?;
+    let count = capnp::serialize::segment_count(&first)?;
+    let table_bytes = (1 + capnp::serialize::table_tail_words(count)) * BYTES_PER_WORD;
+    let declared = capnp::serialize::frame_length(
+        &first,
+        bytes
+            .get(BYTES_PER_WORD..table_bytes)
+            .ok_or(Error::Truncated)?,
+        word_limit,
+    )?;
+    // A packed stream may decode more than one message's worth of trailing bytes; the
+    // frame is the declared prefix, which is what a `Reader` accepts.
+    let frame = bytes.get(..declared).ok_or(Error::Truncated)?;
+    Ok(frame.to_vec())
+}
+
 /// Reads one 8-byte word.
 async fn read_word<R>(read: &mut R) -> Result<[u8; BYTES_PER_WORD]>
 where

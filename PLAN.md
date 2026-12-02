@@ -1139,6 +1139,32 @@ list 那五处缺陷（§11.10.5）的根因是一条没有写下来的规则：
 读路径早有 `nesting_limit_bounds_pointer_chains` 一类测试，但 **copy 的多层 struct
 嵌套从未被测过**——而 copy 是 RPC 回传结果与 `unimplemented` 回显的必经路径。
 
+### 11.10.11 异步 packed 读（`capnp-futures`）
+
+上游有 `capnp-futures::serialize_packed`（817 行）；本实现之前只有未压缩的流式读，
+packed 只在 `capnp` 里以同步形式存在。这是**独占模块缺失**，不是重构。
+
+实现方式是适配器而非新解码器：`PackedRead<R>` 实现 `AsyncRead`，内部调用
+`capnp::serialize_packed::unpack_next` 决定「一个 tag 意味着什么」，自己只决定
+**何时**去取更多 packed 字节。解码算术仍在唯一那个已与 C++ 逐字节对齐的实现里。
+
+三条性质：
+
+- **可以按需拉取**：一个块的大小只能从它的 tag 算出，所以适配器按块取字节，不会读
+  过块边界。
+- **跨 await 无状态**：`pending` 与 `ready` 都是字段，取消安全。
+- **无 runtime 假设**：不 spawn、不需要 reactor，因此**全部 18 个测试在 Miri 下能跑**
+  ——包括新的 4 个。
+
+两条路径共用同一套验收规则：`read::finish_unpacked` 把已解包的字节交给
+`capnp::serialize::frame_length`，所以一条 packed 消息与同等大小的未压缩消息会被
+一起接受或一起拒绝。
+
+**过程中的一个反复犯的错**：那份 56 字节的参考数据我手抄了三次，三次都错（少写尾部
+的零）。最后用脚本从 `capnp convert packed:binary` 的输出直接生成常量，并把两份
+测试各自的副本合并成 `capnp::serialize_packed::REFERENCE_PACKED` /
+`REFERENCE_UNPACKED`。手写字节常量应当用工具生成。
+
 ### 11.10.10 packed 编码的交叉验证
 
 packed 编码有自己的 writer 与 reader，往返测试抓不住**两边一致地错**：如果 tag 布局
