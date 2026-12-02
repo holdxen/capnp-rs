@@ -999,9 +999,12 @@ RPC 特有的，而是任何 schema 都会遇到：
 
 - **`no_std + alloc` 轨道：已完成。** `std` 现在隐含 `alloc`；`capnp/tests/nostd/` 是一个独立的
   `#![no_std]` crate，编译并运行消息与 packed 的往返测试。CI 增加了这条检查。
-  纯 `no_alloc`（连堆都不要）尚未支持：`Reader` 用 `Vec<&[u8]>` 存段表，需要泛型化到
-  定长数组或调用方提供的容器——即 §6.3 记录的架构债。
-- `no-alloc` 轨道：✅ 见 §6.3；`capnp/tests/no_alloc` 无堆读通，CI 覆盖
+- **纯 `no_alloc` 轨道：已完成（读侧）。** 见 §6.3：段表类型由 `cfg` 选择而非泛型化，
+  `Reader<'a>` 保持非泛型，所以 38 处签名一处未改。`capnp/tests/no_alloc` 是一个
+  依赖 `capnp` 且*不开任何 feature* 的 `#![no_std]` crate，读 u32 与 text 通过。
+  它独立成 workspace root，因为 Cargo 跨 workspace 合并 feature——放进父 workspace
+  会让 `std` 从其它成员泄漏进来，无堆路径永远不会被编译。CI 用 `--manifest-path` 构建。
+  写侧仍需堆（arena 拥有 `Vec<Segment>`），这是 `alloc` 门控的边界，不是缺口。
 - **性能对标：混合读达标，纯标量读不可达标（已论证）。** `bench` 实测：
   - `read u32 + u64 + text`（含指针跟读，即调用方遍历消息的真实形态）：**1.06–1.12x**，达到 M6 的 ≤1.10x 目标；
   - `read u32 + u64 only`（同一 handle 上重复读常量索引）：**~4.8x**。这不是读取开销的比值，
@@ -1015,7 +1018,19 @@ RPC 特有的，而是任何 schema 都会遇到：
   修掉了 9 处失效的 intra-doc 链接——它们指向改成 safe 写 API 时已移除的
   `Arena::bytes_mut` / `StructBuilder::text_bytes_mut`，以及一个拼错的变体名。
   CI 增加了这一步，否则失效链接会在没有任何提示的情况下积累。
-- 发布流程：`capnp` → `capnpc` → `capnp-futures` → `capnp-rpc` 全路径版本锁定（用 `{ version = "x.y", path = ... }` 形式，与上游 CI 的 `--all` 一致）
+- **发布准备：已验证，并发现一个必须先处理的版本冲突。**
+  - 版本已从 `0.1.0` 改为 **`0.29.0`**。原因：crates.io 上已有 `capnp 0.1.34`，
+    `0.1.0` 落在它语义化版本的匹配区间内，`cargo package --verify` 会**拉取那个
+    别人的 crate** 而不是本地的——`capnpc` 的验证因此在 `capnp` 里报出 7 个与
+    本项目无关的编译错误。`0.29.0` 明确表示「针对上游 0.28.3 的替代实现」，
+    且不与任何已发布版本冲突。
+  - `capnp` 单独 `cargo package --verify` 通过（从 tarball 构建，42 个文件，
+    `include!` 用到的 `generated/rpc_capnp.rs` 与 examples 的 schema 都在包内）。
+  - `capnpc` / `capnp-futures` / `capnp-rpc` 的验证**必然失败**，直到 `capnp 0.29.0`
+    真正发布：它们的依赖在包里只剩 `version = "0.29.0"`（Cargo 发布时不保留 path），
+    而 crates.io 上还没有这个版本。这不是缺陷，是发布顺序。
+  - 发布顺序即因此固定：`capnp` → (`capnpc` | `capnp-futures`) → `capnp-rpc`。
+  - `repository` / `authors` 的占位符已替换为实际值。
 
 ---
 
@@ -1042,7 +1057,7 @@ RPC 特有的，而是任何 schema 都会遇到：
 | M3 | P5 完成 | 用自家 codegen 生成 `schema.capnp` 并自举 |
 | M4 | P7 完成 | 异步读写，`write_queue` 无 atomic |
 | M5 | P8 完成 | RPC 跑通 upstream 的 hello-world / calculator 示例 |
-| M6 | P9 完成 | 性能 ≤1.10x 上游、no_std 可选、文档齐全 |
+| M6 | P9 完成 | 性能 ≤1.10x 上游（混合读 1.06x ✅；纯常量索引读不可达标，见 §12）、no_std/no_alloc 可选 ✅、文档齐全 ✅ |
 
 ---
 

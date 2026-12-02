@@ -10,15 +10,15 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.29.0"
 edition = "2024"
 rust-version = "1.87.0"
 license = "MIT"
-repository = "https://github.com/<your-username>/capnp-rs"
-authors = ["<your name>"]
+repository = "https://github.com/holdxen/capnp-rs"
+authors = ["holdxen"]
 
 [workspace.dependencies]
-capnp = { version = "0.1.0", path = "capnp" }
+capnp = { version = "0.29.0", path = "capnp" }
 
 # Deny the things this rewrite exists to avoid: raw unsafe everywhere except
 # the single, documented FFI/allocation boundary you decide to keep.
