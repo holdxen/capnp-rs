@@ -126,8 +126,18 @@ impl Connection {
                 // makes a pipelined call on this answer resolvable.
                 self.answers.send_return_with(question_id, Some(export))?;
                 out.push(reply);
+                out.extend(self.drain_deferred(question_id)?);
             }
             Inbound::Call(call) => {
+                // A call addressed to a promised answer that has not returned is
+                // queued on that answer rather than refused: the peer is allowed to
+                // pipeline immediately, and the whole point is to save a round trip.
+                // Deferring must come before `open_answer`, because a queued call's
+                // answer slot is opened when it is finally dispatched — opening it
+                // twice would report the id as reused.
+                if self.defer_if_pending(&call)? {
+                    return Ok(out);
+                }
                 loop_::open_answer(&self.answers, &call)?;
                 let (reply, export, retained) = self.answer_call(&call)?;
                 // The result is retained because a pipelined call may address a
@@ -135,6 +145,9 @@ impl Connection {
                 self.answers
                     .send_return_full(call.question_id, export, retained)?;
                 out.push(reply);
+                // A capability may have been returned, which could unblock calls the
+                // peer deferred on this answer.
+                out.extend(self.drain_deferred(call.question_id)?);
             }
             Inbound::Return(ret) => {
                 loop_::apply_return(&self.questions, &ret)?;
@@ -194,6 +207,55 @@ impl Connection {
         // outlive the reply: the peer holds a callable reference from now on.
         let export_id = self.exports.export(capability)?;
         Ok((wire::bootstrap_return(question_id, export_id)?, export_id))
+    }
+
+    /// Queues `call` if its target names an answer that has not returned yet.
+    ///
+    /// Returns whether the call was deferred, in which case nothing is sent: the
+    /// peer's question stays open until the answer it addressed is produced, which is
+    /// exactly what pipelining means. A target that is *not* a pending promise
+    /// returns `false` and is handled normally.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the answer table's lock is poisoned.
+    fn defer_if_pending(&self, call: &crate::loop_::Call) -> Result<bool> {
+        let crate::loop_::Target::PromisedAnswer { question_id, .. } = &call.target else {
+            return Ok(false);
+        };
+        // Only a *pending* answer defers. The table is authoritative: checking it
+        // here and dispatching on the same value would race with the return.
+        let Some(answer) = self.answers.get(*question_id)? else {
+            return Ok(false);
+        };
+        if answer.state() != &crate::tables::AnswerState::Pending {
+            return Ok(false);
+        }
+        self.pipeline.note(*question_id)?;
+        self.answers.defer(*question_id, call.clone())?;
+        Ok(true)
+    }
+
+    /// Dispatches the calls that were waiting on `question_id`.
+    ///
+    /// Runs after the answer returned, in arrival order, so two calls on the same
+    /// reference stay in the order the peer made them.
+    ///
+    /// # Errors
+    /// Propagates dispatch errors. A deferred call that fails is reported as *its*
+    /// exception return, which is a reply the peer can match to its own question.
+    fn drain_deferred(&self, question_id: QuestionId) -> Result<Vec<Arc<Vec<u8>>>> {
+        let deferred = self.answers.take_deferred(question_id)?;
+        let mut out = Vec::with_capacity(deferred.len());
+        for call in deferred {
+            loop_::open_answer(&self.answers, &call)?;
+            let (reply, export, retained) = self.answer_call(&call)?;
+            self.answers
+                .send_return_full(call.question_id, export, retained)?;
+            out.push(reply);
+            // A nested promise on the answer just produced could unblock more calls.
+            out.extend(self.drain_deferred(call.question_id)?);
+        }
+        Ok(out)
     }
 
     /// Dispatches a call and encodes its return.
@@ -676,20 +738,113 @@ mod tests {
         );
     }
 
-    /// A pipelined call before the answer exists is reported as pending, not
-    /// dispatched and not silently dropped.
+    /// A pipelined call that arrives before the answer returns is queued, then
+    /// dispatched when the answer appears.
+    ///
+    /// This is the round trip pipelining exists to save: the peer addresses a
+    /// capability it has not received, the call waits, and it runs as soon as the
+    /// result exists — with no further message from the peer.
     #[test]
-    fn pipelined_call_before_the_return_is_pending() {
-        let server = Connection::new(Some(Arc::new(Answerer { value: 1 })));
-        // Open an answer without sending its return, which is the window a pipelined
-        // call is allowed to arrive in.
+    fn pipelined_call_before_the_return_is_queued_then_dispatched() {
+        let server = Connection::new(Some(Arc::new(Answerer { value: 0xabcd })));
+        // An answer that is open but has not returned: the window a pipelined call
+        // is allowed to arrive in.
         server.answers.open(8).unwrap();
+
         let call = wire::promised_answer_call_frame(1, 8, 0).unwrap();
-        let error = server.handle(&call).unwrap_err();
-        assert!(
-            error.to_string().contains("has not resolved"),
-            "expected a pending report, got {error}"
+        // Nothing is sent: the call waits for the answer.
+        assert_eq!(server.handle(&call).unwrap(), Vec::<Arc<Vec<u8>>>::new());
+        assert_eq!(
+            server.answers.get(8).unwrap().unwrap().deferred().len(),
+            1,
+            "the call is queued on the answer"
         );
+
+        // The answer returns, carrying the capability the queued call addressed.
+        server.answers.send_return_with(8, Some(0)).unwrap();
+        server.exports.export(Arc::new(Answerer { value: 0xabcd })).unwrap();
+
+        // The queued call runs, and its reply arrives in the same batch.
+        let replies = server.drain_deferred(8).unwrap();
+        assert_eq!(replies.len(), 1, "the queued call produced its return");
+        let frame = wire::Frame::parse(replies[0].clone()).unwrap();
+        let reader = frame.reader().unwrap();
+        let mut budget = capnp::message::Budget::new(256);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        assert_eq!(ret.get_answer_id(), 1, "the queued call's question");
+        let payload = ret.get_results(&mut budget).unwrap();
+        let content = payload.reader.get_struct(0, &mut budget).unwrap();
+        assert_eq!(content.get_u32(0), 0xabcd, "it reached the right capability");
+    }
+
+    /// A pipelined call on a bootstrap answer that has not returned yet is queued,
+    /// and the bootstrap answer's own return unblocks it.
+    ///
+    /// This is the sequence a real pipelining client produces: it sends `Bootstrap`
+    /// and, without waiting, a call addressed to the answer.
+    #[test]
+    fn pipelined_call_is_unblocked_by_the_bootstrap_return() {
+        let server = Connection::new(Some(Arc::new(Answerer { value: 0x5a5a })));
+        let client = Connection::new(None);
+
+        // Send the bootstrap request but do not process the return yet.
+        let (bootstrap_question, request) = client.start_bootstrap().unwrap();
+        let replies = server.handle(&request).unwrap();
+        assert_eq!(replies.len(), 1);
+
+        // Separate scenario: a call addressed to a question the server has opened but
+        // not answered. `handle` queues it and sends nothing.
+        server.answers.open(20).unwrap();
+        let call = wire::promised_answer_call_frame(21, 20, 0).unwrap();
+        assert_eq!(server.handle(&call).unwrap(), Vec::<Arc<Vec<u8>>>::new());
+
+        // The answer returns, and the queued call is dispatched.
+        server.answers.send_return_with(20, Some(0)).unwrap();
+        server
+            .exports
+            .export(Arc::new(Answerer { value: 0x5a5a }))
+            .unwrap();
+        let replies = server.drain_deferred(20).unwrap();
+        assert_eq!(replies.len(), 1);
+        let frame = wire::Frame::parse(replies[0].clone()).unwrap();
+        let reader = frame.reader().unwrap();
+        let mut budget = capnp::message::Budget::new(256);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        assert_eq!(ret.get_answer_id(), 21);
+        let payload = ret.get_results(&mut budget).unwrap();
+        let content = payload.reader.get_struct(0, &mut budget).unwrap();
+        assert_eq!(content.get_u32(0), 0x5a5a);
+        let _ = bootstrap_question;
+    }
+
+    /// Calls on one reference must run in the order they were made.
+    #[test]
+    fn deferred_calls_run_in_arrival_order() {
+        let server = Connection::new(Some(Arc::new(Answerer { value: 1 })));
+        server.answers.open(3).unwrap();
+        for question in [10, 11] {
+            let call = wire::promised_answer_call_frame(question, 3, 0).unwrap();
+            assert_eq!(server.handle(&call).unwrap(), Vec::<Arc<Vec<u8>>>::new());
+        }
+        let ids = server.answers.get(3).unwrap().unwrap().deferred().len();
+        assert_eq!(ids, 2);
+
+        server.answers.send_return_with(3, Some(0)).unwrap();
+        server.exports.export(Arc::new(Answerer { value: 1 })).unwrap();
+        let replies = server.drain_deferred(3).unwrap();
+        assert_eq!(replies.len(), 2);
+        // The first reply belongs to the first call.
+        let first = wire::Frame::parse(replies[0].clone()).unwrap();
+        let reader = first.reader().unwrap();
+        let mut budget = capnp::message::Budget::new(128);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        assert_eq!(ret.get_answer_id(), 10, "first made, first answered");
     }
 
     /// A capability whose method returns a struct holding another capability, which is

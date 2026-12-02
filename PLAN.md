@@ -942,13 +942,12 @@ RPC 层，从不进入 `capnp`。
 
 仍未实现（按阻塞关系排列）：
 
-1. **pipeline 的等待队列**。空 transform 与非空 transform 的 `PromisedAnswer` 都
-   已能派发：答案表在 `Finish` 之前保留结果字节，`walk` 沿 transform 的指针槽找到
-   capability，再经保留的 export 列表换成可调用的对象。仍未支持的是「答案尚未返回
-   就到达的调用」——排队它需要任务集，目前明确报告为 `Pending`。
-2. **真正的异步**：`Connection::handle` 是同步的，一次一帧。一个会真正等待的
-   future 目前报 `Pending` 而不是被静默丢弃。要让连接并发，需要把传输层做成
-   可交错的。
+1. **level-1 的 pipelining 已完整**。空/非空 transform 都能派发；「答案尚未返回就
+   到达的调用」被排在该答案的队列里，answer 一产生就按到达顺序派发。协议要求的
+   E-order（同一引用上的调用按发起顺序投递）由队列顺序保证。
+2. **真正的异步**：`Connection::handle` 是同步的，一次一帧；`block_on` 只驱动一次
+   轮询，会真正等待的 future 报错而不是被静默丢弃。要让连接并发，需要把传输层做成
+   可交错的（任务集 + 可挂起的 future）。这是下一阶段的主要工作。
 3. **`Resolve` / `Release` 之外的 level-1 消息**：`Disembargo`、`Provide`、
    `Accept`、`Join` 仍走 `unimplemented` 回显。
 4. **flow control**：协议的可选优化，不实现也不影响正确性。

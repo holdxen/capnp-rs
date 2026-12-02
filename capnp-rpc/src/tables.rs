@@ -104,6 +104,13 @@ pub struct Answer {
     result_export: Option<ExportId>,
     /// The result, retained until `Finish` so transforms can be resolved into it.
     result: Option<AnswerResult>,
+    /// Calls that arrived before this answer returned, waiting to be dispatched.
+    ///
+    /// An empty transform on a pending answer is not an error: the peer is allowed to
+    /// call a promised answer immediately, and the call is held here until the return
+    /// exists. Ordering is preserved, because two calls on the same reference must be
+    /// delivered in the order they were made.
+    deferred: Vec<crate::loop_::Call>,
 }
 
 impl Answer {
@@ -123,6 +130,12 @@ impl Answer {
     #[must_use]
     pub fn result(&self) -> Option<&AnswerResult> {
         self.result.as_ref()
+    }
+
+    /// Calls waiting for this answer to return.
+    #[must_use]
+    pub fn deferred(&self) -> &[crate::loop_::Call] {
+        &self.deferred
     }
 }
 
@@ -411,6 +424,7 @@ impl AnswerTable {
                 state: AnswerState::Pending,
                 result_export: None,
                 result: None,
+                deferred: Vec::new(),
             },
         );
         Ok(())
@@ -469,6 +483,44 @@ impl AnswerTable {
     /// As [`Self::send_return_with`].
     pub fn send_return(&self, id: QuestionId) -> Result<()> {
         self.send_return_with(id, None)
+    }
+
+    /// Records a call that must wait for `id` to return.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned, or when `id` has no open
+    /// answer. A call naming an unknown answer is a protocol violation: there is
+    /// nothing that could ever make it resolvable.
+    pub fn defer(&self, id: QuestionId, call: crate::loop_::Call) -> Result<()> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("answer table is poisoned"))?;
+        let entry = map
+            .get_mut(&id)
+            .ok_or(Error::BuildFailed("promised answer names an unknown question"))?;
+        if entry.state != AnswerState::Pending {
+            // The return already exists, so the call should have been dispatched
+            // rather than deferred. Reaching here means the caller raced the state.
+            return Err(Error::BuildFailed("answer already returned"));
+        }
+        entry.deferred.push(call);
+        Ok(())
+    }
+
+    /// Takes the calls waiting on `id`, leaving the queue empty.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn take_deferred(&self, id: QuestionId) -> Result<Vec<crate::loop_::Call>> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("answer table is poisoned"))?;
+        Ok(match map.get_mut(&id) {
+            Some(entry) => std::mem::take(&mut entry.deferred),
+            None => Vec::new(),
+        })
     }
 
     /// The answer's entry, if any.
