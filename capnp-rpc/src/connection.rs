@@ -191,13 +191,18 @@ impl Connection {
 
     /// Finds the capability a call names.
     fn resolve_target(&self, call: &crate::loop_::Call) -> Result<Arc<dyn Capability>> {
-        // `Call.target.importedCap` names one of the exports this side sent. A
-        // promised-answer target needs a pipeline table, which does not exist yet, so
-        // it is refused rather than misaddressed.
-        let export_id = call.target.ok_or(Error::BuildFailed(
-            "call target is not an imported capability",
-        ))?;
-        self.exports.get(export_id)
+        // `importedCap` names one of the exports this side sent. A promised-answer
+        // target needs a pipeline table, which does not exist yet: refusing it is
+        // honest, while guessing an export would dispatch to the wrong capability.
+        match &call.target {
+            crate::loop_::Target::ImportedCap(export_id) => self.exports.get(*export_id),
+            crate::loop_::Target::PromisedAnswer { .. } => Err(Error::BuildFailed(
+                "promise pipelining is not implemented",
+            )),
+            crate::loop_::Target::Unknown => {
+                Err(Error::BuildFailed("call target is not understood"))
+            }
+        }
     }
 
     /// Encodes the `Finish` that completes a question.

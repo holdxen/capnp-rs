@@ -254,6 +254,48 @@ pub fn bootstrap_return(question_id: u32, export_id: u32) -> Result<Arc<Vec<u8>>
     encode(&builder)
 }
 
+/// Builds a `Call` addressed to a promised answer of `promise_question`.
+///
+/// A promised-answer target names a result that does not exist yet: the transform
+/// selects a pointer field inside it. `transform_field` is that field index.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn promised_call_frame(
+    question_id: u32,
+    promise_question: u32,
+    transform_field: u16,
+    method: u16,
+) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+
+        let call = root.init_struct(0, 3, 3)?;
+        call.set_u32(0, question_id)?;
+        call.set_u16(2, method)?;
+        call.set_u16(3, 0)?;
+
+        // `target.promisedAnswer`: discriminant 1, holding a `PromisedAnswer` struct
+        // in pointer slot 0. `PromisedAnswer` has 1 data word and 1 pointer.
+        let target = call.init_struct(0, 1, 1)?;
+        target.set_u16(2, 1)?;
+        let promised = target.init_struct(0, 1, 1)?;
+        promised.set_u32(0, promise_question)?;
+        // The transform is a list of ops; `getPointerField` is discriminant 1 with a
+        // u16 field index in data slot 0.
+        let ops = promised.init_struct_list(0, 1, 1, 0)?;
+        let op = promised.get_struct_element(ops, 0)?;
+        op.set_u16(0, 1)?;
+        op.set_u16(1, transform_field)?;
+
+        let payload = call.init_struct(1, 0, 2)?;
+        payload.init_list(0, capnp::wire::ElementSize::Byte, 1)?;
+    }
+    encode(&builder)
+}
+
 /// Builds a `Call` addressed to `target_export`, asking for `method`.
 ///
 /// `params` supplies the params payload bytes verbatim, so a caller can send a

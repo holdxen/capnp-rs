@@ -917,6 +917,58 @@ far pointer 可以把列表体放到另一个段。而我在性能优化时让
 跨线程使用，代价是 capability 路径上有锁——这是本项目接受的取舍，因为锁只出现在
 RPC 层，从不进入 `capnp`。
 
+### 11.6 RPC 当前状态（2026-12-02）
+
+协议层已跑通 **bootstrap 的完整往返**，两个 `Connection` 互相驱动、无 I/O：
+
+```
+客户端 start_bootstrap() → Bootstrap 帧
+服务端 handle()          → 导出 bootstrap cap，回 Return
+客户端 handle(Return)    → 记录 return，发 Finish
+服务端 handle(Finish)    → 释放 answer 与 export
+```
+
+已实现的部分：
+
+| 组件 | 状态 | 说明 |
+|---|---|---|
+| `tables` | ✅ | question / answer / export 三张表，最低空闲 id 复用 |
+| `loop_` | ✅ | 纯函数分派：一帧进，一个 `Inbound` 动作出 |
+| `connection` | ✅ | 粘连表与传输，一次处理一帧 |
+| `message::copy` | ✅ | 跨消息对象拷贝（结果值与 `unimplemented` 回显都依赖它） |
+| capability 指针 | ✅ | `capnp` 只读写表索引，不认识 capability 本体 |
+
+仍未实现（按阻塞关系排列）：
+
+1. **promise pipelining**。`Call.target.promisedAnswer` 现在被**忠实解码**为
+   `Target::PromisedAnswer { question_id, transform }`，信息没有丢失；但派发时
+   仍然拒绝，因为解析它需要一张 pipeline 表。把合法的 pipelined 调用当成「未知
+   capability」会误报，所以它单独有一个变体。
+2. **真正的异步**：`Connection::handle` 是同步的，一次一帧。一个会真正等待的
+   future 目前报 `Pending` 而不是被静默丢弃。要让连接并发，需要把传输层做成
+   可交错的。
+3. **`Resolve` / `Release` 之外的 level-1 消息**：`Disembargo`、`Provide`、
+   `Accept`、`Join` 仍走 `unimplemented` 回显。
+4. **flow control**：协议的可选优化，不实现也不影响正确性。
+
+### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
+
+RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是
+RPC 特有的，而是任何 schema 都会遇到：
+
+1. **枚举字段被当成 struct**。枚举存在数据段（`u16`），struct getter 会跟一个
+   从未写入的指针槽。`schema.capnp` 的 `Type` 有 19 个变体，经 `Field` 的 union
+   到达，所以整条 schema 管线都受影响。`Type` 现在拆成 `Struct(id)` 与 `Enum(id)`。
+2. **group 字段生成成空函数**。`Call.sendResultsTo` 是 group：成员 offset 相对
+   **父结构**，判别槽在父结构的数据段。现在 group 生成一个模块，其 `Reader`
+   包装父级的同一个 `StructReader`（上游正是 `self.reader.into()`）。group 不生成
+   `_list` 模块，因为 group 不能作列表元素。
+3. **struct 字段 getter 返回了所在模块的 `Reader`**，而不是目标类型的。形状偶然
+   相同时能通过编译，但调用者拿不到目标类型的 accessor。
+4. **路径拼出 `self::::Reader`**。旧助手把后缀拼到末段、又单独加 `self::`，于是
+   引用兄弟模块时两者叠加。现在拆成 `path_to`（产出模块表达式）与
+   `list_module_path`（把 `<T>_list` 放在元素模块旁边）。
+
 ## 12. P9 — 稳定化
 
 - **`no_std + alloc` 轨道：已完成。** `std` 现在隐含 `alloc`；`capnp/tests/nostd/` 是一个独立的

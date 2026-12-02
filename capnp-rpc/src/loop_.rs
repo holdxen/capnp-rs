@@ -57,17 +57,36 @@ pub enum Inbound {
     Release(Release),
 }
 
+/// What a call is addressed to.
+///
+/// The protocol has two forms, and they are not interchangeable: an imported
+/// capability is one the peer already holds, while a promised answer names a *result
+/// that does not exist yet*. Resolving the second needs a pipeline table, so it is
+/// carried but not dispatched — collapsing it into "unknown capability" would
+/// misreport a valid message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// An export id this side sent (`MessageTarget.importedCap`).
+    ImportedCap(u32),
+    /// A not-yet-existent result of question `question_id`, with the transform that
+    /// selects the capability inside it.
+    PromisedAnswer {
+        /// The question whose result is being promised.
+        question_id: QuestionId,
+        /// `PromisedAnswer.transform`: pointer fields to follow inside the result.
+        transform: Vec<u16>,
+    },
+    /// A target whose discriminant this build does not know.
+    Unknown,
+}
+
 /// A dispatched call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
     /// The question id the caller chose; the return must carry it back.
     pub question_id: QuestionId,
-    /// The capability the call is addressed to: an export id this side sent.
-    ///
-    /// `None` means the target is a promised answer (pipelining), which this
-    /// implementation does not support yet. Resolving that needs a pipeline table,
-    /// so the call is reported as unimplemented rather than guessed at.
-    pub target: Option<u32>,
+    /// What the call is addressed to.
+    pub target: Target,
     /// Interface and method the caller asked for.
     pub interface_id: u64,
     /// Method ordinal within the interface.
@@ -236,12 +255,33 @@ fn read_call(
     let target = if call.has_target() {
         let target = call.get_target(budget)?;
         match target.which() {
-            Some(MessageTargetWhich::ImportedCap) => Some(target.get_imported_cap()),
-            // Promised-answer and unknown targets are not resolvable here.
-            _ => None,
+            Some(MessageTargetWhich::ImportedCap) => Target::ImportedCap(target.get_imported_cap()),
+            Some(MessageTargetWhich::PromisedAnswer) => {
+                let promised = target.get_promised_answer(budget)?;
+                // `transform` is a list of ops; only `getPointerField` carries a
+                // value. Keeping just the field indices is enough to rediscover the
+                // capability once pipelining exists.
+                let ops = promised.get_transform(budget)?;
+                let mut transform = Vec::with_capacity(ops.len());
+                for i in 0..ops.len() {
+                    let op = ops.get(i, budget)?;
+                    // `noop` contributes no step, so only `getPointerField` matters.
+                    if let Some(
+                        wire::rpc_capnp::promised_answer::op::OpWhich::GetPointerField,
+                    ) = op.which()
+                    {
+                        transform.push(op.get_get_pointer_field());
+                    }
+                }
+                Target::PromisedAnswer {
+                    question_id: promised.get_question_id(),
+                    transform,
+                }
+            }
+            None => Target::Unknown,
         }
     } else {
-        None
+        Target::Unknown
     };
     let payload = call.get_params(budget)?;
     let params = read_payload(payload, bytes, budget)?;
@@ -429,6 +469,36 @@ mod tests {
         assert!(call.results_to_caller, "caller is the default target");
     }
 
+    /// A promised-answer target must be decoded faithfully, not collapsed into
+    /// "unknown capability": it is a valid message naming a result that does not
+    /// exist yet, and misreporting it would hide a case pipelining has to handle.
+    #[test]
+    fn promised_answer_target_is_carried() {
+        let bytes = wire::promised_call_frame(3, 7, 2, 1).unwrap();
+        let Inbound::Call(call) = receive_bytes(&bytes).unwrap() else {
+            panic!("expected a call");
+        };
+        assert_eq!(
+            call.target,
+            Target::PromisedAnswer {
+                question_id: 7,
+                transform: vec![2],
+            }
+        );
+    }
+
+    /// A call to an export names that export, not a promised answer.
+    #[test]
+    fn imported_cap_target_is_carried() {
+        let bytes = call_frame(1, 0x55, 4);
+        let Inbound::Call(call) = receive_bytes(&bytes).unwrap() else {
+            panic!("expected a call");
+        };
+        assert_eq!(call.target, Target::ImportedCap(0));
+        assert_eq!(call.method, 4);
+        assert_eq!(call.interface_id, 0x55);
+    }
+
     #[test]
     fn finish_carries_its_question_id() {
         let bytes = wire::finish_frame(9).unwrap();
@@ -513,7 +583,7 @@ mod tests {
         let answers = AnswerTable::new();
         let call = Call {
             question_id: 4,
-            target: Some(0),
+            target: Target::ImportedCap(0),
             interface_id: 0,
             method: 0,
             params: ParamsPayload {
