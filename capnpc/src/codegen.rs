@@ -427,6 +427,46 @@ fn write_struct_list_body(out: &mut String, element: &str, depth: usize) {
 ///
 /// ## Why the client holds a `Cap`
 ///
+/// Whether a params struct holds a capability, directly or nested.
+///
+/// A method whose params carry a capability needs the caller to describe it: the wire
+/// stores an *index* into `Payload.capTable`, and without a descriptor the callee reads
+/// a number naming nothing. A method with no such field must not be given a table
+/// argument it cannot use, which is why this is computed rather than assumed.
+///
+/// Nested structs and lists are followed because the index can be anywhere in the
+/// content: `Foo` holding a `Bar` with an interface field needs a table just as much.
+fn params_hold_capabilities(param_struct: u64, all: &[Node]) -> bool {
+    /// Whether `node`'s fields name a capability anywhere inside them.
+    fn node_has_cap(node: &Node, all: &[Node]) -> bool {
+        // A `visited` set is unnecessary in practice (schemas are acyclic), but a
+        // recursive type would make this loop forever without one.
+        fn type_has_cap(ty: &Type, all: &[Node], depth: usize) -> bool {
+            // The depth cap keeps a self-referential schema from recursing forever;
+            // `Type` can nest a list of a list of a struct.
+            if depth > 8 {
+                return false;
+            }
+            match ty {
+                Type::Interface(_) => true,
+                Type::List(element) => type_has_cap(element, all, depth + 1),
+                Type::Struct(id) => all
+                    .iter()
+                    .find(|n| n.id == *id)
+                    .is_some_and(|n| node_has_cap(n, all)),
+                _ => false,
+            }
+        }
+        node.fields.iter().any(|f| type_has_cap(&f.ty, all, 0))
+    }
+
+    all.iter()
+        .find(|n| n.id == param_struct)
+        .is_some_and(|node| node_has_cap(node, all))
+}
+
+/// Emits the client side of an interface.
+///
 /// A generated client wraps `capnp_rpc::connection::Cap`, which pairs a connection with
 /// the export id the peer named. Keeping the transport out of the generated code means
 /// the same client works over a socket, over two in-process connections, or over
@@ -438,7 +478,7 @@ fn write_interface(
     node: &Node,
     path: &[String],
     modules: &[(u64, String)],
-    _all: &[Node],
+    all: &[Node],
 ) -> Result<(), Error> {
     let _ = writeln!(out, "    /// A client for this interface.");
     let _ = writeln!(out, "    #[derive(Clone, Debug)]");
@@ -508,6 +548,46 @@ fn write_interface(
             method.ordinal
         );
         let _ = writeln!(out, "        }}");
+        // A method whose params hold a capability needs a second entry point: the
+        // caller has to describe each table entry, and only it knows which side hosts
+        // them. Emitting this only where the schema allows it keeps every other
+        // method's signature free of an argument it could not use.
+        if params_hold_capabilities(method.param_struct, all) {
+            let _ = writeln!(
+                out,
+                "        /// Starts `{}` with the capabilities its params reference.",
+                method.name
+            );
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(
+                out,
+                "        /// `cap_table` describes what each index in the params' `capTable`"
+            );
+            let _ = writeln!(
+                out,
+                "        /// names. The order is the wire order: index 0 is the first entry."
+            );
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(out, "        /// Propagates frame-build and table errors.");
+            let _ = writeln!(out, "        pub fn {name}_with_caps(");
+            let _ = writeln!(out, "            &self,");
+            let _ = writeln!(out, "            params: &[u8],");
+            let _ = writeln!(
+                out,
+                "            cap_table: &[::capnp_rpc::wire::CapDescriptor],"
+            );
+            let _ = writeln!(
+                out,
+                "        ) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {{"
+            );
+            let _ = writeln!(
+                out,
+                "            self.cap.call_with_caps(Self::TYPE_ID, {}, params, cap_table)",
+                method.ordinal
+            );
+            let _ = writeln!(out, "        }}");
+        }
         // The question id is what a pipelined call names. Without exposing it a caller
         // can only wait for the result, which is the latency pipelining exists to avoid.
         let _ = writeln!(

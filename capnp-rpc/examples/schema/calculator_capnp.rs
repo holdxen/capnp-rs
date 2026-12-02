@@ -37,6 +37,21 @@ pub mod calculator {
         pub fn evaluate(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 0, params)
         }
+        /// Starts `evaluate` with the capabilities its params reference.
+        ///
+        /// `cap_table` describes what each index in the params' `capTable`
+        /// names. The order is the wire order: index 0 is the first entry.
+        ///
+        /// # Errors
+        /// Propagates frame-build and table errors.
+        #[inline]
+        pub fn evaluate_with_caps(
+            &self,
+            params: &[u8],
+            cap_table: &[::capnp_rpc::wire::CapDescriptor],
+        ) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
+            self.cap.call_with_caps(Self::TYPE_ID, 0, params, cap_table)
+        }
         /// Starts `evaluate`, reporting the question id.
         ///
         /// The id names this call in a `PromisedAnswer`, so a capability
@@ -73,6 +88,21 @@ pub mod calculator {
         #[inline]
         pub fn def_function(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
             self.cap.call(Self::TYPE_ID, 1, params)
+        }
+        /// Starts `defFunction` with the capabilities its params reference.
+        ///
+        /// `cap_table` describes what each index in the params' `capTable`
+        /// names. The order is the wire order: index 0 is the first entry.
+        ///
+        /// # Errors
+        /// Propagates frame-build and table errors.
+        #[inline]
+        pub fn def_function_with_caps(
+            &self,
+            params: &[u8],
+            cap_table: &[::capnp_rpc::wire::CapDescriptor],
+        ) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
+            self.cap.call_with_caps(Self::TYPE_ID, 1, params, cap_table)
         }
         /// Starts `defFunction`, reporting the question id.
         ///

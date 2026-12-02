@@ -130,6 +130,25 @@ impl Cap {
         self.call_with_question_and_caps(interface_id, method, params, &[])
     }
 
+    /// Sends a call whose params reference capabilities, without reporting the id.
+    ///
+    /// The same frame [`Self::call_with_question_and_caps`] builds, for a caller that
+    /// does not need the question id.
+    ///
+    /// # Errors
+    /// Propagates frame-build errors and table violations.
+    pub fn call_with_caps(
+        &self,
+        interface_id: u64,
+        method: u16,
+        params: &[u8],
+        cap_table: &[wire::CapDescriptor],
+    ) -> Result<Vec<Arc<Vec<u8>>>> {
+        let (_, frames) =
+            self.call_with_question_and_caps(interface_id, method, params, cap_table)?;
+        Ok(frames)
+    }
+
     /// Sends a call whose params reference `cap_table`, reporting the question id.
     ///
     /// A parameter struct may hold capabilities: a callback, a sub-interface. The wire
@@ -233,29 +252,21 @@ impl Capability for Cap {
     /// the way [`Cap::call`] does. It queues them in
     /// [`Connection::take_outbound`], which the transport drains each loop.
     ///
-    /// ## What this cannot express
+    /// ## What carries the params' capabilities
     ///
-    /// Params whose content holds capabilities: [`crate::Params`] carries a
-    /// [`crate::CapTable`], and
-    /// each slot has to become a descriptor naming an export this side owns. That is a
-    /// stateful step against the connection's export table, so it needs
-    /// [`Cap::call_importing`]. A `Params` with a non-empty table is refused here rather
-    /// than sent with indices the peer cannot resolve.
+    /// [`crate::Params`] holds a [`crate::CapTable`], and each slot has to become a
+    /// descriptor naming an export this side owns — a stateful step against the
+    /// connection's export table. [`Self::call_importing`] is that step, and this
+    /// forwards to it rather than duplicating the logic: a `Params` that carries
+    /// capabilities must work here too, because a callee holding a callback will call
+    /// it back through exactly this path.
     fn call(
         self: Arc<Self>,
         interface_id: u64,
         method: u16,
         params: crate::Params,
     ) -> Pin<Box<dyn Future<Output = Result<crate::Results>> + Send + 'static>> {
-        Box::pin(async move {
-            if !params.cap_table().is_empty() {
-                return Err(Error::BuildFailed(
-                    "params carrying capabilities need call_importing",
-                ));
-            }
-            self.call_blocking(interface_id, method, params.bytes(), &[])
-                .await
-        })
+        Box::pin(async move { self.call_importing(interface_id, method, params).await })
     }
 }
 

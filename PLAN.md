@@ -936,14 +936,14 @@ RPC 层，从不进入 `capnp`。
 | `message::copy` | ✅ | 跨消息对象拷贝（结果值与 `unimplemented` 回显都依赖它） |
 | capability 指针 | ✅ | `capnp` 只读写表索引，不认识 capability 本体 |
 | 能力表随载荷传递 | ✅ | `Params`/`Results` 都带 `CapTable`；结果里的能力可被导出 |
-| 参数里的 capability（回调） | ✅ | `dispatch` 把 payload 的 capTable 解析成本地句柄；`Cap` 实现 `Capability`，回调可被调用 |
+| 参数里的 capability（回调） | ✅ | `dispatch` 把 payload 的 capTable 解析成本地句柄；`Cap` 实现 `Capability`，回调可被调用；生成器为这类方法生成 `_with_caps` |
 | descriptor 方向 | ✅ | `CapSlot` 区分 `senderHosted`/`receiverHosted`/`receiverAnswer`/`none`，两侧 id 空间不混用 |
 | 方法返回 capability | ✅ | 结果根的 capability 被导出，`capTable` 描述它，调用方可继续调用 |
 | **与上游 C++ 实现互通** | ✅ | 双向：C++ 客户端调 Rust 服务端、Rust 客户端调 C++ 服务端，均返回 `Hello, Rust!` |
 | TCP 传输（无压缩帧） | ✅ | 分段读取，保留帧边界之外的字节 |
 | `capnpc-rust` 插件 | ✅ | `capnp compile -orust:dir` 直接可用，真跑 `capnp` 的回归测试 |
 | codegen 的 Builder | ✅ | setter / init / union 选择；客户端可由 schema 驱动构造请求 |
-| codegen 的 interface | ✅ | 生成 `Client`（方法构造 Call、`take_*` 解析 Return）与 `Server`/`ServerDispatch`（按 ordinal 分派） |
+| codegen 的 interface | ✅ | 生成 `Client`（方法构造 Call、`take_*` 解析 Return）与 `Server`/`ServerDispatch`（按 ordinal + interface id 分派）；参数含 capability 的方法额外生成 `_with_caps` |
 | interface 类型字段 | ✅ | 作 capability 表索引读写；`calculator.capnp` 的生成结果 `-D warnings` 编译 |
 | `calculator` 端到端 | ✅ | `evaluate` 返回 `Value` cap，pipelined `read` 早于 return 到达，输出 `6.5` |
 

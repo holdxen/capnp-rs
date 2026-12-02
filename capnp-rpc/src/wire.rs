@@ -492,6 +492,70 @@ pub enum CapDescriptor {
     ReceiverHosted(u32),
 }
 
+/// The capability table a `Call` frame's params declare.
+///
+/// Reads the frame back into the form [`call_with_cap_table`] takes, so a test or a
+/// proxy can check what a call actually described without reaching into the generated
+/// reader's fields. An absent table is an empty one: the reference implementation
+/// writes an empty list, but a null pointer means the same thing.
+///
+/// # Errors
+/// - Propagates parse errors when `frame` is not a `Call`.
+pub fn call_cap_descriptors(frame: &[u8]) -> Result<Vec<CapDescriptor>> {
+    let reader = Reader::new(frame)?;
+    let mut budget = Budget::default_limits();
+    let root = reader.root(&mut budget)?;
+    let msg = rpc_capnp::message::Reader { reader: root };
+    let call = msg.get_call(&mut budget)?;
+    let payload = call.get_params(&mut budget)?;
+    if !payload.reader.is_pointer_non_null(1) {
+        return Ok(Vec::new());
+    }
+    let table = payload.get_cap_table(&mut budget)?;
+    let mut out = Vec::with_capacity(table.len());
+    for index in 0..table.len() {
+        let descriptor = table.get(index, &mut budget)?;
+        out.push(read_cap_descriptor(&descriptor, &mut budget)?);
+    }
+    Ok(out)
+}
+
+/// Reads one `CapDescriptor` back into [`CapDescriptor`].
+///
+/// `receiverAnswer` and `thirdPartyHosted` have no variant here: resolution needs the
+/// answer tables or a third party, neither of which a frame-level reader has. Reporting
+/// them as absent would silently change the table's meaning, so they are an error.
+///
+/// # Errors
+/// [`Error::BuildFailed`] for a descriptor form this reader cannot represent.
+fn read_cap_descriptor(
+    descriptor: &rpc_capnp::cap_descriptor::Reader<'_>,
+    budget: &mut Budget,
+) -> Result<CapDescriptor> {
+    use rpc_capnp::cap_descriptor::CapDescriptorWhich;
+
+    Ok(match descriptor.which() {
+        Some(CapDescriptorWhich::None) | None => CapDescriptor::None,
+        Some(CapDescriptorWhich::SenderHosted) => {
+            CapDescriptor::SenderHosted(descriptor.get_sender_hosted())
+        }
+        Some(CapDescriptorWhich::SenderPromise) => {
+            CapDescriptor::SenderPromise(descriptor.get_sender_promise())
+        }
+        Some(CapDescriptorWhich::ReceiverHosted) => {
+            CapDescriptor::ReceiverHosted(descriptor.get_receiver_hosted())
+        }
+        // A `receiverAnswer` needs this side's answer table to resolve; a
+        // `thirdPartyHosted` needs level 3. Neither is representable here.
+        Some(CapDescriptorWhich::ReceiverAnswer | CapDescriptorWhich::ThirdPartyHosted) => {
+            let _ = budget;
+            return Err(Error::BuildFailed(
+                "the descriptor form needs connection state to read",
+            ));
+        }
+    })
+}
+
 /// Writes `descriptor` into a `CapDescriptor` struct.
 ///
 /// `CapDescriptor` declares 1 data word, so the discriminant is u16 slot 0 and the
