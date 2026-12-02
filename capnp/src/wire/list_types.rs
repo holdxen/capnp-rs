@@ -5,7 +5,7 @@
 //! [`ListBody`] resolution (including far pointers and amplification guards) lives
 //! in [`super::list`], so these types add no new parsing rules.
 
-use super::element::ElementSize;
+use super::element::{BITS_PER_WORD, ElementSize};
 use super::list::ListBody;
 use crate::error::{Error, Result};
 use crate::message::{Budget, Reader, StructReader};
@@ -432,6 +432,106 @@ impl<'l, 'a> CapabilityList<'l, 'a> {
     }
 }
 
+/// A list of booleans, packed one bit per element.
+///
+/// ## The one list whose elements share storage
+///
+/// Every other element size is at least a byte, so an element occupies its own bytes
+/// and the addressing rule is a whole-number offset. A bit list packs eight elements
+/// into each byte: element `index` sits at *bit* `index * step_bits` from the body
+/// start. This type exists so that rule lives in one place instead of in each caller.
+///
+/// ## Why `step_bits` and not just the index
+///
+/// Reading a struct list as booleans is legal (schema evolution: the struct's first
+/// field is a `Bool`), and there the stride is the *struct's* width in bits, not one.
+/// Using the index directly would read the wrong bit of the wrong word for such a list.
+/// The same rule serves both cases.
+#[derive(Clone, Copy, Debug)]
+pub struct BoolList<'l, 'a> {
+    list: ListBody,
+    msg: &'l Reader<'a>,
+}
+
+impl<'l, 'a> BoolList<'l, 'a> {
+    /// Validates that `list` can be read as bits.
+    ///
+    /// A dedicated `Bit` list is the normal case, but reading a *struct* list as booleans
+    /// is legal schema evolution (the struct's first field is a `Bool`), and there the
+    /// stride is the struct's width. The check is therefore that the elements are not
+    /// pointers and that a stride exists — not that the element size is exactly `Bit`.
+    ///
+    /// # Errors
+    /// Returns [`Error::NotAList`] when the elements are pointers or the stride is zero,
+    /// in which case every element would address the same bit.
+    pub fn new(list: ListBody, msg: &'l Reader<'a>) -> Result<Self> {
+        // An empty list needs no element width: a null pointer and a genuinely empty
+        // list both produce zero elements, and neither can address a bit.
+        if list.element_count == 0 {
+            return Ok(Self { list, msg });
+        }
+        if list.element_size == ElementSize::Pointer || list.step_bits == 0 {
+            return Err(Error::NotAList);
+        }
+        Ok(Self { list, msg })
+    }
+
+    /// Number of elements.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.list.element_count
+    }
+
+    /// Whether the list is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.list.element_count == 0
+    }
+
+    /// Element `index`, or `false` when it is out of range.
+    ///
+    /// An out-of-range read returns the default rather than failing, matching the
+    /// read-side convention everywhere else in this crate.
+    #[must_use]
+    pub fn get(&self, index: usize) -> bool {
+        self.try_get(index).ok().flatten().unwrap_or(false)
+    }
+
+    /// Element `index`, or `None` when out of range.
+    ///
+    /// # Errors
+    /// Because bits cannot be addressed outside the message, a corrupt stride reports
+    /// [`Error::OutOfBounds`] rather than a silently wrong bit.
+    pub fn try_get(&self, index: usize) -> Result<Option<bool>> {
+        let Some(bit) = self.bit_offset(index) else {
+            return Ok(None);
+        };
+        let word_offset = bit / BITS_PER_WORD;
+        let word_index = self
+            .list
+            .word_index
+            .checked_add(word_offset)
+            .ok_or(Error::OutOfBounds)?;
+        let shift =
+            u32::try_from(bit % BITS_PER_WORD).map_err(|_| Error::OutOfBounds)?;
+        let word = self.msg.word(self.list.segment_id, word_index)?;
+        Ok(Some(word & (1u64 << shift) != 0))
+    }
+
+    /// Bit position of element `index` within the body, or `None` when out of range.
+    fn bit_offset(&self, index: usize) -> Option<usize> {
+        if index >= self.list.element_count {
+            return None;
+        }
+        index.checked_mul(usize::try_from(self.list.step_bits).ok()?)
+    }
+
+    /// Iterates over the elements.
+    pub fn iter(&self) -> impl Iterator<Item = bool> + '_ {
+        (0..self.len()).map(move |i| self.get(i))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,6 +680,61 @@ mod tests {
         assert_eq!(list.len(), 3);
         assert_eq!(list.get(3), Err(Error::OutOfBounds));
         assert_eq!(list.try_get(3).unwrap(), None);
+    }
+
+    #[test]
+    fn bool_list_reads_packed_bits() {
+        // word 1: 0x175 = elements T,F,T,F,T,T,T,F; word 2 holds element 8.
+        let mut words = [0u64; 3];
+        words[0] = super::Pointer::encode(1 << 2 | 1, 9 | (1 << 3));
+        words[1] = 0x175;
+        words[2] = 1;
+        let bytes = one_segment(&words, 3);
+
+        let msg = Reader::new(&bytes).unwrap();
+        let list = BoolList::new(body(ElementSize::Bit, 9, 1), &msg).unwrap();
+        let expected = [true, false, true, false, true, true, true, false, true];
+        assert_eq!(list.len(), 9);
+        assert_eq!(list.iter().collect::<Vec<_>>(), expected.to_vec());
+        // Out of range reads as the default rather than failing.
+        assert!(!list.get(9));
+        assert_eq!(list.try_get(9).unwrap(), None);
+    }
+
+    #[test]
+    fn bool_list_honours_a_wider_stride() {
+        // Reading a struct list as booleans: element 0 is the first bit of word 1,
+        // element 1 is the first bit of word 2 — not the second bit of word 1.
+        // Using the element index directly instead of `step_bits` would read the
+        // wrong bit here, which a one-element-per-byte list never reveals.
+        let mut words = [0u64; 3];
+        words[0] = super::Pointer::encode(1 << 2 | 1, 2 | (4 << 3));
+        words[1] = 1;
+        words[2] = 0;
+        let bytes = one_segment(&words, 3);
+
+        let msg = Reader::new(&bytes).unwrap();
+        let mut wide = body(ElementSize::InlineComposite, 2, 1);
+        wide.step_bits = 64;
+        let list = BoolList::new(wide, &msg).unwrap();
+        assert_eq!(list.iter().collect::<Vec<_>>(), vec![true, false]);
+    }
+
+    #[test]
+    fn bool_list_rejects_pointer_elements() {
+        let bytes = one_segment(&[0u64; 2], 2);
+        let msg = Reader::new(&bytes).unwrap();
+        // Pointer elements have no bit to read: their stride is a whole word, so a
+        // "yes" here would decode a pointer word's low bit as a boolean.
+        assert_eq!(
+            BoolList::new(body(ElementSize::Pointer, 1, 1), &msg).err(),
+            Some(Error::NotAList)
+        );
+        // A zero stride would make every element address the same bit.
+        let flat = body(ElementSize::Void, 1, 1);
+        assert_eq!(BoolList::new(flat, &msg).err(), Some(Error::NotAList));
+        // An empty list is valid at any width: nothing is addressable.
+        assert!(BoolList::new(body(ElementSize::Byte, 0, 1), &msg).is_ok());
     }
 
     #[test]

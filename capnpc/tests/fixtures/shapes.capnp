@@ -55,6 +55,10 @@ struct Shapes {
   # follow — a raw `ListBody` would leave the caller no way to read an index.
   targets @23 :List(Target);
 
+  # A bit-packed list: eight elements share one byte, so the shared
+  # `set_primitive_list_element` mask arithmetic would clobber the neighbours.
+  flags @24 :List(Bool);
+
   enum Kind {
     first @0;
     second @1;

@@ -20,7 +20,7 @@
 | 读侧 `Send + Sync` | 编译期断言覆盖全部公开读句柄；多线程共享读有测试 |
 | 零拷贝读取 | text / data / u8 list 直接返回 segment 切片，不分配 |
 | wire 格式互通 | **与 C++ 官方向两个方向都跑通** `Hello, Rust!`；8 个 C++ 布局字节级对照测试 |
-| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 82 个测试） |
+| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 85 个测试） |
 | RPC | level 1 完整，含 `Resolve`/`senderPromise`、pipelining、双向 capability、参数回调、tail call |
 | 代码生成 | reader / builder / client / server + `capnp` 插件 + `generated_code!` 宏，真实 schema 全绿 |
 | `no_std` | `no_std + alloc` 与纯 `no_alloc` 读侧两条轨道都通过 |
@@ -1128,6 +1128,30 @@ primitive（走另一条分支），要么根本没有 `List(Text)`/`List(List)`
 一致：把索引解析成 capability 是 RPC 层的事，`capnp` 不该知道能力传输是什么。这也让
 读取路径**不含锁、不含 `Arc`、不含 `unsafe`**，与 D8 一致。null 元素读作索引 `0`
 （wire 上「无 capability」的规范编码），`try_get` 报告为 `None` 供需要区分的调用者。
+
+### 11.6.5 形状覆盖（第四轮）：`List(Bool)`
+
+第四轮补的是一种**元素共享存储**的列表——其他每种元素至少占一字节，只有 bit 列表把
+八个元素塞进一个字节：
+
+| 问题 | 性质 |
+|---|---|
+| `Type::Bool` 在 `write_list_accessor` 落到 `_ => primitives_list` | 生成器：getter 只返回 raw `ListBody`，而裸 body **无法寻址**一个 bit 元素 |
+| `PrimitiveListReader` 没有 `bool`，`superset_check` 对 `Bit` 一律拒绝 | 运行时 API 缺口：新增 `wire::BoolList` |
+| `set_primitive_list_element` 对 1-bit 元素是错的 | 运行时 API 缺口：新增 `StructBuilder::set_bool_list_element` |
+
+第三处值得记：共用 setter 的位运算前提是「元素占整字节」，对 bit 元素它会算出
+`u64::MAX >> (64 - 1)` 再移位，**清掉除目标位以外的所有位**——正好与需要的相反。
+所以不是参数校验问题，是两种寻址规则，必须分开。
+
+`BoolList` 用 `step_bits` 而非元素下标做位寻址，因为**把 struct 列表读作 bool 是合法的
+schema 演进**（struct 的第一个字段是 `Bool`），那时步长是 struct 的位宽。只用下标会读到
+错误的位。这条规则由 `bool_list_honours_a_wider_stride` 钉住。
+
+**字节级对齐**：`capnp convert json:binary` 对 `[T,F,T,F,T,T,T,F,T]` 产出 `0x175`。
+`foreign_layout.rs` 里两条用例分别钉住解码与编码——一条用 C++ 的原始 32 字节读，一条
+断言我们写出的字节里出现同一个 `0x175`。位序或字节边界任一出错，这条就失败；而「自己
+写、自己读」的往返测试对这类错误**完全无效**（两边共享同一个错误假设）。
 
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 

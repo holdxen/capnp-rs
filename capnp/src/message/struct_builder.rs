@@ -14,7 +14,7 @@ use super::word::Allocator;
 use alloc::vec::Vec;
 
 use crate::error::{Error, Result};
-use crate::wire::{BYTES_PER_WORD, Kind, Pointer};
+use crate::wire::{BITS_PER_WORD, BYTES_PER_WORD, Kind, Pointer};
 
 /// A handle to a struct under construction.
 #[derive(Clone, Copy, Debug)]
@@ -568,6 +568,50 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
             .unwrap_or(0);
         let current = self.arena.read_word(self.segment_id, word)?;
         let updated = (current & !mask) | ((value << shift) & mask);
+        self.arena.write_word(self.segment_id, word, updated)
+    }
+
+    /// Writes `value` to bit element `index` of a boolean list.
+    ///
+    /// ## Why this cannot be `set_primitive_list_element`
+    ///
+    /// That setter's mask arithmetic assumes an element is a whole number of bytes: for
+    /// a one-bit element it would compute a mask of `u64::MAX >> (64 - 1)` and then shift
+    /// it, clearing every bit *except* the target. A bit element needs the opposite —
+    /// touch exactly one bit, leave the other seven elements sharing the byte alone.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when `list` is not a bit list.
+    /// - [`Error::OutOfBounds`] when `index` is past the list.
+    pub fn set_bool_list_element(
+        &self,
+        list: crate::wire::ListBody,
+        index: usize,
+        value: bool,
+    ) -> Result<()> {
+        if list.element_size != crate::wire::ElementSize::Bit {
+            return Err(Error::NotAList);
+        }
+        if index >= list.element_count {
+            return Err(Error::OutOfBounds);
+        }
+        let bit_offset = index
+            .checked_mul(usize::try_from(list.step_bits).map_err(|_| Error::OutOfBounds)?)
+            .ok_or(Error::OutOfBounds)?;
+        let word_offset = bit_offset / BITS_PER_WORD;
+        let word = list
+            .word_index
+            .checked_add(word_offset)
+            .ok_or(Error::OutOfBounds)?;
+        let shift = u32::try_from(bit_offset % BITS_PER_WORD).map_err(|_| Error::OutOfBounds)?;
+        let current = self.arena.read_word(self.segment_id, word)?;
+        // Clear the target bit, then set it only if `value`: every other bit in the word
+        // belongs to a different element.
+        let updated = if value {
+            current | (1u64 << shift)
+        } else {
+            current & !(1u64 << shift)
+        };
         self.arena.write_word(self.segment_id, word, updated)
     }
 

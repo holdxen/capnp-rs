@@ -467,6 +467,16 @@ impl<'m, 'a> StructReader<'m, 'a> {
         wire::EnumList::new(list, self.msg)
     }
 
+    /// Follows pointer field `i` as a list of booleans, one bit per element.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when the elements are not bits.
+    /// - Resolution and limit errors.
+    pub fn get_bool_list(&self, i: usize, budget: &mut Budget) -> Result<wire::BoolList<'m, 'a>> {
+        let list = self.get_primitive_list(i, budget)?;
+        wire::BoolList::new(list, self.msg)
+    }
+
     /// Follows pointer field `i` as a list of capabilities, yielding table indices.
     ///
     /// The elements are pointer words, and each holds a capability index rather than a

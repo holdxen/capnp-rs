@@ -1716,6 +1716,15 @@ fn write_list_accessor(
             "get_enum_list",
             "::capnp::wire::EnumList",
         ),
+        // A `Bit` element is not addressable as bytes: eight of them share one byte, so
+        // the raw `ListBody` a primitive list returns cannot read an element.
+        Type::Bool => typed_list(
+            out,
+            &method,
+            offset,
+            "get_bool_list",
+            "::capnp::wire::BoolList",
+        ),
         // A capability element is a table index, not an object to follow: the view
         // hands back indices and the RPC layer resolves them, which is the same
         // division as for a single interface field.

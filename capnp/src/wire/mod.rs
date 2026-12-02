@@ -19,7 +19,9 @@ pub use element::{
     round_bytes_up_to_words,
 };
 pub use list::{Expected, ListBody, as_byte_slice, as_list, check_expected, element_bytes};
-pub use list_types::{AnyPointerList, CapabilityList, DataList, EnumList, ListList, TextList};
+pub use list_types::{
+    AnyPointerList, BoolList, CapabilityList, DataList, EnumList, ListList, TextList,
+};
 pub use pointer::{Kind, Pointer, body_word_index};
 pub use primitive::Primitive;
 pub use primitive_list::Reader as PrimitiveListReader;

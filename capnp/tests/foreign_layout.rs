@@ -273,3 +273,69 @@ fn a_slot_beyond_the_pointer_section_is_a_default() {
     assert_eq!(root.get_capability(9).expect("no capability"), 0);
     assert!(!root.is_pointer_non_null(9), "an undeclared slot is null");
 }
+
+/// A `List(Bool)` written by the C++ implementation, read back here.
+///
+/// Bit packing is where a hand-written layout is most likely to disagree with the
+/// reference: eight elements share a byte, so an off-by-one in the stride or in the bit
+/// order silently permutes every value instead of failing outright.
+///
+/// These bytes are `capnp convert json:binary` output for
+/// `[true, false, true, false, true, true, true, false, true]`, copied verbatim rather
+/// than reconstructed (a reconstructed `upper` half once put `1` in the data-word count
+/// instead of the pointer count, and the list came back with zero elements):
+///
+/// ```text
+/// w0  root pointer      -> struct (data 0, ptrs 1) at w1
+/// w1  the struct        -> bool list at w2 (offset 0, Bit, count 9)
+/// w2  0x175             the nine packed bits
+/// ```
+///
+/// `0x175 = 0b1_0111_0101`: bit 0 is element 0, element 7 is the top bit of that byte,
+/// and element 8 is the low bit of the next. Reading the bits in the other order would
+/// still produce nine booleans, which is why a round trip cannot catch it.
+#[test]
+fn a_foreign_bit_list_unpacks_bit_for_bit() {
+    const REFERENCE: [u8; 32] = [
+        0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, // one segment, 3 words
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, // root ptr: struct, ptrs 1
+        0x01, 0x00, 0x00, 0x00, 0x49, 0x00, 0x00, 0x00, // list ptr: Bit, count 9
+        0x75, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // the packed bits
+    ];
+    let reader = Reader::new(&REFERENCE).expect("the reference is a valid message");
+    let mut budget = Budget::new(256);
+    let root = reader.root(&mut budget).expect("a root struct");
+    let flags = root.get_bool_list(0, &mut budget).expect("a bool list");
+
+    let expected = [true, false, true, false, true, true, true, false, true];
+    assert_eq!(flags.len(), 9, "the declared element count");
+    assert_eq!(
+        flags.iter().collect::<Vec<_>>(),
+        expected.to_vec(),
+        "the bit order the reference implementation chose"
+    );
+}
+
+/// The same nine flags written here must land on the same packed word.
+///
+/// The read test above pins the decoder; this pins the encoder. A writer that emitted
+/// bit-reversed or byte-padded output would still round-trip against itself and against
+/// a reader that shared the mistake — but not against `0x175`.
+#[test]
+fn a_bit_list_we_write_packs_into_the_reference_word() {
+    let builder = capnp::message::Builder::new_default();
+    let root = builder.init_root_struct(0, 1).unwrap();
+    let list = root.init_list(0, capnp::wire::ElementSize::Bit, 9).unwrap();
+    for index in [0, 2, 4, 5, 6, 8] {
+        root.set_bool_list_element(list, index, true).unwrap();
+    }
+    let bytes = builder.to_bytes().unwrap();
+
+    // The packed word is the only one in this message with those bits; finding it is
+    // enough to prove the encoder agreed on bit order and byte boundaries.
+    let word = 0x175u64.to_le_bytes();
+    assert!(
+        bytes.windows(8).any(|w| w == word),
+        "expected the reference packing 0x175 somewhere in {bytes:?}"
+    );
+}
