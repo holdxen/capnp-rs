@@ -6,50 +6,8 @@
 use capnp::error::Error;
 use capnp::message::{Budget, Reader};
 
-/// Builds a single-segment message whose root is a struct with one u32 data field
-/// and one text pointer.
-fn build_message(field: u32, text: &str) -> Vec<u8> {
-    // Layout:
-    //   word 0: segment table (count-1=0, seg0 size=words)
-    //   seg word 0: root struct pointer -> body at seg word 1
-    //   seg word 1: data section (1 word) = field
-    //   seg word 2: text list pointer -> text bytes at seg word 3
-    //   seg word 3..: text bytes + NUL, padded to word boundaries
-    let text_bytes = text.len() + 1; // include the NUL terminator
-    let text_words = text_bytes.div_ceil(8);
-    let seg_words = 3 + text_words;
-
-    let mut bytes = vec![0u8; (1 + seg_words) * 8];
-    bytes[0..4].copy_from_slice(&0u32.to_le_bytes());
-    bytes[4..8].copy_from_slice(&(seg_words as u32).to_le_bytes());
-
-    let seg = 8; // offset of segment 0 in `bytes`
-                 // Root struct pointer: kind=Struct(0), signed offset 0 => body at seg word 1,
-                 // data size 1 word, 1 pointer.
-    let lower: u32 = 0; // kind 0, offset 0
-    bytes[seg..seg + 4].copy_from_slice(&lower.to_le_bytes());
-    let upper: u32 = 1 | (1 << 16); // data_size=1, pointer_count=1
-    bytes[seg + 4..seg + 8].copy_from_slice(&upper.to_le_bytes());
-
-    // Data section: the u32 field at seg word 1.
-    let data = seg + 8;
-    bytes[data..data + 4].copy_from_slice(&field.to_le_bytes());
-
-    // Text pointer at seg word 2: kind=List(1), signed offset 0 => bytes at seg word 3,
-    // element size Byte(2), element count includes the NUL.
-    let text_ptr = seg + 16;
-    let lower: u32 = 1; // kind List, offset 0
-    bytes[text_ptr..text_ptr + 4].copy_from_slice(&lower.to_le_bytes());
-    let upper: u32 = (2 << 0) | ((text_bytes as u32) << 3); // Byte, count
-    bytes[text_ptr + 4..text_ptr + 8].copy_from_slice(&upper.to_le_bytes());
-
-    // Text bytes at seg word 3.
-    let body = seg + 24;
-    bytes[body..body + text.len()].copy_from_slice(text.as_bytes());
-    // The byte right after the text stays zero: that is the NUL terminator.
-
-    bytes
-}
+mod support;
+use support::build_message;
 
 #[test]
 fn reads_scalar_field_and_text() {

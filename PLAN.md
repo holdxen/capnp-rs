@@ -162,27 +162,35 @@ any_pointer_list.rs    214  │ io.rs 198
 
 **D2. 预算参数怎么传？**
 
-**结论先行：`Send + Sync` 与「getter 无参数」不可兼得。必须选显式传预算。**
+> **状态：已定稿（2026-12-02）。采用 (a) 显式 `&mut Budget` 参数。**
 
-四种形态都实测过（见 §5.2.1），核心事实：
+**结论：`Send + Sync` 与「getter 无参数」不可兼得。必须选显式传预算。**
 
-| 形态 | getter 签名 | `Sync` | 可同时持有父子句柄 | 结论 |
+实测过四种形态（见 §5.2.1）：
+
+| 形态 | getter 签名 | `Sync` | 父子句柄共存 | 结论 |
 |---|---|---|---|---|
-| (a) 显式 `&mut Budget` 参数 | 带参数 | ✅ | ✅ | **推荐** |
+| **(a) 显式 `&mut Budget` 参数** | 带参数 | ✅ | ✅ | **采纳** |
 | (b) 句柄存 `&Budget`（`Cell` 内部） | 干净 | ❌ | ✅ | 违背 G4 |
-| (3a) 句柄存 `&Cursor`，getter `&self` | 干净 | ✅ | ✅ | **编译不过**（`&` 后无法改预算） |
+| (3a) 句柄存 `&Cursor`，getter `&self` | 干净 | ✅ | ✅ | 编译不过（`&` 后无法改预算） |
 | (3b) 句柄存 `&mut Cursor` | 干净 | ✅ | ❌ | 父子句柄不能共存 |
 
-推荐 **(a)**，用一个轻量包装降低冗长：
+生成代码的形态已由 `capnp/tests/codegen_shape.rs` 固定下来，它就是 P5 的产出目标：
 
 ```rust
-pub struct Cursor<'m, 'a> {
-    msg: &'m Reader<'a>,
-    budget: &'m mut Budget,   // 每次遍历一个；Budget 内部是纯 usize
+// 标量：仅 &self，不扣预算
+#[inline] pub fn get_id(self) -> u32 { self.reader.get_u32(0) }
+
+// 指针：显式 &mut Budget
+#[inline] pub fn get_name(self, budget: &mut Budget) -> Result<&'a [u8]> {
+    self.reader.get_text(0, budget)
 }
+
+// has_*：不跟随指针，故不需要预算
+#[inline] pub fn has_name(&self) -> bool { self.reader.is_pointer_non_null(0) }
 ```
 
-生成代码暴露的签名是 `fn get_foo(&self, cx: &mut Cursor)`。
+`Cursor` 保留为「消息 + 预算」的便捷配对，供驱动遍历的框架代码使用；句柄本身不存 cursor。
 
 #### 5.2.1 为什么「干净签名 + Sync」做不到（实测记录）
 
@@ -466,25 +474,33 @@ pub struct SegmentBuf { words: Vec<Word> }   // 或 into_raw 的 safe 封装
 
 ### 9.2 生成代码的形态变化
 
-上游生成：
+上游生成（标量）：
 
 ```rust
 pub fn get_qid(self) -> u32 { self.reader.get_data_field::<u32>(0) }
 ```
 
-新项目（假设 D2 选 (a)）：
+新项目（D2 已定稿为 (a)）——**标量 getter 完全不变**：
 
 ```rust
-pub fn get_qid(&self, cx: &mut Cursor) -> u32 {
-    self.reader.get_u32(cx, 0)   // 或内联展开
-}
+pub fn get_qid(self) -> u32 { self.reader.get_u32(0) }
 ```
 
-**这是一次全量 API 变更**，意味着：
-- 生成代码不能与上游共用（可以借鉴结构，不能复制输出）
-- 引入 `Cursor` 参数是侵入式的，需要在 P1 定稿 D2 后才能写 codegen
+**只有指针类 getter 增加预算参数**：
 
-**注意标量字段不需要 `Cursor`**：`get_u32`/`get_u64` 已经是纯边界检查读，不绕过预算（预算计费发生在跟随指针时：struct/text/list/capability）。所以生成代码里只有**指针类 getter** 需要带 `Cursor`，标量 getter 签名可以保持 `fn get_x(self) -> u32`，这能显著减少样板量（也削弱了风险 R2）。
+```rust
+// 上游
+pub fn get_params(self) -> ::capnp::Result<payload::Reader<'a>> { ... }
+
+// 新项目
+pub fn get_params(self, budget: &mut Budget) -> Result<payload::Reader<'a>> { ... }
+```
+
+`has_*` 方法也不变（不跟随指针，无需预算）。
+
+**这是一次全量 API 变更**，意味着生成代码不能与上游共用（可以借鉴结构，不能复制输出）。但变更范围比初稿预估的小得多：**只有指针 getter 的签名变了，标量与 `has_*` 保持原样**，因此风险 R2 的样板量可控。
+
+产出的权威参照是 `capnp/tests/codegen_shape.rs`——它手写了生成器应产出的代码，P5 完成时应能逐字形对上。
 
 ### 9.3 实现顺序建议
 
@@ -564,15 +580,13 @@ pub fn get_qid(&self, cx: &mut Cursor) -> u32 {
 
 ## 15. 立即下一步（本周可做）
 
-按依赖排序，三项互不阻塞：
+三项均已完成，P1 可以开工：
 
-1. **抽公共测试工具**：`tests/read.rs`、`tests/send_sync.rs`、`tests/malicious.rs` 里重复的段构造辅助函数抽成共享模块。
-2. **确定 D2（预算传递）**：这一条不定，P1 的 API 和 P5 的 codegen 都会返工。~~建议先用 `Cursor` 方案写 3 个真实的生成代码样例对比可读性。~~ **`Cursor` 的 `Send + Sync` 已实测确认（见 §5.2），剩余工作只是确定 getter 的签名形态：先用同一段 schema 写三种（值传 `Cursor`、`&mut Cursor`、仅指针 getter 带 `Cursor`）对比可读性。**
-3. **移植第一批回归测试**：已完成，见下。
+1. **[x] 抽公共测试工具**：已建 `capnp/tests/support.rs`，`read.rs`、`send_sync.rs`、`malicious.rs`、`codegen_shape.rs` 共用同一套 wire 字节构造。
+2. **[x] 确定 D2（预算传递）**：已定稿为 (a) 显式 `&mut Budget` 参数（§5.2）。四种形态实测对比后只有 (a) 同时保住 `Sync` 与父子句柄共存。生成代码形态由 `capnp/tests/codegen_shape.rs` 固定。
+3. **[x] 移植第一批回归测试**：见下。
 
-第 3 项优先级最高——它能在 P1 大规模重构之前，先确认现有内核没有同类漏洞。
-
-**此项已部分完成**：`capnp/tests/malicious.rs` 已移植 9 个测试（`check_offset_overflow`、`negative_root_pointer_offset`、`far_pointer_out_of_bounds_position`、`double_far_out_of_bounds`、`inline_composite_word_count_overflow`、`text_length_out_of_bounds`、`declared_segments_exceed_data`、`far_landing_at_end_of_segment`、`segment_count_limit_is_512`），全部通过。
+**回归测试完成情况**：`capnp/tests/malicious.rs` 已移植 9 个测试（`check_offset_overflow`、`negative_root_pointer_offset`、`far_pointer_out_of_bounds_position`、`double_far_out_of_bounds`、`inline_composite_word_count_overflow`、`text_length_out_of_bounds`、`declared_segments_exceed_data`、`far_landing_at_end_of_segment`、`segment_count_limit_is_512`），全部通过。
 
 结论修正：我在初稿中推断"far 落点位置未校验"，**这个判断是错的**。`skeleton.rs` 的 far 跟随通过 `msg.word(land_segment, land_word)` 读取落点，而 `word()` 已经做了区间检查，所以 OOB 的 far 位置会在读取落点时就被拒绝。两个 far 测试的通过与这一分析一致。
 

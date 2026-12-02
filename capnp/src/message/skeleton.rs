@@ -135,48 +135,44 @@ impl<'m, 'a> StructReader<'m, 'a> {
         })
     }
 
+    /// Reads a 16-bit data field. Absent fields read as zero.
+    #[must_use]
+    pub fn get_u16(&self, field_index: usize) -> u16 {
+        self.data_field::<2>(field_index)
+            .map_or(0, u16::from_le_bytes)
+    }
+
     /// Reads a 32-bit data field. Absent fields read as zero.
     #[must_use]
     pub fn get_u32(&self, field_index: usize) -> u32 {
-        self.data_field_u32(field_index).unwrap_or(0)
+        self.data_field::<4>(field_index)
+            .map_or(0, u32::from_le_bytes)
     }
 
     /// Reads a 64-bit data field. Absent fields read as zero.
     #[must_use]
     pub fn get_u64(&self, field_index: usize) -> u64 {
-        self.data_field_u64(field_index).unwrap_or(0)
+        self.data_field::<8>(field_index)
+            .map_or(0, u64::from_le_bytes)
     }
 
-    fn data_field_u32(&self, field_index: usize) -> Option<u32> {
-        let offset = field_index.checked_mul(4)?;
-        if offset.checked_add(4)? > self.data_size * BYTES_PER_WORD {
+    /// Reads `field_index`-th data element of width `N`, or `None` if the field
+    /// lies outside the struct's data section (schema evolution: absent => default).
+    fn data_field<const N: usize>(&self, field_index: usize) -> Option<[u8; N]> {
+        let offset = field_index.checked_mul(N)?;
+        if offset.checked_add(N)? > self.data_size * BYTES_PER_WORD {
             return None;
         }
-        let start = self.word_index.checked_mul(BYTES_PER_WORD)?.checked_add(offset)?;
-        let chunk: [u8; 4] = self
-            .msg
+        let start = self
+            .word_index
+            .checked_mul(BYTES_PER_WORD)?
+            .checked_add(offset)?;
+        self.msg
             .segment(self.segment_id)
             .ok()?
-            .get(start..start + 4)?
+            .get(start..start.checked_add(N)?)?
             .try_into()
-            .ok()?;
-        Some(u32::from_le_bytes(chunk))
-    }
-
-    fn data_field_u64(&self, field_index: usize) -> Option<u64> {
-        let offset = field_index.checked_mul(8)?;
-        if offset.checked_add(8)? > self.data_size * BYTES_PER_WORD {
-            return None;
-        }
-        let start = self.word_index.checked_mul(BYTES_PER_WORD)?.checked_add(offset)?;
-        let chunk: [u8; 8] = self
-            .msg
-            .segment(self.segment_id)
-            .ok()?
-            .get(start..start + 8)?
-            .try_into()
-            .ok()?;
-        Some(u64::from_le_bytes(chunk))
+            .ok()
     }
 
     /// Word index of pointer field `i`, if the struct has that many pointer slots.
@@ -185,6 +181,19 @@ impl<'m, 'a> StructReader<'m, 'a> {
             return None;
         }
         self.word_index.checked_add(self.data_size)?.checked_add(i)
+    }
+
+    /// Whether pointer field `i` is present (non-null). Does not follow the pointer,
+    /// so it needs no budget — this is what backs generated `has_foo()` methods.
+    #[must_use]
+    pub fn is_pointer_non_null(&self, i: usize) -> bool {
+        let Some(ptr_word) = self.pointer_word(i) else {
+            return false;
+        };
+        match self.msg.word(self.segment_id, ptr_word) {
+            Ok(raw) => !Pointer::decode(raw).is_null(),
+            Err(_) => false,
+        }
     }
 
     /// Follows pointer field `i` as a nested struct.

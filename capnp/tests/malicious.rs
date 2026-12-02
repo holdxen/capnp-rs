@@ -9,22 +9,8 @@
 use capnp::error::Error;
 use capnp::message::{Budget, Reader};
 
-/// Wraps a segment body into a single-segment message (no segment table needed:
-/// `Reader::new` takes the full message bytes, so we prepend the table word).
-fn one_segment(segment_words: &[u64]) -> Vec<u8> {
-    let mut bytes = vec![0u8; (1 + segment_words.len()) * 8];
-    bytes[0..4].copy_from_slice(&0u32.to_le_bytes()); // count - 1 = 0
-    bytes[4..8].copy_from_slice(&(segment_words.len() as u32).to_le_bytes());
-    for (i, w) in segment_words.iter().enumerate() {
-        bytes[8 + i * 8..16 + i * 8].copy_from_slice(&w.to_le_bytes());
-    }
-    bytes
-}
-
-/// Builds a wire pointer word from (low, high) halves.
-fn ptr(low: u32, high: u32) -> u64 {
-    u64::from(low) | (u64::from(high) << 32)
-}
+mod support;
+use support::{one_segment, ptr};
 
 /// Root struct pointer whose offset is the largest representable positive value.
 /// Upstream: `check_offset_overflow` — must not panic on 32-bit targets.

@@ -1,20 +1,31 @@
-//! Traversal cursor: a message borrowed together with a mutable budget.
+//! Traversal cursor: a message borrowed together with an exclusive budget.
 //!
-//! The budget is threaded through traversal rather than stored inside the message,
-//! which is what keeps [`crate::message::Reader`] `Sync` without atomics.
+//! ## The D2 decision this implements
 //!
-//! ## Thread-safety note
+//! The traversal budget is passed **explicitly** on every pointer-following call.
+//! It is never stored inside the message, and never behind a `&`-shared object.
+//! See `PLAN.md` §5.2.1 for the four shapes that were measured; the other three
+//! are either unusable or cost `Sync`.
 //!
-//! `Cursor` holds `&mut Budget`. References to `&mut T` are `Send`/`Sync` exactly
-//! when `T` is, and `Budget` is plain data (`usize`), so `Cursor` itself is both
-//! `Send` and `Sync`. That is why handles are free to borrow a `Cursor` without
-//! giving up thread safety. The failure mode to avoid is the opposite shape:
-//! storing a `Cell` *inside* a shared (`&`) object.
+//! [`Cursor`] is a convenience pairing of the message and the budget for the code
+//! that drives a traversal. It is *not* the budget's home: the budget still travels
+//! as a parameter inside [`Cursor`]'s methods, and handles never store a cursor.
+//!
+//! ## Thread-safety
+//!
+//! `Cursor` holds `&mut Budget`. `&mut T` is `Send`/`Sync` exactly when `T` is,
+//! and `Budget` is plain data, so `Cursor` is both `Send` and `Sync`. Handles remain
+//! plain `(message, index)` pairs, so they are `Send + Sync` as well.
+//!
+//! The design to avoid — documented so nobody "simplifies" back into it — is putting
+//! the budget behind a `&` (via `Cell`). That recovers a parameter-free signature
+//! but makes every handle `!Sync`, which is upstream's situation and the thing this
+//! crate exists to fix.
 
 use crate::error::Result;
-use crate::message::{Budget, Reader};
+use crate::message::{Budget, Reader, StructReader};
 
-/// A message borrowed together with an exclusive traversal budget.
+/// A message borrowed together with an exclusive budget, for one traversal.
 pub struct Cursor<'m, 'a> {
     msg: &'m Reader<'a>,
     budget: &'m mut Budget,
@@ -32,7 +43,8 @@ impl<'m, 'a> Cursor<'m, 'a> {
         self.msg
     }
 
-    /// Mutable access to the budget, for charging reads.
+    /// Mutable access to the budget, for charging reads at call sites that cannot
+    /// take a `Cursor` (for example, driving the low-level `wire` helpers directly).
     pub fn budget_mut(&mut self) -> &mut Budget {
         self.budget
     }
@@ -44,16 +56,14 @@ impl<'m, 'a> Cursor<'m, 'a> {
     }
 
     /// Parses the root struct, charging the traversal budget.
-    pub fn root(&mut self) -> Result<crate::message::StructReader<'m, 'a>> {
+    pub fn root(&mut self) -> Result<StructReader<'m, 'a>> {
         self.msg.root(self.budget)
     }
 }
 
-// These assertions pin down the thread-safety contract for the *cursor itself*.
-// They are necessary but NOT sufficient: a handle that stores `&Cursor` and reads
-// through `&self` is also `Send + Sync` by these same rules, yet cannot charge the
-// budget at all (a `&` reference gives no way to mutate it), so it cannot follow
-// any pointer. See PLAN.md section 5.2.1 before changing the shape of any handle.
+// Necessary but NOT sufficient on its own: see `tests/send_sync.rs`,
+// `handles_at_different_depths_coexist`, which also pins the functional property
+// (a handle can charge the budget while a parent handle stays alive).
 const _: fn() = || {
     fn assert_send<T: Send>() {}
     fn assert_sync<T: Sync>() {}

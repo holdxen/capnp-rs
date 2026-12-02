@@ -3,29 +3,11 @@
 
 use capnp::message::{Budget, Reader};
 
+mod support;
+use support::build_message;
+
 fn assert_send<T: Send>() {}
 fn assert_sync<T: Sync>() {}
-
-fn build_message(field: u32, text: &str) -> Vec<u8> {
-    let text_bytes = text.len() + 1;
-    let text_words = text_bytes.div_ceil(8);
-    let seg_words = 3 + text_words;
-    let mut bytes = vec![0u8; (1 + seg_words) * 8];
-    bytes[0..4].copy_from_slice(&0u32.to_le_bytes());
-    bytes[4..8].copy_from_slice(&(seg_words as u32).to_le_bytes());
-    let seg = 8;
-    bytes[seg..seg + 4].copy_from_slice(&0u32.to_le_bytes());
-    let upper: u32 = 1 | (1 << 16);
-    bytes[seg + 4..seg + 8].copy_from_slice(&upper.to_le_bytes());
-    bytes[seg + 8..seg + 12].copy_from_slice(&field.to_le_bytes());
-    let text_ptr = seg + 16;
-    bytes[text_ptr..text_ptr + 4].copy_from_slice(&1u32.to_le_bytes());
-    let upper: u32 = 2 | ((text_bytes as u32) << 3);
-    bytes[text_ptr + 4..text_ptr + 8].copy_from_slice(&upper.to_le_bytes());
-    let body = seg + 24;
-    bytes[body..body + text.len()].copy_from_slice(text.as_bytes());
-    bytes
-}
 
 #[test]
 fn reader_and_handles_are_send_and_sync() {
