@@ -917,6 +917,92 @@ mod tests {
         assert!(table.is_empty().unwrap());
     }
 
+    /// `note_take` reports whether the result has already landed, and queues only when
+    /// it has not.
+    ///
+    /// Both halves matter. Returning `false` for a landed result would make the caller
+    /// wait forever for a frame that will never come; queueing one anyway leaves a
+    /// pending take that a later `take_pending_takes` will re-deliver, so the same
+    /// question gets its result twice.
+    #[test]
+    fn note_take_queues_only_before_the_result_lands() {
+        let table = AnswerTable::new();
+        table.open(7).unwrap();
+
+        // The result has not landed: the take is recorded and the caller is told to
+        // wait.
+        assert!(
+            !table.note_take(7, 11).unwrap(),
+            "a pending answer must report that the result is not here yet"
+        );
+        assert_eq!(
+            table.take_pending_takes(7).unwrap(),
+            vec![11],
+            "the take was queued for later"
+        );
+        // Taking the pending list clears it, so a second drain sees nothing.
+        assert_eq!(table.take_pending_takes(7).unwrap().len(), 0);
+
+        // Now the result lands.
+        table
+            .send_return_full(
+                7,
+                None,
+                Some(AnswerResult {
+                    bytes: Arc::new(Vec::new()),
+                    caps: Vec::new(),
+                }),
+            )
+            .unwrap();
+        assert!(
+            table.note_take(7, 12).unwrap(),
+            "a landed result must be reported immediately"
+        );
+        assert!(
+            table.take_pending_takes(7).unwrap().is_empty(),
+            "a take on a landed result must not be queued, or it would be delivered twice"
+        );
+    }
+
+    /// `take_result` moves the result out, leaving the answer without one.
+    ///
+    /// `takeFromOtherQuestion` hands the result to the forwarding `Return`. If the
+    /// entry kept its copy, a second take of the same answer would deliver the same
+    /// bytes again — the peer would see one call's results twice, under two question
+    /// ids, and the first delivery would already have been applied.
+    #[test]
+    fn take_result_moves_the_result_out() {
+        let table = AnswerTable::new();
+        table.open(7).unwrap();
+        table
+            .send_return_full(
+                7,
+                None,
+                Some(AnswerResult {
+                    bytes: Arc::new(Vec::new()),
+                    caps: Vec::new(),
+                }),
+            )
+            .unwrap();
+
+        assert!(
+            table.take_result(7).unwrap().is_some(),
+            "the first take gets the result"
+        );
+        assert!(
+            table.take_result(7).unwrap().is_none(),
+            "the result was moved, not copied — a second take finds nothing"
+        );
+    }
+
+    /// A take that names an unknown answer is reported, not queued.
+    #[test]
+    fn note_take_for_an_unknown_answer_is_not_queued() {
+        let table = AnswerTable::new();
+        assert!(!table.note_take(99, 1).unwrap());
+        assert_eq!(table.take_pending_takes(99).unwrap().len(), 0);
+    }
+
     #[test]
     fn answer_lifecycle() {
         let table = AnswerTable::new();

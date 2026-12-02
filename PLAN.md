@@ -1453,6 +1453,42 @@ macOS 上 `ld` 不认 `--as-needed`、`--eh-frame-hdr` 等 GNU 选项。所以 3
 参数是「这是可恢复错误」，与「异常 return」是两个概念，我最初传了 `1`（当作布尔）导致类型
 错误。这类签名需要先读再写。
 
+### 11.6.15 反向检查（第七轮）：表管理与 tail call 的配对
+
+上轮把配对操作列为高发区。这轮验证了这一点，并确认导出表的引用计数本来就测得很好：
+
+| 还原 | 结果 |
+|---|---|
+| `release` 去掉下溢检查 | CAUGHT |
+| `release` 在计数归零时不移除 | CAUGHT |
+| `export` 复用 id 时跳过已占用的 id | CAUGHT |
+| `note_take` 在结果已到时仍入队 | 起初漏抓，补测试后 CAUGHT |
+| `note_take` 从不入队 | CAUGHT |
+| `note_take` 返回值取反 | CAUGHT |
+| `take_result` 保留副本而非移走 | 起初漏抓，补测试后 CAUGHT |
+
+**导出表的三条全 CAUGHT**，说明引用计数这一块本来就干净——上一轮的「配对操作是高发区」
+判断需要修正：**表层的配对**测得不错，漏的是**跨表协作**。
+
+两个漏抓都在 `note_take` / `take_result` 这一组，即 tail call 的「结果还没到」与「结果已到」
+两种状态：
+
+- **结果已到仍入队**：`pending_takes` 里留一个永远不会被消费的题目，后续
+  `take_pending_takes` 会把同一个题目**再投递一次**。
+- **`take_result` 保留副本**：同一份结果会被两次 `takeFromOtherQuestion` 拿到，
+  对端会在两个 question id 下看到同一次调用的结果。
+
+两条的共性仍是上一轮的发现：**只测了正常路径**。`note_take` 只有一处调用（`forward_taken`），
+而 `forward_taken` 的测试用的是「结果已到」的情形，于是「还没到」那侧的入队逻辑从未被执行；
+`take_result` 则只测过「第一次取到」。
+
+补的三条测试把两个状态都覆盖：`note_take_queues_only_before_the_result_lands` 里先构造
+未落地的情形（断言入队），再让结果落地（断言不入队）；`take_result_moves_the_result_out`
+断言第二次取为空。
+
+**一个构造细节**：`AnswerResult` 没有实现 `PartialEq`，所以断言要写成
+`.is_none()` 而不是 `assert_eq!(.., None)`。这类小摩擦每次都要先看类型再写断言。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是
