@@ -147,3 +147,63 @@ fn a_null_capability_table_reads_as_an_empty_list() {
         .expect("a null table is empty");
     assert_eq!(table.element_count, 0, "no descriptors");
 }
+
+/// Every list accessor reads an unset pointer as an empty list.
+///
+/// A null pointer means "not set", and each accessor has its own width check — pointer
+/// lists want `ElementSize::Pointer`, enum lists want at least 16 bits, struct lists
+/// want `InlineComposite`. A zero-element list satisfies none of them by width, so
+/// every one of those checks has to exempt the empty case. The reference implementation
+/// leaves pointers null whenever a field was never written, so a message from it hits
+/// this path constantly.
+///
+/// The message here is a struct with three pointer slots, none of them written.
+#[test]
+fn every_list_accessor_reads_a_null_slot_as_empty() {
+    let builder = capnp::message::Builder::new_default();
+    // Three pointer slots, none written: the message a peer sends when it sets nothing.
+    builder.init_root_struct(0, 3).unwrap();
+    let bytes = builder.to_bytes().unwrap();
+
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(256);
+    let root = reader.root(&mut budget).unwrap();
+
+    assert_eq!(
+        root.get_primitive_list(0, &mut budget)
+            .unwrap()
+            .element_count,
+        0,
+        "primitive list"
+    );
+    assert_eq!(
+        root.get_text_list(0, &mut budget).unwrap().len(),
+        0,
+        "text list"
+    );
+    assert_eq!(
+        root.get_data_list(0, &mut budget).unwrap().len(),
+        0,
+        "data list"
+    );
+    assert_eq!(
+        root.get_any_pointer_list(0, &mut budget).unwrap().len(),
+        0,
+        "any-pointer list"
+    );
+    assert_eq!(
+        root.get_list_list(1, &mut budget).unwrap().len(),
+        0,
+        "list of lists"
+    );
+    assert_eq!(
+        root.get_enum_list(1, &mut budget).unwrap().len(),
+        0,
+        "enum list"
+    );
+    assert_eq!(
+        root.get_struct_list(2, &mut budget).unwrap().element_count,
+        0,
+        "struct list"
+    );
+}

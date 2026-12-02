@@ -1057,11 +1057,15 @@ Cap'n Proto 里 null 指针表示「字段未设置」。对 list 字段，那�
 `has_cap_table` 就直接读——于是 `NotAList`。把合法消息当成畸形消息，是只在真实
 对端上才暴露的错。
 
-修法两处：
+修法五处（同一个缺陷在每一层都出现过一次）：
 
 1. `as_list` 先判断 `is_null()`，返回零元素的 `Void` ListBody。
-2. `get_struct_list` 接受「`Void` 且 0 元素」，因为 null 与真正空列表都产生这个形状；
-   否则第 1 步修好了 `as_list`、却在上一层又报同样的错。
+2. `get_struct_list` 接受「`Void` 且 0 元素」，因为 null 与真正空列表都产生这个形状。
+3. `TextList` / `DataList` / `AnyPointerList` / `ListList` 的构造统一走
+   `is_pointer_list`，空的列表不要求 `ElementSize::Pointer`。
+4. `EnumList` 对空列表跳过 16 位宽度检查。
+5. 每个访问器都有自己的宽度检查，所以空列表必须**在每一层**都被豁免——只修一层会让
+   缺陷移动到上一层。
 
 守卫测试：`a_null_capability_table_reads_as_an_empty_list`。既有的
 `a_null_capability_table_is_absent_not_invalid` 只断言「指针是 null」——**没有测读它**，

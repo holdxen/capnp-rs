@@ -11,6 +11,18 @@ use crate::error::{Error, Result};
 use crate::message::{Budget, Reader, StructReader};
 use crate::wire::Pointer;
 
+/// Whether `list` can be read as a list of pointers.
+///
+/// `ElementSize::Pointer` is the normal case. An empty list also qualifies: a null
+/// pointer means "not set" and reads as zero elements, and a genuinely empty list has
+/// the same shape — neither can address an element, so neither needs a stride.
+fn is_pointer_list(list: &ListBody) -> bool {
+    if list.element_count == 0 {
+        return true;
+    }
+    list.element_size == ElementSize::Pointer || list.struct_pointer_count > 0
+}
+
 /// A list of text strings.
 ///
 /// Elements are pointer words, each referring to a byte list.
@@ -26,7 +38,7 @@ impl<'l, 'a> TextList<'l, 'a> {
     /// # Errors
     /// Returns [`Error::NotAList`] when the element layout cannot hold pointers.
     pub fn new(list: ListBody, msg: &'l Reader<'a>) -> Result<Self> {
-        if list.element_size != ElementSize::Pointer && list.struct_pointer_count == 0 {
+        if !is_pointer_list(&list) {
             return Err(Error::NotAList);
         }
         Ok(Self { list, msg })
@@ -90,7 +102,7 @@ impl<'l, 'a> DataList<'l, 'a> {
     /// # Errors
     /// Returns [`Error::NotAList`] when the element layout cannot hold pointers.
     pub fn new(list: ListBody, msg: &'l Reader<'a>) -> Result<Self> {
-        if list.element_size != ElementSize::Pointer && list.struct_pointer_count == 0 {
+        if !is_pointer_list(&list) {
             return Err(Error::NotAList);
         }
         Ok(Self { list, msg })
@@ -151,7 +163,7 @@ impl<'l, 'a> AnyPointerList<'l, 'a> {
     /// # Errors
     /// Returns [`Error::NotAList`] when the element layout cannot hold pointers.
     pub fn new(list: ListBody, msg: &'l Reader<'a>) -> Result<Self> {
-        if list.element_size != ElementSize::Pointer && list.struct_pointer_count == 0 {
+        if !is_pointer_list(&list) {
             return Err(Error::NotAList);
         }
         Ok(Self { list, msg })
@@ -206,7 +218,7 @@ impl<'l, 'a> ListList<'l, 'a> {
     /// # Errors
     /// Returns [`Error::NotAList`] when the element layout cannot hold pointers.
     pub fn new(list: ListBody, msg: &'l Reader<'a>) -> Result<Self> {
-        if list.element_size != ElementSize::Pointer && list.struct_pointer_count == 0 {
+        if !is_pointer_list(&list) {
             return Err(Error::NotAList);
         }
         Ok(Self { list, msg })
@@ -265,6 +277,11 @@ impl<'l, 'a> EnumList<'l, 'a> {
     /// # Errors
     /// Returns [`Error::NotAList`] when the element width cannot hold a `u16`.
     pub fn new(list: ListBody, msg: &'l Reader<'a>) -> Result<Self> {
+        // An empty list needs no element width, so it is valid at any stride — including
+        // the zero stride a null pointer produces.
+        if list.element_count == 0 {
+            return Ok(Self { list, msg });
+        }
         let available = if list.element_size == ElementSize::InlineComposite {
             list.struct_data_bits
         } else {
