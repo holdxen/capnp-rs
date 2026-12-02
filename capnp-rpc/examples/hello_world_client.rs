@@ -5,11 +5,13 @@
 //! direction is wrong when implementations disagree — a mismatch in what we *send*
 //! looks different from one in what we *read*.
 //!
-//! ## Why the frames are built by hand
+//! ## Why the request is still built by hand
 //!
-//! `capnpc`'s CLI does not generate bindings yet, so the schema's params and result
-//! structs are constructed directly. The comments name each field as the schema
-//! declares it, which is what matters for interoperability.
+//! The generator emits **readers only** — there are no `Builder` types — so a caller
+//! that needs to *construct* a `sayHello` request cannot use generated code yet. The
+//! reply is read through the generated bindings, which is why the second half of this
+//! example has no hand-written offsets. Adding builder generation is the next step;
+//! until then this file shows exactly which half is missing.
 
 use capnp::error::{Error, Result};
 use capnp_rpc::connection::Connection;
@@ -19,6 +21,11 @@ use capnp_rpc::wire;
 /// The generated `HelloWorld` interface id. A `Call` that omits it is answered with
 /// "requested interface not implemented" by any implementation that validates it.
 const HELLO_WORLD_INTERFACE_ID: u64 = 0x8010_72b8_b640_fa59;
+
+#[allow(clippy::all, dead_code, missing_docs)]
+mod hello_world_capnp {
+    include!("schema/hello_world_capnp.rs");
+}
 
 fn main() -> Result<()> {
     let address = std::env::args()

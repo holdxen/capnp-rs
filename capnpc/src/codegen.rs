@@ -847,12 +847,24 @@ pub fn to_snake_case(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 4);
     for (i, ch) in name.chars().enumerate() {
         if ch.is_ascii_uppercase() {
-            if i > 0 {
+            // A separator already emitted by the previous character must not be doubled:
+            // `sayHello$Params` reaches here with `_` last, and pushing another would
+            // produce `say_hello__params`, which is not snake case.
+            if i > 0 && !out.ends_with('_') {
                 out.push('_');
             }
             out.push(ch.to_ascii_lowercase());
-        } else {
+        } else if ch.is_ascii_alphanumeric() {
             out.push(ch);
+        } else {
+            // Schema names are not required to be Rust identifiers. The compiler names a
+            // method's parameter struct `sayHello$params`, and `$` cannot appear in an
+            // identifier at all — so any character Rust would reject becomes a separator.
+            // Collapsing consecutive separators keeps `sayHello$params` from becoming
+            // `say_hello__params`, which Rust flags as a non-snake-case name.
+            if !out.ends_with('_') {
+                out.push('_');
+            }
         }
     }
     out

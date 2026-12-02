@@ -4,23 +4,14 @@
 //! what a capability implementor has to do. Everything else — framing, bootstrap, tables,
 //! pipelining — is the library's business.
 //!
-//! ## Why the params are read by hand
+//! ## Generated bindings
 //!
-//! A generated binding for `hello_world.capnp` would be nicer, but `capnpc`'s CLI is not
-//! yet wired up, so this reads the parameter struct directly. The schema is:
-//!
-//! ```capnp
-//! interface HelloWorld {
-//!   sayHello @0 (request: HelloRequest) -> (reply: HelloReply);
-//!   struct HelloRequest { name @0 :Text; }
-//!   struct HelloReply { message @0 :Text; }
-//! }
-//! ```
-//!
-//! `sayHello`'s params are a struct whose pointer slot 0 is the `request` group, itself a
-//! struct whose pointer slot 0 is `name`. The reply is a struct whose pointer slot 0 is
-//! `message` — which is exactly what the C++ client's `getReply().getMessage()` reads, so
-//! an answer that arrives intact proves both directions agree on the wire.
+//! `schema/hello_world_capnp.rs` is what `capnp compile -orust:` produced for
+//! `schema/hello_world.capnp`, run through this crate's own plugin. Using it here is the
+//! point of the example: the accessors below are generated, so the `group` levels and
+//! pointer slots come from the compiler rather than from a hand-written guess. The
+//! hand-written version had the reply's group level wrong, which only appeared against
+//! the reference implementation.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -31,6 +22,13 @@ use capnp::message::Budget;
 use capnp_rpc::connection::Connection;
 use capnp_rpc::tcp::TcpTransport;
 use capnp_rpc::{Capability, Params, Results};
+
+#[allow(clippy::all, dead_code, missing_docs)]
+mod hello_world_capnp {
+    // The generated module is included rather than compiled separately so the example
+    // stays self-contained.
+    include!("schema/hello_world_capnp.rs");
+}
 
 /// Answers `sayHello` by greeting the caller by name.
 struct HelloWorld;
@@ -51,16 +49,15 @@ impl Capability for HelloWorld {
             }
 
             // `Params` content is the method's parameter struct, copied out of the frame
-            // by the connection.
+            // by the connection, so its root is what the generated reader expects.
             let reader = params.reader()?;
             let mut budget = Budget::new(1 << 20);
             let root = reader.root(&mut budget)?;
-            let name = read_name(&root, &mut budget)?;
+            let say_hello = hello_world_capnp::hello_world::say_hello_params::Reader { reader: root };
+            let name = read_name(say_hello, &mut budget)?;
 
-            // `SayHelloResults.reply` is a group, and a group gets its own struct level
-            // on the wire: the results root holds a pointer to `HelloReply`, whose own
-            // slot 0 is the text. Writing the text directly into the root would make
-            // the sender's and the reference implementation's layouts disagree.
+            // The reply is `SayHelloResults`, whose `reply` field is a group: the
+            // generated shape is one pointer slot holding `HelloReply`.
             let builder = capnp::message::Builder::new_default();
             let results = builder.init_root_struct(0, 1)?;
             let reply = results.init_struct(0, 0, 1)?;
@@ -71,19 +68,20 @@ impl Capability for HelloWorld {
     }
 }
 
-/// Reads `HelloRequest.name` from `sayHello`'s params.
+/// Reads `HelloRequest.name` through the generated bindings.
 ///
-/// `request` is a group, so its fields live in a nested struct: params slot 0 is that
-/// struct, and its slot 0 is the `name` text.
+/// The generated accessors carry the schema's shape: `get_request` resolves the group's
+/// struct level, and `get_name` reads its text. Nothing here has to know that `request`
+/// is a group, which is exactly what the generator is for.
 fn read_name(
-    params: &capnp::message::StructReader<'_, '_>,
+    params: hello_world_capnp::hello_world::say_hello_params::Reader<'_>,
     budget: &mut Budget,
 ) -> Result<String> {
-    if !params.is_pointer_non_null(0) {
+    if !params.has_request() {
         return Err(Error::BuildFailed("params have no request"));
     }
-    let request = params.get_struct(0, budget)?;
-    let bytes = request.get_text(0, budget)?;
+    let request = params.get_request(budget)?;
+    let bytes = request.get_name(budget)?;
     Ok(String::from_utf8_lossy(bytes).into_owned())
 }
 

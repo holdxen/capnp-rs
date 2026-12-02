@@ -1,0 +1,83 @@
+//! The `capnpc-rust` plugin executable, run the way `capnp` runs it.
+//!
+//! `capnp compile -orust:<dir>` writes a `CodeGeneratorRequest` to the plugin's stdin and
+//! expects `<stem>_capnp.rs` written into the directory, with `capnp` invoking the
+//! executable from there. Testing through the real compiler is what proves the protocol:
+//! the plugin could produce perfect code and still be unusable if it read the wrong
+//! stream or wrote to the wrong place.
+//!
+//! The test skips when `capnp` is not installed, and when the plugin binary has not been
+//! built — both are environment facts, not failures.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Directory holding the freshly built plugin binary.
+fn plugin_dir() -> Option<PathBuf> {
+    // `CARGO_BIN_EXE_<name>` is set for integration tests, which is exactly the built
+    // artifact `capnp` needs to find on `PATH`.
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_capnpc-rust"));
+    exe.parent().map(Path::to_path_buf)
+}
+
+#[test]
+fn capnp_compiles_a_schema_through_the_plugin() {
+    if !capnpc::command::capnp_available() {
+        eprintln!("skipping: the `capnp` executable is not available");
+        return;
+    }
+    let Some(plugin) = plugin_dir() else {
+        eprintln!("skipping: the plugin binary has no parent directory");
+        return;
+    };
+
+    let dir = std::env::temp_dir().join("capnpc_plugin_protocol");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+
+    // A schema with an interface: its method's params and results nodes are named
+    // `say$Params`, which is where an identifier that Rust rejects first appears.
+    let schema = dir.join("greeting.capnp");
+    std::fs::write(
+        &schema,
+        r"@0x8123456789abcdef;
+
+interface Greeting {
+  struct Request { name @0 :Text; }
+  struct Reply { message @0 :Text; }
+  greet @0 (request: Request) -> (reply: Reply);
+}
+",
+    )
+    .unwrap();
+
+    // The plugin runs with the output directory as its working directory and finds
+    // `capnpc-rust` on `PATH`.
+    let existing = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}{}{existing}", plugin.display(), if cfg!(windows) { ';' } else { ':' });
+    let status = Command::new("capnp")
+        .arg("compile")
+        .arg(format!("-orust:{}", dir.join("out").display()))
+        .arg(&schema)
+        .env("PATH", path)
+        .status()
+        .expect("spawn capnp");
+    assert!(status.success(), "`capnp compile -orust:` must succeed");
+
+    let generated = dir.join("out").join("greeting_capnp.rs");
+    let source = std::fs::read_to_string(&generated).expect("the plugin wrote the bindings");
+
+    // The `$` in a method's synthesized node name must not reach an identifier.
+    assert!(
+        !source.contains('$'),
+        "a `$` in a schema name must be sanitized, got:\n{source}"
+    );
+    assert!(
+        source.contains("pub mod greeting"),
+        "the interface's request/reply structs are emitted under its module"
+    );
+    assert!(
+        source.contains("pub fn get_request"),
+        "the params accessor is generated"
+    );
+}
