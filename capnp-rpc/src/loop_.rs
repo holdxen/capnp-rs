@@ -371,14 +371,16 @@ fn read_return(
     Ok(Inbound::Return(ret))
 }
 
-/// Reads a `Payload`, collecting the capability indices it references.
+/// Reads a `Payload`: its content as a standalone message, plus its capability indices.
 ///
-/// The payload's content is an `AnyPointer`, so it is not interpreted here: only the
-/// capability table is read, because the indices must be resolved against this
-/// connection's tables before the callee ever sees the payload.
+/// The content is copied out into a message of its own rather than handed over as a
+/// slice of the frame. A callee parses `params.reader().root()` expecting the method's
+/// arguments, so passing the whole frame would give it the `Message` envelope instead —
+/// a payload that parses but means something else entirely. The capability indices
+/// address the *payload's* table, which is why they are separate from the content.
 fn read_payload(
     payload: wire::rpc_capnp::payload::Reader<'_>,
-    bytes: &[u8],
+    _bytes: &[u8],
     budget: &mut Budget,
 ) -> Result<ParamsPayload> {
     let mut cap_indices = Vec::new();
@@ -389,8 +391,49 @@ fn read_payload(
             cap_indices.push(descriptor_index(&descriptor));
         }
     }
+
+    // Copy the content pointer's object into a fresh message. `Payload.content` is
+    // pointer slot 0 of the payload struct.
+    let message = payload.reader.message();
+    let builder = capnp::message::Builder::new_default();
+    if payload.reader.is_pointer_non_null(0) {
+        let ptr_word = payload
+            .reader
+            .word_index()
+            .checked_add(payload.reader.data_size_words())
+            .ok_or(capnp::error::Error::OutOfBounds)?;
+        // The content becomes the message's *root*, not a field of a wrapper struct:
+        // a callee parses `params.reader().root()` expecting its parameter struct, and
+        // an extra level would make every generated accessor off by one.
+        //
+        // A content that is not a struct is not a copy failure to report: a
+        // `Bootstrap` answer's content is a capability, and this side never parses it —
+        // only the capability table matters there. Leaving the message empty keeps the
+        // payload complete without inventing a shape for it.
+        match capnp::message::copy::copy_object_as_root(
+            &builder,
+            message,
+            payload.reader.segment_id(),
+            ptr_word,
+            budget,
+        ) {
+            Ok(()) => {}
+            // A capability has no message shape, and the caller never parses these
+            // bytes: the capability table is what matters. An empty struct keeps the
+            // payload well-formed instead of producing a message with no segments.
+            Err(capnp::error::Error::NotACapability) => {
+                builder.init_root_struct(0, 0)?;
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        // Content is absent; an empty struct root makes the message parseable.
+        builder.init_root_struct(0, 0)?;
+    }
+    let content = builder.to_bytes()?;
+
     Ok(ParamsPayload {
-        bytes: bytes.into(),
+        bytes: content.into_boxed_slice(),
         cap_indices,
     })
 }
@@ -656,15 +699,40 @@ mod tests {
         assert!(receive_bytes(&bytes).is_err());
     }
 
-    /// Params bytes are delivered verbatim, so the callee parses exactly what the
-    /// peer sent rather than a re-encoding that might differ.
+    /// Params are delivered as the method's own arguments, not as the frame.
+    ///
+    /// A callee parses `params.reader().root()` expecting its parameter struct. Passing
+    /// the frame would give it the `Message` envelope: a value that parses cleanly and
+    /// means something else entirely, which is the kind of mistake that only shows up
+    /// when a real client calls.
     #[test]
-    fn params_bytes_are_delivered_verbatim() {
+    fn params_are_delivered_as_the_method_arguments() {
         let bytes = call_frame(1, 0, 0);
         let Inbound::Call(call) = receive_bytes(&bytes).unwrap() else {
             panic!("expected a call");
         };
-        assert_eq!(&*call.params.bytes, &bytes[..]);
+        // The frame's root is the `Message` envelope: one data word holding the kind.
+        let reader = capnp::message::Reader::new(&bytes).unwrap();
+        let mut budget = Budget::new(64);
+        let frame_root = reader.root(&mut budget).unwrap();
+        assert_eq!(
+            frame_root.data_size_words(),
+            1,
+            "the envelope has one data word"
+        );
+
+        let params = capnp::message::Reader::new(&call.params.bytes).unwrap();
+        let mut budget = Budget::new(64);
+        let root = params.root(&mut budget).unwrap();
+        assert!(
+            root.data_size_words() <= 1,
+            "the params root is the copied content, not the envelope"
+        );
+        // The copied content is small: one segment, far smaller than the frame.
+        assert!(
+            call.params.bytes.len() < bytes.len(),
+            "the content was copied out, not passed through"
+        );
     }
 
     /// The loop itself is `Send`: it holds only owned data, so a future driving it

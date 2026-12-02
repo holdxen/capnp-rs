@@ -939,6 +939,8 @@ RPC 层，从不进入 `capnp`。
 | capability 指针 | ✅ | `capnp` 只读写表索引，不认识 capability 本体 |
 | 能力表随载荷传递 | ✅ | `Params`/`Results` 都带 `CapTable`；结果里的能力可被导出 |
 | 方法返回 capability | ✅ | 结果根的 capability 被导出，`capTable` 描述它，调用方可继续调用 |
+| **与上游 C++ 实现互通** | ✅ | 双向：C++ 客户端调 Rust 服务端、Rust 客户端调 C++ 服务端，均返回 `Hello, Rust!` |
+| TCP 传输（无压缩帧） | ✅ | 分段读取，保留帧边界之外的字节 |
 
 仍未实现（按阻塞关系排列）：
 

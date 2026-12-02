@@ -103,6 +103,15 @@ impl Connection {
         self.bootstrap = Some(capability);
     }
 
+    /// The question table, for a caller that sends its own frames.
+    ///
+    /// A hand-built `Call` needs a question id allocated before the reply can arrive,
+    /// and allocating it is the caller's job when the caller writes the frame.
+    #[must_use]
+    pub fn questions(&self) -> &QuestionTable {
+        &self.questions
+    }
+
     /// Registers a capability that received calls may resolve against.
     ///
     /// # Errors

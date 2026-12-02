@@ -83,6 +83,9 @@ impl<'m, 'a> StructReader<'m, 'a> {
         budget.descend()?;
         let body = wire::as_struct(msg, segment_id, word_index)?;
         budget.charge(body.data_words + body.pointer_count)?;
+        // `body.word_index` is the body's first word; every field read adds the data
+        // section offset to it. Nothing here may reinterpret it as the pointer's own
+        // word, which is what made a C++ reply resolve one word early.
         let segment = msg.segment(body.segment_id)?;
         Ok(Self { msg, body, segment })
     }
@@ -242,6 +245,27 @@ impl<'m, 'a> StructReader<'m, 'a> {
             _ if ptr.is_null() => Ok(0),
             _ => Err(Error::NotACapability),
         }
+    }
+
+    /// Resolves an `AnyPointer` slot's coordinates as a struct.
+    ///
+    /// [`Self::get_any_pointer`] hands back a `(segment, word)` pair precisely so the
+    /// caller can choose an interpretation. Resolving it as a struct belongs here rather
+    /// than in the caller: the bounds checks and far-pointer handling are the same as for
+    /// a typed field, and duplicating them outside this crate would mean duplicating them
+    /// outside its guarantees.
+    ///
+    /// # Errors
+    /// - [`Error::NotAStruct`] when the pointer describes something else.
+    /// - [`Error::OutOfBounds`] when the pointer leaves its segment.
+    /// - [`Error::LimitExceeded`] / [`Error::NestingLimitExceeded`] when limits are hit.
+    pub fn resolve_any_pointer_as_struct(
+        &self,
+        coords: (usize, usize),
+        budget: &mut Budget,
+    ) -> Result<Self> {
+        let (segment_id, word_index) = coords;
+        Self::from_pointer(self.msg, budget, segment_id, word_index)
     }
 
     /// Follows pointer field `i` as text, returning the bytes without the NUL

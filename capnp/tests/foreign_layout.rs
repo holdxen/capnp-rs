@@ -1,0 +1,127 @@
+//! Reading a message whose layout another implementation chose.
+//!
+//! Every other test builds a message with our own builder and reads it back, which
+//! cannot catch a shared misconception: if the writer and reader agree on a wrong
+//! offset, every round trip still passes. These words are the exact segment a C++
+//! `capnp::EzRpcServer` produced when answering `HelloWorld.sayHello`, captured off a
+//! socket. The layout is therefore not something this crate chose.
+//!
+//! ```text
+//! w0  root pointer      -> Message (data 1, ptrs 1) at w1
+//! w1  Message.which       = Return (3)
+//! w2  Message pointer   -> Return (data 2, ptrs 1) at w3
+//! w3  Return.answerId     = 3
+//! w4  Return.flags        (releaseParamCaps = false)
+//! w5  Return pointer    -> Payload (data 0, ptrs 2) at w6
+//! w6  Payload.content   -> SayHelloResults (data 0, ptrs 1) at w8
+//! w7  Payload.capTable    = null
+//! w8  SayHelloResults pointer -> HelloReply (data 0, ptrs 1) at w9
+//! w9  HelloReply pointer  -> text list, Byte, count 13
+//! w10 "Hello, R"
+//! w11 "ust!\0"
+//! ```
+//!
+//! Two things this pins down, both of which a hand-written reader got wrong:
+//!
+//! * A **group** adds a struct level on the wire even though the schema presents it as
+//!   a field of its parent. `SayHelloResults.reply` is a group, so the results body
+//!   holds a pointer to `HelloReply` rather than the text directly.
+//! * The results body declares **zero** data words. Guessing `data 1` — which is what a
+//!   hand-written layout did — shifts every pointer slot by one word and turns a text
+//!   list into "not a list".
+
+use capnp::message::{Budget, Reader};
+
+/// The greeting the captured frame carries.
+const GREETING: &[u8] = b"Hello, Rust!";
+
+/// The segment of a C++ `sayHello` reply, word for word.
+fn foreign_return() -> Vec<u8> {
+    let words: [u64; 12] = [
+        0x0001_0001_0000_0000, // w0  root pointer
+        0x0000_0000_0000_0003, // w1  Message.which = Return
+        0x0001_0002_0000_0000, // w2  Message pointer -> Return
+        0x0000_0003_0000_0000, // w3  answerId = 3
+        0x0000_0000_0000_0000, // w4  releaseParamCaps = false
+        0x0002_0000_0000_0000, // w5  Return pointer -> Payload
+        0x0001_0000_0000_0004, // w6  Payload.content -> results (offset 1)
+        0x0000_0000_0000_0000, // w7  Payload.capTable = null
+        0x0001_0000_0000_0000, // w8  results pointer -> HelloReply
+        0x0000_006a_0000_0001, // w9  HelloReply pointer -> text (Byte, 13)
+        0x5220_2c6f_6c6c_6548, // w10 "Hello, R"
+        0x0000_0000_2174_7375, // w11 "ust!\0"
+    ];
+
+    let mut bytes = vec![0u8; (1 + words.len()) * 8];
+    // Segment table: one segment of `words.len()` words.
+    bytes[0..4].copy_from_slice(&0u32.to_le_bytes());
+    bytes[4..8].copy_from_slice(&u32::try_from(words.len()).unwrap().to_le_bytes());
+    for (i, word) in words.iter().enumerate() {
+        bytes[8 + i * 8..16 + i * 8].copy_from_slice(&word.to_le_bytes());
+    }
+    bytes
+}
+
+/// Each level must land where the layout says it does.
+#[test]
+fn levels_land_at_the_documented_words() {
+    let bytes = foreign_return();
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(256);
+
+    let message = reader.root(&mut budget).unwrap();
+    assert_eq!(message.word_index(), 1, "Message body");
+    assert_eq!(message.data_size_words(), 1);
+    assert_eq!(message.pointer_count(), 1);
+
+    let ret = message.get_struct(0, &mut budget).unwrap();
+    assert_eq!(ret.word_index(), 3, "Return body");
+    assert_eq!(ret.data_size_words(), 2);
+
+    let payload = ret.get_struct(0, &mut budget).unwrap();
+    assert_eq!(payload.word_index(), 6, "Payload body");
+    assert_eq!(payload.data_size_words(), 0);
+    assert_eq!(payload.pointer_count(), 2);
+
+    let results = payload.get_struct(0, &mut budget).unwrap();
+    assert_eq!(results.word_index(), 8, "results body");
+    assert_eq!(
+        results.data_size_words(),
+        0,
+        "a struct with only a group declares no data words"
+    );
+
+    let reply = results.get_struct(0, &mut budget).unwrap();
+    assert_eq!(reply.word_index(), 9, "HelloReply body (the group's level)");
+}
+
+/// The greeting must decode from the foreign layout.
+#[test]
+fn reads_the_text_from_a_foreign_layout() {
+    let bytes = foreign_return();
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(256);
+    let message = reader.root(&mut budget).unwrap();
+    let ret = message.get_struct(0, &mut budget).unwrap();
+    let payload = ret.get_struct(0, &mut budget).unwrap();
+    let results = payload.get_struct(0, &mut budget).unwrap();
+    let reply = results.get_struct(0, &mut budget).unwrap();
+
+    assert_eq!(reply.get_text(0, &mut budget).unwrap(), GREETING);
+}
+
+/// A null capability table means "no capabilities" and must not be an error.
+///
+/// The reference implementation leaves it null when nothing needs describing, so a
+/// reader that demands a list rejects a valid message.
+#[test]
+fn a_null_capability_table_is_absent_not_invalid() {
+    let bytes = foreign_return();
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(256);
+    let message = reader.root(&mut budget).unwrap();
+    let ret = message.get_struct(0, &mut budget).unwrap();
+    let payload = ret.get_struct(0, &mut budget).unwrap();
+
+    assert!(!payload.is_pointer_non_null(1), "the table slot is null");
+}

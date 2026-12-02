@@ -239,6 +239,70 @@ fn total_from_table(decoded: &[u8]) -> Option<usize> {
     table_bytes.checked_add(body_bytes)
 }
 
+/// One packed block, decoded.
+///
+/// Streaming reads need to decode as bytes arrive rather than re-unpacking the whole
+/// buffer on every chunk, which is quadratic. This is the incremental unit: a caller
+/// feeds packed bytes, gets decoded words back, and asks the message's own segment
+/// table whether it now has the whole message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    /// Decoded bytes: one word for a tagged block, a whole run for a run tag.
+    pub words: Vec<u8>,
+    /// How many packed bytes this block consumed from its input.
+    pub packed_len: usize,
+}
+
+/// Decodes one packed block starting at `input[0]`.
+///
+/// Returns `None` when the input does not yet hold a complete block; the caller should
+/// read more and retry from the same position. The block is never split across calls,
+/// so a caller that keeps its input buffer can make progress exactly once per arrival.
+#[must_use]
+pub fn unpack_next(input: &[u8]) -> Option<Block> {
+    let tag = *input.first()?;
+    match tag {
+        TAG_ZERO_RUN => {
+            // Tag followed by the count of additional zero words.
+            let extra = *input.get(1)? as usize;
+            Some(Block {
+                words: vec![0u8; (extra + 1) * BYTES_PER_WORD],
+                packed_len: 2,
+            })
+        }
+        TAG_UNCOMPRESSED_RUN => {
+            // Tag, one inline word, then the count of additional words that follow.
+            let first = input.get(1..1 + BYTES_PER_WORD)?;
+            let extra = *input.get(1 + BYTES_PER_WORD)? as usize;
+            let body_end = 1 + BYTES_PER_WORD + 1 + extra * BYTES_PER_WORD;
+            let body = input.get(1 + BYTES_PER_WORD + 1..body_end)?;
+            let mut words = Vec::with_capacity((extra + 1) * BYTES_PER_WORD);
+            words.extend_from_slice(first);
+            words.extend_from_slice(body);
+            Some(Block {
+                words,
+                packed_len: body_end,
+            })
+        }
+        _ => {
+            let (block, consumed) = unpack_block(tag, input)?;
+            Some(Block {
+                words: block.to_vec(),
+                packed_len: consumed,
+            })
+        }
+    }
+}
+
+/// The byte length of the message whose segment table starts `decoded`.
+///
+/// Public so a streaming reader can decide when it has enough bytes, without
+/// re-parsing the whole message on every chunk.
+#[must_use]
+pub fn message_size_from_table(decoded: &[u8]) -> Option<usize> {
+    total_from_table(decoded)
+}
+
 /// Packs a serialized message.
 ///
 /// The segment table and each segment body are packed **separately**, mirroring how the

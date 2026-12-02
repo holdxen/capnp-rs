@@ -1,24 +1,31 @@
-//! Cap'n Proto RPC — capability abstraction and a local (in-process) transport.
+//! Cap'n Proto RPC, level 1.
+//!
+//! ## What is implemented
+//!
+//! The message-level protocol, not just an in-process abstraction:
+//! bootstrap, call, return, finish, release, promise pipelining (empty and stepped
+//! transforms, plus calls queued before their answer exists), and result
+//! capabilities. `wire` builds and parses the envelopes, `loop_` decides what a frame
+//! means, `connection` applies that to the tables, and `tcp` carries frames over a
+//! socket.
 //!
 //! ## Where the locks live (decision D8)
 //!
 //! Capabilities are shared, reference-counted handles. That is a semantic requirement,
-//! not an implementation detail, so this crate uses `Arc` and synchronization freely.
+//! not an implementation detail, so this crate uses `Arc` and synchronization freely —
+//! including one `AtomicBool` per parked call in [`tasks`], because a waker may be
+//! invoked from whichever thread owns the event source.
+//!
 //! What it must not do is push any of that into `capnp`: reading or writing a field
 //! there never takes a lock, holds no atomics and contains no `unsafe`. The boundary is
 //! enforced by the workspace's `unsafe_code = "forbid"` plus the CI contract job.
-//!
-//! ## Scope
-//!
-//! This is the level-1 shape without the wire protocol: capabilities can be registered
-//! and called in-process, which fixes the types the transport layer will need. The
-//! message-level protocol (bootstrap, call/return tables, flow control) is not here.
 
 #![forbid(unsafe_code)]
 
 pub mod connection;
 pub mod loop_;
 pub mod tasks;
+pub mod tcp;
 pub mod walk;
 pub mod tables;
 pub mod wire;

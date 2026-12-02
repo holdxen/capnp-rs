@@ -246,7 +246,7 @@ pub fn bootstrap_return(question_id: u32, export_id: u32) -> Result<Arc<Vec<u8>>
         // single capability this returns therefore sits at slot 0.
         payload.set_capability(0, 0)?;
         // `capTable` has one `CapDescriptor`: `senderHosted` names the export.
-        let table = payload.init_struct_list(1, 1, 1, 0)?;
+        let table = payload.init_struct_list(1, 1, 1, 1)?;
         let descriptor = payload.get_struct_element(table, 0)?;
         descriptor.set_u16(0, 1)?; // CapDescriptor.which = senderHosted
         descriptor.set_u32(1, export_id)?;
@@ -376,6 +376,93 @@ pub fn call_frame(
         payload.init_list(0, capnp::wire::ElementSize::Byte, 1)?;
     }
     encode(&builder)
+}
+
+/// Builds a `Call` whose params are the `HelloWorld.sayHello` arguments.
+///
+/// This exists for the interoperability example: it sends a **real** params struct, so
+/// a reference implementation on the other end parses what it expects rather than a
+/// placeholder. `name` goes into the `request` group's `name` text field.
+///
+/// # Errors
+/// Propagates build errors.
+pub fn hello_call_frame(
+    question_id: u32,
+    target_export: u32,
+    interface_id: u64,
+    name: &str,
+) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+
+        let call = root.init_struct(0, 3, 3)?;
+        call.set_u32(0, question_id)?;
+        // `interfaceId` is data slot 1 as a u64. Leaving it zero makes a reference
+        // implementation answer "requested interface not implemented", which is exactly
+        // how a missing field shows up when the peer validates it.
+        call.set_u64(1, interface_id)?;
+        call.set_u16(2, 0)?; // methodId 0 is sayHello
+        call.set_u16(3, 0)?; // sendResultsTo.caller
+
+        let target = call.init_struct(0, 1, 1)?;
+        target.set_u16(2, 0)?; // importedCap
+        target.set_u32(0, target_export)?;
+
+        // `params` -> `Payload` -> `content` is `sayHello`'s parameter struct: one
+        // pointer slot holding the `request` group, whose slot 0 is the name.
+        let payload = call.init_struct(1, 0, 2)?;
+        let content = payload.init_struct(0, 0, 1)?;
+        let request = content.init_struct(0, 0, 1)?;
+        request.set_text(0, name)?;
+        // `capTable` is a `List(CapDescriptor)`; empty because the params hold none.
+        let _ = payload.init_struct_list(1, 0, 1, 1)?;
+    }
+    encode(&builder)
+}
+
+/// Parses `bytes` as a `Return` and hands its reader to `f`.
+///
+/// Reparsing is cheap — a few word reads — and it avoids handing out a reader whose
+/// lifetime callers would have to thread through themselves. This is the same tradeoff
+/// [`Frame`] and [`crate::Params`] make.
+///
+/// # Errors
+/// - Propagates parse errors.
+/// - [`Error::BuildFailed`] when the frame is not a `Return`.
+pub fn with_return<T>(
+    bytes: &[u8],
+    f: impl FnOnce(rpc_capnp::r#return::Reader<'_>, &mut capnp::message::Budget) -> Result<T>,
+) -> Result<T> {
+    let reader = capnp::message::Reader::new(bytes)?;
+    let mut budget = capnp::message::Budget::default_limits();
+    let root = reader.root(&mut budget)?;
+    let msg = rpc_capnp::message::Reader { reader: root };
+    let ret = msg.get_return(&mut budget)?;
+    f(ret, &mut budget)
+}
+
+/// The struct a `Payload`'s content names, if it names one.
+///
+/// `Payload.content` is an `AnyPointer`, so it is resolved through the raw coordinates
+/// the runtime provides rather than a field index. This lives here because it needs the
+/// generated reader's internals, which callers outside this crate cannot reach.
+///
+/// # Errors
+/// - [`Error::BuildFailed`] when the payload carries no content.
+/// - Propagates resolution errors: a content pointer that is not a struct, or that
+///   leaves its segment.
+pub fn payload_content_struct<'a>(
+    payload: &rpc_capnp::payload::Reader<'a>,
+    budget: &mut capnp::message::Budget,
+) -> Result<capnp::message::StructReader<'a, 'a>> {
+    let coords = payload
+        .get_content()?
+        .ok_or(Error::BuildFailed("payload carries no content"))?;
+    payload
+        .reader
+        .resolve_any_pointer_as_struct(coords, budget)
 }
 
 /// Builds a `Return` carrying an exception.
@@ -544,17 +631,18 @@ pub fn results_return(
         let mut budget = capnp::message::Budget::default_limits();
         capnp::message::copy::copy_root(&payload, 0, &src, &mut budget)?;
 
-        if !exports.is_empty() {
-            // `CapDescriptor` has 1 data word and 1 pointer; `senderHosted` is
-            // discriminant 1 with the export id in data slot 1.
-            let table = payload.init_struct_list(1, exports.len(), 1, 0)?;
-            for (index, &export) in exports.iter().enumerate() {
-                let descriptor = payload.get_struct_element(table, index)?;
-                descriptor.set_u16(0, 1)?;
-                descriptor.set_u32(1, export)?;
-            }
+        // `capTable` is a `List(CapDescriptor)`, and the reference implementation reads
+        // it as one unconditionally: a null pointer there is "expected a list pointer",
+        // not "no capabilities". So an empty table is emitted as a real empty list.
+        //
+        // `CapDescriptor` has 1 data word and 1 pointer; `senderHosted` is discriminant
+        // 1 with the export id in data slot 1.
+        let table = payload.init_struct_list(1, exports.len(), 1, 1)?;
+        for (index, &export) in exports.iter().enumerate() {
+            let descriptor = payload.get_struct_element(table, index)?;
+            descriptor.set_u16(0, 1)?;
+            descriptor.set_u32(1, export)?;
         }
-        // An empty capability table is left null, which means "no capabilities".
     }
     encode(&builder)
 }
@@ -728,8 +816,11 @@ mod tests {
     }
 
     /// A result whose content names no capabilities needs no table.
+    /// An empty capability table must still be a list, not a null pointer: the C++
+    /// reference implementation reads it as `List(CapDescriptor)` unconditionally and
+    /// reports "expected a list pointer" for a null.
     #[test]
-    fn results_return_without_capabilities_has_a_null_table() {
+    fn results_return_without_capabilities_has_an_empty_table() {
         let builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, 0).unwrap();
         root.set_u32(0, 42).unwrap();
@@ -743,7 +834,8 @@ mod tests {
         let msg = rpc_capnp::message::Reader { reader: root };
         let ret = msg.get_return(&mut budget).unwrap();
         let payload = ret.get_results(&mut budget).unwrap();
-        assert!(!payload.reader.is_pointer_non_null(1), "table stays null");
+        let table = payload.get_cap_table(&mut budget).unwrap();
+        assert!(table.is_empty(), "the table is present but empty");
 
         let content = payload.reader.get_struct(0, &mut budget).unwrap();
         assert_eq!(content.get_u32(0), 42, "the value crossed");

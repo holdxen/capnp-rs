@@ -62,6 +62,76 @@ pub fn copy_root(
     copy_pointer(dst, slot, src, 0, 0, budget)
 }
 
+/// Copies the object at (`segment_id`, `ptr_word`) as the destination's **root**.
+///
+/// [`copy_root`] copies the root of a source message; this copies a nested object
+/// instead. The difference matters when a protocol hands over a payload by pointing at
+/// it: a callee expects `reader.root()` to be the parameter struct, so placing it in a
+/// slot would add a level that every accessor then has to know about.
+///
+/// # Errors
+/// - [`Error::OutOfBounds`] when the source is malformed or the destination cannot hold
+///   the copy.
+/// - [`Error::LimitExceeded`] when `budget` runs out.
+pub fn copy_object_as_root(
+    dst: &crate::message::Builder,
+    src: &Reader<'_>,
+    segment_id: usize,
+    ptr_word: usize,
+    budget: &mut Budget,
+) -> Result<()> {
+    let raw = Pointer::decode(src.word(segment_id, ptr_word)?);
+    if raw.is_null() {
+        return Ok(());
+    }
+
+    // A capability as a message root is not a shape this runtime produces: a payload
+    // root is always a struct. Reporting it beats writing something the caller would
+    // misinterpret.
+    if raw.kind() == Kind::Other {
+        return Err(Error::NotACapability);
+    }
+
+    let target = wire::follow(src, segment_id, ptr_word)?;
+    let describing = if raw.kind() == Kind::Far {
+        Pointer::decode(src.word(target.tag_segment_id, target.tag_word_index)?)
+    } else {
+        raw
+    };
+
+    match describing.kind() {
+        Kind::Struct => {
+            budget.descend()?;
+            let data_words = describing.struct_data_words();
+            let pointer_count = describing.struct_pointer_count();
+            budget.charge(data_words + pointer_count)?;
+            let root = dst.init_root_struct(data_words, pointer_count)?;
+            copy_struct_body(
+                &root,
+                src,
+                StructBody {
+                    segment_id: target.segment_id,
+                    word_index: target.word_index,
+                    data_words,
+                    pointer_count,
+                },
+                budget,
+            )
+        }
+        Kind::List => {
+            budget.descend()?;
+            let root = dst.init_root_struct(0, 1)?;
+            let size = describing.list_element_size();
+            if size == ElementSize::InlineComposite {
+                copy_struct_list(&root, 0, src, &target, budget)
+            } else {
+                copy_plain_list(&root, 0, src, &target, describing, budget)
+            }
+        }
+        Kind::Other | Kind::Far => Err(Error::NotACapability),
+    }
+}
+
 /// Copies one pointer word's object into `dst` slot `slot`.
 ///
 /// # Errors
