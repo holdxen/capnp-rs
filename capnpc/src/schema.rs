@@ -70,6 +70,8 @@ mod node_field {
     pub const DISCRIMINANT_COUNT: usize = 15;
     /// Data slot 8 (`u32`): discriminant offset, in `u16` units.
     pub const DISCRIMINANT_OFFSET: usize = 8;
+    /// Bit 224 of the data section: `struct.isGroup`.
+    pub const IS_GROUP_BIT: usize = 224;
 
     /// Pointer slot 0: `displayName`.
     pub const DISPLAY_NAME: usize = 0;
@@ -194,6 +196,9 @@ pub struct Node {
     pub discriminant_count: u16,
     /// Union discriminant offset, in `u16` units, for structs with a union.
     pub discriminant_offset: u32,
+    /// Whether this struct is a *group*: a named sub-section that shares its parent's
+    /// storage rather than being an independently sized object.
+    pub is_group: bool,
 }
 
 /// An enum member.
@@ -340,6 +345,9 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
     } else {
         0
     };
+    // A group has no storage of its own: its fields are the parent's fields. Treating
+    // one as a standalone struct would emit a duplicate type with the parent's layout.
+    let is_group = kind == NodeKind::Struct && node.get_bool_field(node_field::IS_GROUP_BIT);
 
     Ok(Node {
         id,
@@ -353,6 +361,7 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
         enumerants,
         discriminant_count,
         discriminant_offset,
+        is_group,
     })
 }
 

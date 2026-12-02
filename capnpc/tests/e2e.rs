@@ -63,7 +63,7 @@ struct Inventory {
     assert!(source.contains("pub mod inventory"), "{source}");
     assert!(source.contains("pub fn get_id(self) -> u32"), "{source}");
     assert!(
-        source.contains("pub fn get_label(self, budget: &mut Budget)"),
+        source.contains("pub fn get_label(self, budget: &mut ::capnp::message::Budget)"),
         "pointer getter must take a budget:\n{source}"
     );
 

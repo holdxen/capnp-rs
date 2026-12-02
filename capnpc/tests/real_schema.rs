@@ -138,8 +138,8 @@ fn generates_source_for_the_real_schema() {
 
     // Scalar getters take no budget; pointer getters do.
     assert!(source.contains("pub fn get_id(self) -> u32"));
-    assert!(source.contains("pub fn get_name(self, budget: &mut Budget)"));
-    assert!(source.contains("pub fn get_email(self, budget: &mut Budget)"));
+    assert!(source.contains("pub fn get_name(self, budget: &mut ::capnp::message::Budget)"));
+    assert!(source.contains("pub fn get_email(self, budget: &mut ::capnp::message::Budget)"));
 }
 
 /// The generated module for a real schema must compile, including its list getters.

@@ -113,6 +113,20 @@ impl<'m, 'a> StructReader<'m, 'a> {
         self.get_u16(field_index) ^ mask
     }
 
+    /// Reads a 32-bit float data field. Absent fields read as `0.0`.
+    #[must_use]
+    pub fn get_f32(&self, field_index: usize) -> f32 {
+        self.data_field::<4>(field_index)
+            .map_or(0.0, f32::from_le_bytes)
+    }
+
+    /// Reads a 64-bit float data field. Absent fields read as `0.0`.
+    #[must_use]
+    pub fn get_f64(&self, field_index: usize) -> f64 {
+        self.data_field::<8>(field_index)
+            .map_or(0.0, f64::from_le_bytes)
+    }
+
     /// Reads a 16-bit data field. Absent fields read as zero.
     #[must_use]
     pub fn get_u16(&self, field_index: usize) -> u16 {
@@ -176,6 +190,25 @@ impl<'m, 'a> StructReader<'m, 'a> {
             return Ok(Self::null(self.msg));
         };
         Self::from_pointer(self.msg, budget, self.body.segment_id, ptr_word)
+    }
+
+    /// Reads pointer field `i` as an untyped pointer slot.
+    ///
+    /// `AnyPointer` fields carry whatever the writer put there, so the caller decides
+    /// how to interpret it. Returns the raw word index so it can be handed to a
+    /// `StructReader`, a list accessor, or a text getter on the same message.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the word does not exist.
+    pub fn get_any_pointer(&self, i: usize) -> Result<Option<(usize, usize)>> {
+        let Some(ptr_word) = self.body.pointer_word(i) else {
+            return Ok(None);
+        };
+        let raw = self.msg.word(self.body.segment_id, ptr_word)?;
+        if Pointer::decode(raw).is_null() {
+            return Ok(None);
+        }
+        Ok(Some((self.body.segment_id, ptr_word)))
     }
 
     /// Follows pointer field `i` as text, returning the bytes without the NUL

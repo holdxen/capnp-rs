@@ -109,7 +109,7 @@ fn generates_readers_from_a_self_built_request() {
     assert!(source.contains("pub mod person"), "{source}");
     assert!(source.contains("pub fn get_id(self) -> u32"), "{source}");
     assert!(
-        source.contains("pub fn get_name(self, budget: &mut Budget)"),
+        source.contains("pub fn get_name(self, budget: &mut ::capnp::message::Budget)"),
         "pointer getter must take the budget:\n{source}"
     );
     assert!(
@@ -117,7 +117,7 @@ fn generates_readers_from_a_self_built_request() {
         "{source}"
     );
     assert!(
-        source.contains("pub fn get_child(self, budget: &mut Budget)"),
+        source.contains("pub fn get_child(self, budget: &mut ::capnp::message::Budget)"),
         "{source}"
     );
 }
@@ -319,7 +319,7 @@ capnp = {{ path = "{}" }}
     std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
     // Exercise the generated enum in the same crate so its shape is checked.
     let test_module = format!(
-        "{source}\n\n#[cfg(test)]\nmod checks {{\n    use super::Shape;\n    \
+        "{source}\n\n#[cfg(test)]\nmod checks {{\n    use super::shape::Shape;\n    \
          #[test]\n    fn known_and_unknown() {{\n        \
          assert_eq!(Shape::from_code(0), Some(Shape::Circle));\n        \
          assert_eq!(Shape::from_code(1), Some(Shape::Square));\n        \
