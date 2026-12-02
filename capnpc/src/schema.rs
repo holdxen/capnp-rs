@@ -26,10 +26,20 @@ use capnp::wire::ElementSize;
 /// Borrows the message it was parsed from. Callers keep the [`Reader`] and this
 /// view side by side:
 ///
-/// ```ignore
+/// ```no_run
+/// # fn main() -> capnpc::Result<()> {
+/// # let bytes: &[u8] = &[];
+/// use capnp::message::Reader;
 /// let reader = Reader::new(bytes)?;
-/// let request = Request::read(&reader)?;
+/// let request = capnpc::schema::Request::read(&reader)?;
+/// # let _ = request;
+/// # Ok(())
+/// # }
 /// ```
+///
+/// `no_run` rather than `ignore`: the example cannot execute without a real
+/// `CodeGeneratorRequest`, but it must still *compile*, or the signature above is
+/// free to drift out of date without anyone noticing.
 pub struct Request<'m, 'a> {
     /// Retained so the handle below stays valid, and as the entry point for schema
     /// fields this stage does not read yet.

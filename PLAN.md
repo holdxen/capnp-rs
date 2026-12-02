@@ -1637,6 +1637,46 @@ example**——它有 `read_message_bytes`、`read_message_bytes_future`、
 16 位），我抄成了 `0x00020001`。这次是 example 里的断言直接指出了差异（左右各 56 字节
 逐字打印），比我之前几次“读回来的值不对”的诊断成本低得多——因为断言比的是原始字节。
 
+### 11.6.20 文档：从「只有契约」到「有可执行入口」
+
+上轮补了 `capnp-futures` 的 example，这轮检查的是**文档里的代码示例**。发现：
+
+| crate | 文档中的可执行示例（前） |
+|---|---|
+| `capnp` | 0 |
+| `capnp-rpc` | 0 |
+| `capnp-futures` | 0 |
+| `capnpc` | 1 个 `ignore`（等于没有） |
+
+403 个测试全在 `#[cfg(test)]` 与集成测试里，**crate 级文档一行可执行的代码都没有**。这是
+新用户第一眼会看的地方，而它只讲了设计契约（`forbid(unsafe_code)`、无锁、无原子）。
+
+四个 crate 各补了一个：
+
+1. **`capnp`**：写一个 struct、读回来。同时用一张表说明三个读取层的选择（内存
+   / 异步分帧 / packed），并明说「选错不会报错，只是行为不符预期」——这是我在
+   `serialize` example 里才发现的知识，应该在第一屏就有。
+2. **`capnp-rpc`**：一个最小 `Capability` 实现 + `start_bootstrap`。说明「框架、表、
+   pipelining、Finish 纪律都是库的事」。
+3. **`capnp-futures`**：`read_message_bytes` 配一个无 runtime 的执行器，并说明
+   `PackedRead` 只是包在 source 外面、上层调用不变。
+4. **`capnpc`**：原有的 `` ```ignore `` 改为 `` ```no_run ``。`ignore` 连**编译**都不做，
+   所以 `Request::read` 的签名漂移不会被发现；`no_run` 会编译。验证：把 `read` 改名为
+   `read_v2`，doctest 立即报 `E0599`。
+
+**两个 doctest 当场抓到我的错误**，都是只写文档不会暴露的：
+
+- `capnp-rpc` 的示例里我写了 `Error::Failed("refused")`——**这个变体不存在**。编译失败，
+  改为实有的 `RemoteRecurring`。
+- 同一示例里断言 `start_bootstrap()` 返回的 question id 是 `1`，实际是 **`0`**。运行期断言
+  失败，`left: 0, right: 1`。fresh connection 从 0 开始编号。
+
+第二个错误尤其典型：如果只把「question id 从 1 开始」写进文档而不跑，它会一直错下去，
+并且会误导任何按它写代码的人。doctest 把「文档正确性」和「代码正确性」绑在了一起。
+
+**顺带修掉自己的一处不一致**：`capnp-futures` 的文档示例里我第一版写了无界的
+`loop { poll }`，正是上一轮刚批评过的模式。改为有界 1000 次并附注释。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是

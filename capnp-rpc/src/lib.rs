@@ -9,6 +9,47 @@
 //! means, `connection` applies that to the tables, and `tcp` carries frames over a
 //! socket.
 //!
+//! ## Where to start
+//!
+//! A connection is driven by two directions: it produces frames and it consumes them.
+//! This is the first half — start a bootstrap question and get the frame that asks the
+//! peer for its root capability:
+//!
+//! ```
+//! use std::sync::Arc;
+//! use capnp_rpc::connection::Connection;
+//! use capnp_rpc::{Capability, Params, Results};
+//!
+//! // The peer's root capability. Real code implements `call`; this one refuses.
+//! struct Refuse;
+//! impl Capability for Refuse {
+//!     fn id(&self) -> u64 { 1 }
+//!     fn call(
+//!         self: Arc<Self>,
+//!         _interface_id: u64,
+//!         _method: u16,
+//!         _params: Params,
+//!     ) -> std::pin::Pin<
+//!         Box<dyn std::future::Future<Output = capnp::error::Result<Results>> + Send + 'static>,
+//!     > {
+//!         Box::pin(async { Err(capnp::error::Error::RemoteRecurring) })
+//!     }
+//! }
+//!
+//! let server = Connection::new(Some(Arc::new(Refuse)));
+//! // An incoming `Bootstrap` frame produces the `Return` that names its export.
+//! let (question, request) = Connection::new(None).start_bootstrap()?;
+//! // Questions are numbered from 0 on a fresh connection; the id is what a
+//! // `PromisedAnswer` would name, so it is part of the protocol, not a handle.
+//! assert_eq!(question, 0, "the first question id");
+//! # let _ = (server, request);
+//! # Ok::<(), capnp::error::Error>(())
+//! ```
+//!
+//! Framing, the question/answer/export tables, pipelining and the `Finish` discipline
+//! are the library's business; an implementation writes only business logic. The
+//! `hello_world` example is the same thing over a socket with generated bindings.
+//!
 //! ## Where the locks live (decision D8)
 //!
 //! Capabilities are shared, reference-counted handles. That is a semantic requirement,

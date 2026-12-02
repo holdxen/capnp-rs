@@ -1,6 +1,44 @@
 //! # Cap'n Proto runtime — 100% safe Rust
 //!
-//! Design contract for this crate (enforced by the workspace lints):
+//! ## Where to start
+//!
+//! Writing and reading a message, without generated code — this is the whole cycle:
+//!
+//! ```
+//! use capnp::message::{Budget, Builder, Reader};
+//!
+//! // Write: a struct with one data word and one pointer slot.
+//! let builder = Builder::new_default();
+//! let root = builder.init_root_struct(1, 1)?;
+//! root.set_u32(0, 0xabcd)?;
+//! root.set_text(0, "hello")?;
+//! let bytes = builder.to_bytes()?;
+//!
+//! // Read: `Reader::new` parses the segment table; `root` resolves the pointer.
+//! let reader = Reader::new(&bytes)?;
+//! let mut budget = Budget::new(1024);
+//! let root = reader.root(&mut budget)?;
+//! assert_eq!(root.get_u32(0), 0xabcd);
+//! assert_eq!(root.get_text(0, &mut budget)?, b"hello");
+//! # Ok::<(), capnp::error::Error>(())
+//! ```
+//!
+//! The `Budget` is the caller's, never the message's: that is what lets a reader be
+//! `Send + Sync` without a lock — a traversal allowance per read, not shared state.
+//!
+//! ## Three ways to read, and picking one
+//!
+//! | bytes are… | call |
+//! |---|---|
+//! | already in memory | [`Reader::new`](message::Reader::new) |
+//! | arriving in pieces | [`capnp_futures::read::read_message_bytes`] (separate crate) |
+//! | packed | [`serialize_packed`] |
+//!
+//! Picking the wrong one does not fail — it just gives a different answer than expected,
+//! which is why the table exists. `Addressbook` and `capnp-futures`'s `serialize`
+//! example both work end to end if you want to see each layer used.
+//!
+//! ## Design contract (enforced by the workspace lints)
 //!
 //! * `unsafe_code = "forbid"` — no raw pointers, no transmutes, no pointer arithmetic.
 //! * No locks (`Mutex`, `RwLock`) anywhere.

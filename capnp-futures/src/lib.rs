@@ -1,5 +1,42 @@
 //! Asynchronous message I/O over a stream.
 //!
+//! ## Where to start
+//!
+//! Reading a message from a source that is not already in memory, without a runtime:
+//!
+//! ```
+//! use std::future::Future;
+//! use std::task::{Context, Poll, Waker};
+//!
+//! // Any executor will do; this one polls in place, which is enough for a cursor.
+//! fn block_on<F: Future>(future: F) -> F::Output {
+//!     let waker = Waker::noop();
+//!     let mut cx = Context::from_waker(waker);
+//!     let mut future = std::pin::pin!(future);
+//!     // Bounded: a future that never completes would otherwise spin here forever with
+//!     // no output, which is what the crate's own test executor guards against.
+//!     for _ in 0..1000 {
+//!         if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+//!             return value;
+//!         }
+//!     }
+//!     panic!("the future did not complete");
+//! }
+//!
+//! // One segment of one word: the smallest well-formed message.
+//! let mut bytes = vec![0u8; 2 * capnp::BYTES_PER_WORD];
+//! bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
+//! let source = futures_util::io::Cursor::new(bytes);
+//! let owned = block_on(capnp_futures::read::read_message_bytes(source, 1024))?;
+//! assert_eq!(owned.len(), 2 * capnp::BYTES_PER_WORD);
+//! # Ok::<(), capnp::error::Error>(())
+//! ```
+//!
+//! For packed bytes, put [`serialize_packed::PackedRead`] around the source instead; it
+//! is itself an `AsyncRead`, so the call above is unchanged.
+//!
+//! ## The staging rule
+//!
 //! Reading is staged: a message's segment table has variable length, so the reader
 //! first learns the segment count, then parses the table, then reads the bodies. All
 //! state held across `await` is plain owned data, which is what keeps the returned
