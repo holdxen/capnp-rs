@@ -938,6 +938,7 @@ RPC 层，从不进入 `capnp`。
 | capability 指针 | ✅ | `capnp` 只读写表索引，不认识 capability 本体 |
 | 能力表随载荷传递 | ✅ | `Params`/`Results` 都带 `CapTable`；结果里的能力可被导出 |
 | 参数里的 capability（回调） | ✅ | `dispatch` 把 payload 的 capTable 解析成本地句柄；`Cap` 实现 `Capability`，回调可被调用；生成器为这类方法生成 `_with_caps` |
+| `releaseParamCaps` | ✅ | 调用方说「参数里的能力都释放了」时，按 question 记录的导出逐个减引用（否则每次带回调的调用泄漏一个 export）|
 | descriptor 方向 | ✅ | `CapSlot` 区分 `senderHosted`/`receiverHosted`/`receiverAnswer`/`none`，两侧 id 空间不混用 |
 | 方法返回 capability | ✅ | 结果根的 capability 被导出，`capTable` 描述它，调用方可继续调用 |
 | **与上游 C++ 实现互通** | ✅ | 双向：C++ 客户端调 Rust 服务端、Rust 客户端调 C++ 服务端，均返回 `Hello, Rust!` |
@@ -991,6 +992,14 @@ RPC 特有的，而是任何 schema 都会遇到：
 4. **路径拼出 `self::::Reader`**。旧助手把后缀拼到末段、又单独加 `self::`，于是
    引用兄弟模块时两者叠加。现在拆成 `path_to`（产出模块表达式）与
    `list_module_path`（把 `<T>_list` 放在元素模块旁边）。
+
+### 11.9 Miri 覆盖的边界
+
+`capnp` 整个在 Miri 下跑。`capnp-rpc` 里依赖 tokio runtime 的测试不行：Miri 构造不出
+tokio 的 I/O reactor（macOS 上报 `kqueue` 为不可用的外部函数）。因此那两个测试模块在
+Miri 下按 `cfg(all(test, not(miri)))` 编译排除，而不是逐个加 `ignore`——前者会让整个
+模块悄悄消失，后者至少每条都报「ignored」。字节层面的逻辑（framing、表、wire 构造）
+都在不需要 runtime 的测试里，Miri 仍然覆盖它们。
 
 ## 12. P9 — 稳定化
 

@@ -45,6 +45,15 @@ pub struct Question {
     state: QuestionState,
     /// Whether a `Finish` should be sent when this question completes.
     send_finish: bool,
+    /// Exports created to describe this call's params, so they can be released when
+    /// the peer says it is done with them.
+    ///
+    /// `Return.releaseParamCaps` is the sender's blanket statement that it released
+    /// every capability it passed in, and it is the *only* notice this side gets: a
+    /// level-0 peer never sends individual `Release` messages for them. Without
+    /// recording which exports those were, each call with a capability in its params
+    /// leaves an entry in the export table for the life of the connection.
+    param_exports: Vec<crate::tables::ExportId>,
 }
 
 impl Question {
@@ -58,6 +67,12 @@ impl Question {
     #[must_use]
     pub fn send_finish(&self) -> bool {
         self.send_finish
+    }
+
+    /// The exports this call's params needed.
+    #[must_use]
+    pub fn param_exports(&self) -> &[ExportId] {
+        &self.param_exports
     }
 }
 
@@ -180,9 +195,28 @@ impl QuestionTable {
             Question {
                 state: QuestionState::AwaitingReturn,
                 send_finish,
+                param_exports: Vec::new(),
             },
         );
         Ok(candidate)
+    }
+
+    /// Records the exports a call's params needed, so a `releaseParamCaps` can free
+    /// them.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the lock is poisoned.
+    /// - [`Error::BuildFailed`] when `id` has no entry.
+    pub fn record_param_exports(&self, id: QuestionId, exports: Vec<ExportId>) -> Result<()> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("question table is poisoned"))?;
+        let entry = map
+            .get_mut(&id)
+            .ok_or(Error::BuildFailed("param exports for an unknown question"))?;
+        entry.param_exports = exports;
+        Ok(())
     }
 
     /// Records that a `Return` arrived for `id`.

@@ -869,7 +869,56 @@ pub fn unimplemented_frame(original: &[u8]) -> Result<Arc<Vec<u8>>> {
     encode(&builder)
 }
 
-/// Builds a `Return` whose results are `results`, a message the callee produced.
+/// Builds a `Return` that carries a value and sets `releaseParamCaps`.
+///
+/// This exists for tests that need the level-0 default without building a whole
+/// payload: `releaseParamCaps` is **true** by default, and its whole purpose is to say
+/// "every capability in the params is released", so a sender that means to keep one
+/// has to clear it explicitly.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn encode_return_with_params_released(question_id: u32, value: u32) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        let ret = root.init_struct(0, 2, 1)?;
+        ret.set_u32(0, question_id)?;
+        // The field defaults to true and is stored inverted, so `true` writes a zero
+        // bit; the mask makes that explicit rather than accidental.
+        ret.set_bool_field_mask(32, true, true)?;
+        ret.set_u16(3, 0)?; // results
+        let payload = ret.init_struct(0, 0, 2)?;
+        // The value is built in its own message first, because the payload's content is
+        // a copy of another message's root rather than a field written in place.
+        let inner = capnp::message::Builder::new_default();
+        let value_root = inner.init_root_struct(1, 0)?;
+        value_root.set_u32(0, value)?;
+        let inner_bytes = inner.to_bytes()?;
+        let src = capnp::message::Reader::new(&inner_bytes)?;
+        capnp::message::copy::copy_root(&payload, 0, &src, &mut Budget::default_limits())?;
+        let _ = payload.init_struct_list(1, 0, 1, 1)?;
+    }
+    encode(&builder)
+}
+
+/// `Return.results.content` is an `AnyPointer`, so the results message's root object
+/// is copied into that slot. The results must be a self-contained message: a pointer
+/// only means something relative to the message holding it, which is why this copies
+/// rather than forwarding the bytes.
+///
+/// `exports` supplies one export id per entry in `cap_table`, in order. The payload's
+/// `capTable` then describes them as `senderHosted`, and the copied content's
+/// capability indices address those slots. Sending a capability index without this
+/// table would give the peer a number it cannot resolve.
+///
+/// # Errors
+/// - Propagates parse errors when `results` is not a message.
+/// - [`Error::LimitExceeded`] when the copy exceeds the traversal budget.
+/// - [`Error::BuildFailed`] when `exports` and the payload's capability indices
+///   disagree: a mismatch means the peer would resolve a capability to the wrong
+///   object, so it is refused rather than emitted.
 ///
 /// `Return.results.content` is an `AnyPointer`, so the results message's root object
 /// is copied into that slot. The results must be a self-contained message: a pointer

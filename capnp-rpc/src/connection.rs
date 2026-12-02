@@ -133,7 +133,12 @@ impl Cap {
         params: &crate::Params,
     ) -> Result<Vec<Arc<Vec<u8>>>> {
         let question = self.connection.questions().allocate(true)?;
-        let descriptors = self.connection.describe_cap_table(params.cap_table())?;
+        let (descriptors, exports) = self.connection.describe_cap_table(params.cap_table())?;
+        // Recorded before the frame exists: if building fails the exports still need
+        // releasing, and the allocation already happened.
+        self.connection
+            .questions()
+            .record_param_exports(question, exports)?;
         let frame = wire::call_with_cap_table(
             question,
             self.export_id,
@@ -321,8 +326,8 @@ impl Cap {
         method: u16,
         params: crate::Params,
     ) -> Result<crate::Results> {
-        let descriptors = self.connection.describe_cap_table(params.cap_table())?;
-        self.call_blocking(interface_id, method, params.bytes(), &descriptors)
+        let (descriptors, exports) = self.connection.describe_cap_table(params.cap_table())?;
+        self.call_blocking(interface_id, method, params.bytes(), &descriptors, exports)
             .await
     }
 
@@ -337,8 +342,14 @@ impl Cap {
         method: u16,
         params: &[u8],
         cap_table: &[wire::CapDescriptor],
+        param_exports: Vec<u32>,
     ) -> Result<crate::Results> {
         let question = self.connection.questions.allocate(true)?;
+        // Recorded before the frame is built, so a build failure cannot orphan the
+        // exports `describe_cap_table` already created.
+        self.connection
+            .questions()
+            .record_param_exports(question, param_exports)?;
         let frame = wire::call_with_cap_table(
             question,
             self.export_id,
@@ -577,6 +588,9 @@ impl Connection {
                 // A `Cap` call asks through `questions` too, so its waiter gets the
                 // answer here — before the `Finish`, which frees the question id.
                 self.deliver_reply(&ret)?;
+                // The params' exports are freed before the question goes away: the
+                // question is what records which exports they were.
+                self.release_param_exports(&ret)?;
                 // The question is finished now: a bootstrap's result is a capability
                 // the callee exported, and the protocol expects a `Finish` so it can
                 // drop that export. A question opened with `onlyPromisePipeline` owes
@@ -836,8 +850,15 @@ impl Connection {
     ///
     /// # Errors
     /// [`Error::BuildFailed`] when the export table's lock is poisoned.
-    fn describe_cap_table(&self, table: &crate::CapTable) -> Result<Vec<wire::CapDescriptor>> {
+    fn describe_cap_table(
+        &self,
+        table: &crate::CapTable,
+    ) -> Result<(Vec<wire::CapDescriptor>, Vec<u32>)> {
         let mut descriptors = Vec::with_capacity(table.len());
+        // The exports this table needed. They are what `releaseParamCaps` frees, so
+        // they are reported alongside rather than recomputed later — by then the
+        // descriptors have been copied into the frame and are not readable.
+        let mut exports = Vec::new();
         for index in 0..table.len() {
             let index = u32::try_from(index).map_err(|_| Error::BuildFailed("index too large"))?;
             let Some(capability) = table.get(index) else {
@@ -847,12 +868,18 @@ impl Connection {
             };
             // A failure to describe leaves a `none` slot rather than aborting the whole
             // call: the callee sees "no capability" instead of a wrong object.
-            descriptors.push(
-                self.describe_one(capability)
-                    .unwrap_or(wire::CapDescriptor::None),
-            );
+            match self.describe_one(capability) {
+                Ok(wire::CapDescriptor::SenderHosted(id)) => {
+                    exports.push(id);
+                    descriptors.push(wire::CapDescriptor::SenderHosted(id));
+                }
+                // A `receiverHosted` name is the *peer's* export, so this side owns
+                // nothing to release later.
+                Ok(descriptor) => descriptors.push(descriptor),
+                Err(_) => descriptors.push(wire::CapDescriptor::None),
+            }
         }
-        Ok(descriptors)
+        Ok((descriptors, exports))
     }
 
     /// Advances parked calls and returns the replies that became ready.
@@ -948,6 +975,47 @@ impl Connection {
         // The transport may be waiting on `next_outbound`, which has no other reason
         // to wake: this frame was not produced by an inbound one.
         self.wake.notify_waiters();
+        Ok(())
+    }
+
+    /// Releases the exports a call's params needed, once the peer says it is done.
+    ///
+    /// `Call.releaseParamCaps` is the sender's blanket statement that it released every
+    /// capability it passed in, and it is the *only* notice this side gets: a level-0
+    /// peer never sends individual `Release` messages for them. Skipping this leaves
+    /// one export per capability per call in the table for the life of the connection —
+    /// the same shape of leak `releaseResultCaps` had, and it compounds because every
+    /// call that passes a callback adds to it.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the export table's lock is poisoned.
+    fn release_param_exports(&self, ret: &Return) -> Result<()> {
+        let question_id = match ret {
+            Return::Results {
+                question_id,
+                release_param_caps,
+                ..
+            } => {
+                if !*release_param_caps {
+                    return Ok(());
+                }
+                *question_id
+            }
+            // An exception still had params, and the rule is the same: the sender
+            // released them, so this side may too.
+            Return::Exception { question_id, .. }
+            | Return::Canceled { question_id }
+            | Return::ResultsSentElsewhere { question_id }
+            | Return::TakeFromOtherQuestion { question_id, .. }
+            | Return::AwaitFromThirdParty { question_id } => *question_id,
+        };
+        let Ok(Some(question)) = self.questions.get(question_id) else {
+            // The question was already finished; its exports went with it.
+            return Ok(());
+        };
+        for &export in question.param_exports() {
+            self.exports.release(export, 1)?;
+        }
         Ok(())
     }
 
@@ -1245,7 +1313,10 @@ impl Connection {
 /// future that actually waits (on I/O, say) would need the transport to interleave,
 /// which is the next increment. For now a pending future is reported rather than
 /// silently dropped.
-#[cfg(test)]
+// Miri cannot build tokio's I/O reactor (`kqueue` on macOS), so tests that need a
+// runtime cannot run under it. Everything the RPC layer does with bytes — framing,
+// tables, wire construction — lives in tests that need no runtime at all.
+#[cfg(all(test, not(miri)))]
 mod tests {
     use super::*;
     use crate::Results;
@@ -1275,14 +1346,14 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn connection_is_send_and_sync() {
         assert_send_sync::<Connection>();
     }
 
     /// A bootstrap question is allocated before its frame is sent, so the return has
     /// somewhere to land.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn start_bootstrap_allocates_a_question() {
         let connection = Connection::new(Some(Arc::new(Refuser)));
         let (id, bytes) = connection.start_bootstrap().unwrap();
@@ -1298,7 +1369,7 @@ mod tests {
     ///
     /// The responder exports its bootstrap capability and answers with a `Return`
     /// naming that export; the requester records the return and sends a `Finish`.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn bootstrap_round_trip_between_two_connections() {
         let server = Connection::new(Some(Arc::new(Refuser)));
         let client = Connection::new(None);
@@ -1335,7 +1406,7 @@ mod tests {
     }
 
     /// The bootstrap return names a capability the peer can then call.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn bootstrap_return_names_the_export() {
         let server = Connection::new(Some(Arc::new(Refuser)));
         let client = Connection::new(None);
@@ -1362,7 +1433,7 @@ mod tests {
     }
 
     /// A release drops the export, and releasing past the refcount is rejected.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn release_drops_the_export() {
         let server = Connection::new(Some(Arc::new(Refuser)));
         let client = Connection::new(None);
@@ -1383,7 +1454,7 @@ mod tests {
 
     /// A `Finish` for an unknown answer is ignorable: the peer may not have seen the
     /// return, or the two messages crossed.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn finish_for_unknown_answer_is_ignored() {
         let connection = Connection::new(None);
         let finish = wire::finish_frame(42).unwrap();
@@ -1401,7 +1472,7 @@ mod tests {
     /// be in flight when the embargo arrives. The test pins that the reply goes out at
     /// all and that it matches what was asked, since a peer waiting for the echo of a
     /// different (target, id) would wait forever.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn a_disembargo_is_answered_with_a_matching_receiver_loopback() {
         let connection = Connection::new(None);
         let request = wire::disembargo_sender_frame(Some(4), None, 21).unwrap();
@@ -1427,7 +1498,7 @@ mod tests {
 
     /// A call to an export is dispatched, and a capability that fails produces an
     /// exception return rather than silence.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn failing_call_returns_an_exception() {
         let server = Connection::new(Some(Arc::new(Refuser)));
         let client = Connection::new(None);
@@ -1492,7 +1563,7 @@ mod tests {
 
     /// A call's result value must arrive at the caller: the whole point of the
     /// cross-message copy this layer now performs.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn call_results_carry_their_values() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0xfeed })));
         let client = Connection::new(None);
@@ -1533,7 +1604,7 @@ mod tests {
     /// The server answers a bootstrap question and exports its capability. The client
     /// then addresses a call to *that answer* — before it has even read the return —
     /// and the call reaches the same capability.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn pipelined_call_reaches_the_bootstrap_capability() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0xcafe })));
         let client = Connection::new(None);
@@ -1584,7 +1655,7 @@ mod tests {
     /// This is the round trip pipelining exists to save: the peer addresses a
     /// capability it has not received, the call waits, and it runs as soon as the
     /// result exists — with no further message from the peer.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn pipelined_call_before_the_return_is_queued_then_dispatched() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0xabcd })));
         // An answer that is open but has not returned: the window a pipelined call
@@ -1637,7 +1708,7 @@ mod tests {
     ///
     /// This is the sequence a real pipelining client produces: it sends `Bootstrap`
     /// and, without waiting, a call addressed to the answer.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn pipelined_call_is_unblocked_by_the_bootstrap_return() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0x5a5a })));
         let client = Connection::new(None);
@@ -1681,7 +1752,7 @@ mod tests {
     }
 
     /// Calls on one reference must run in the order they were made.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn deferred_calls_run_in_arrival_order() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 1 })));
         server.answers.open(3).unwrap();
@@ -1756,7 +1827,7 @@ mod tests {
     /// a result it has not received, by naming pointer fields to follow. The result
     /// has to be retained past the return for this to resolve, which is why the answer
     /// table keeps it.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn transform_selects_a_capability_inside_a_result_struct() {
         let server = Connection::new(Some(Arc::new(Nester)));
         let client = Connection::new(None);
@@ -1796,7 +1867,7 @@ mod tests {
 
     /// A transform that runs past the result's pointer slots addresses nothing, so the
     /// call is refused rather than dispatched to some other capability.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn transform_past_the_result_is_refused() {
         let server = Connection::new(Some(Arc::new(Nester)));
         server.answers.open(9).unwrap();
@@ -1828,7 +1899,7 @@ mod tests {
     /// This is where an export leak would show up: a server that hand out one
     /// capability per call would accumulate one export per call forever if the finish
     /// were ignored.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn finish_releases_the_capabilities_a_result_carried() {
         let server = Connection::new(Some(Arc::new(Nester)));
         let client = Connection::new(None);
@@ -1857,7 +1928,7 @@ mod tests {
 
     /// A `Finish` with `releaseResultCaps` cleared leaves the export alive, because the
     /// peer said it may still call it.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn finish_without_release_keeps_the_capability() {
         let server = Connection::new(Some(Arc::new(Nester)));
         server.answers.open(2).unwrap();
@@ -1882,7 +1953,7 @@ mod tests {
     }
 
     /// A `Finish` clears the promise record for that answer.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn finish_releases_the_pipeline_record() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 1 })));
         let client = Connection::new(None);
@@ -1940,7 +2011,7 @@ mod tests {
     /// A method that returns a capability: the caller learns an export it can then
     /// call. This is the case the capability table makes possible -- without it the
     /// result's index would name a slot the peer has no way to resolve.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn capability_result_is_exported_and_callable() {
         let server = Connection::new(Some(Arc::new(Parent)));
         let client = Connection::new(None);
@@ -2055,7 +2126,7 @@ mod tests {
     /// This is the case the task set exists for: before it, a capability that returned
     /// `Pending` could not be used at all, because the connection drove every call
     /// exactly once.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn a_waiting_call_is_parked_and_replied_to_later() {
         let waker: Arc<Mutex<Option<std::task::Waker>>> = Arc::new(Mutex::new(None));
         let server = Connection::new(Some(Arc::new(Slow {
@@ -2101,7 +2172,7 @@ mod tests {
     }
 
     /// An abort ends the connection with the peer's reason.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn abort_is_an_error() {
         let connection = Connection::new(None);
         let abort = wire::abort_frame("peer is going away").unwrap();
@@ -2110,7 +2181,7 @@ mod tests {
 
     /// An unsupported message is echoed, so the peer can unblock its question instead
     /// of waiting forever.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn unsupported_message_is_echoed() {
         let connection = Connection::new(None);
         let resolve = wire::encode_kind(MessageKind::Resolve, 1).unwrap();
@@ -2124,7 +2195,7 @@ mod tests {
 
     /// The tables are untouched when a frame does not parse, so a hostile peer cannot
     /// allocate answers by sending garbage.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn malformed_frame_touches_no_table() {
         let connection = Connection::new(Some(Arc::new(Refuser)));
         assert!(connection.handle(&[0u8; 3]).await.is_err());
@@ -2143,7 +2214,7 @@ mod tests {
     /// The assertion on `describe()` is the direction check: the callee's handle must
     /// be an import naming the *caller's* export, so calling it sends a `Call` back
     /// rather than looking for an object in the callee's own table.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn a_capability_in_the_params_reaches_the_callee() {
         /// Records how the capability described itself.
         ///
@@ -2234,7 +2305,7 @@ mod tests {
 
     /// `Cap` describes itself as the peer's own object, keeping a returned callback
     /// one hop away instead of two.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn an_imported_capability_describes_itself_as_receiver_hosted() {
         let connection = Connection::new(None);
         let cap = connection.capability(7);
@@ -2248,7 +2319,7 @@ mod tests {
     ///
     /// `CapDescriptor.none` is a legal table entry, not an absent one: dropping it
     /// would shift every later index onto the wrong capability.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn a_null_descriptor_keeps_its_position() {
         let connection = Connection::new(None);
         let slots = connection
@@ -2259,5 +2330,42 @@ mod tests {
             .unwrap();
         assert!(slots[0].is_none(), "the null entry stays null");
         assert_eq!(slots[1].as_ref().unwrap().id(), 3, "slot 1 is unchanged");
+    }
+
+    /// `releaseParamCaps` frees the exports a call's params needed.
+    ///
+    /// This is a leak check, not a protocol nicety: a level-0 peer never sends
+    /// individual `Release` messages for params, so the blanket flag is the only notice
+    /// this side gets. Without acting on it, every call that passes a capability leaves
+    /// one export behind, for the life of the connection.
+    ///
+    /// The setup fills the question table by hand on purpose: the step under test is the
+    /// release, and the call plumbing that reaches it is covered elsewhere.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_return_releases_the_exports_its_params_needed() {
+        let connection = Connection::new(None);
+
+        let export = connection.exports.export(Arc::new(Refuser)).unwrap();
+        let question = connection.questions().allocate(true).unwrap();
+        connection
+            .questions()
+            .record_param_exports(question, vec![export])
+            .unwrap();
+        assert_eq!(connection.exports.len().unwrap(), 1, "one export to free");
+
+        // A return that sets `releaseParamCaps`, which is the schema's default.
+        let bytes = wire::encode_return_with_params_released(question, 0x5a5a).unwrap();
+        let frame = wire::Frame::parse(bytes.clone()).unwrap();
+        let inbound = crate::loop_::receive(&frame, &bytes).unwrap();
+        let crate::loop_::Inbound::Return(ret) = inbound else {
+            panic!("expected a return");
+        };
+        connection
+            .release_param_exports(&ret)
+            .expect("the release succeeds");
+        assert!(
+            connection.exports.is_empty().unwrap(),
+            "the params' export was freed, not left in the table"
+        );
     }
 }

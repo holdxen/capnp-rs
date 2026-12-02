@@ -152,12 +152,14 @@ impl TaskTable {
     }
 }
 
-#[cfg(test)]
+// Miri cannot build tokio's I/O reactor (`kqueue` on macOS), so no test that needs a
+// runtime can run under it. The table's logic is still exercised by the normal suite.
+#[cfg(all(test, not(miri)))]
 mod tests {
     use super::*;
 
     /// A spawned task runs to completion and its entry can be cleared.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn a_spawned_task_runs_and_reports_completion() {
         let table = TaskTable::new();
         let done = Arc::new(Mutex::new(false));
@@ -180,7 +182,7 @@ mod tests {
     }
 
     /// A pending task stays recorded, and aborting it stops it running.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn cancel_stops_a_pending_task() {
         let table = TaskTable::new();
         let done = Arc::new(Mutex::new(false));
