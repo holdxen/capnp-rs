@@ -7,6 +7,8 @@ publish = false
 [dependencies]
 # Our implementation.
 capnp-rs = { package = "capnp", path = "../capnp" }
+capnp-rpc = { path = "../capnp-rpc" }
+tokio = { workspace = true, features = ["net", "io-util", "time", "rt-multi-thread", "macros", "sync"] }
 
 # Upstream, for comparison only.
 capnp-upstream = { package = "capnp", path = "/Users/zhouguiqing/Documents/Code/Rust/capnproto-rust/capnp" }
@@ -17,3 +19,7 @@ workspace = true
 [[bin]]
 name = "bench"
 path = "src/main.rs"
+
+[[bin]]
+name = "rpc_bench"
+path = "src/rpc_bench.rs"

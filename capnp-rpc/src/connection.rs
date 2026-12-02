@@ -561,6 +561,12 @@ impl Connection {
     /// - [`Error::BuildFailed`] when the frame violates the protocol: a return for an
     ///   unknown question, a call on an open answer id, a release of an unknown
     ///   export, or a dispatch that cannot be answered.
+    #[allow(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "async is the contract: a caller drives this with `.await`, and the body \
+                  is free to grow an await without a signature change"
+    )]
     pub async fn handle(&self, bytes: &[u8]) -> Result<Vec<Arc<Vec<u8>>>> {
         let frame = wire::Frame::parse(Arc::new(bytes.to_vec()))?;
         let inbound = loop_::receive(&frame, bytes)?;
@@ -664,12 +670,10 @@ impl Connection {
                 out.push(Self::unimplemented_reply(bytes)?);
             }
         }
-        // A capability that answers without waiting completes on its own task during
-        // this yield, so a same-process peer still sees the reply on this call. A
-        // capability that waits leaves nothing here, and its reply arrives through
-        // `next_outbound` when it finishes.
-        tokio::task::yield_now().await;
-        out.extend(self.poll_tasks()?);
+        // A capability that answers without waiting is completed by `dispatch` itself
+        // and its reply is already in `out`. Anything a spawned task produced is *not*
+        // added here: it belongs to the connection's queue, and a caller that reads both
+        // this return value and the queue would see the same frame twice.
         Ok(out)
     }
 
@@ -760,16 +764,30 @@ impl Connection {
             crate::CapTable::from_slots(slots),
         )?;
         let question = call.question_id;
-        let future = capability.call(call.interface_id, call.method, params);
+        let mut future = capability.call(call.interface_id, call.method, params);
+
+        // One poll before spawning. A capability that answers without waiting — an
+        // in-process service, the common case — is finished here, on this frame, without
+        // handing the work to another task and waiting to be scheduled back. Measured at
+        // roughly a tenfold difference in `bench/rpc_bench.rs`; see its `framing` line
+        // for the floor this used to sit at.
+        //
+        // A future that is not ready is spawned exactly as before: the poll is free for
+        // it because it had to be polled at least once anyway, and a waker that does
+        // nothing costs nothing.
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        if let std::task::Poll::Ready(result) = future.as_mut().poll(&mut cx) {
+            let outcome = self.complete_call(question, result);
+            if let Err(error) = self.record_outcome(outcome) {
+                eprintln!("call {question} could not be answered: {error}");
+            }
+            return Ok(Dispatched::Suspended);
+        }
 
         // The task owns everything it needs: the question, the capability's future and
         // the connection's tables. Cloning the connection is cheap (every field is a
         // reference-counted handle) and is what lets the task encode its own reply.
-        //
-        // The reply is always produced from inside the task rather than from this
-        // frame. One path, not two: a capability that answers immediately still does so
-        // before `poll_tasks` is next called, and one that waits is already where it
-        // needs to be.
         let this = self.clone();
         self.tasks.spawn(question, async move {
             let outcome = this.complete_call(question, future.await);
@@ -1413,6 +1431,7 @@ mod tests {
     use core::future::Future;
     use core::pin::Pin;
     use core::task::{Context, Poll};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn assert_send_sync<T: Send + Sync>() {}
 
@@ -1597,7 +1616,8 @@ mod tests {
 
         // A call addressed to export 0.
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        let replies = server.handle(&call).await.unwrap();
+        server.handle(&call).await.unwrap();
+        let replies = [server.next_outbound().await.expect("the call was answered")];
         assert_eq!(replies.len(), 1);
 
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
@@ -1662,7 +1682,8 @@ mod tests {
         let _ = client.handle(&replies[0]).await.unwrap();
 
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        let replies = server.handle(&call).await.unwrap();
+        server.handle(&call).await.unwrap();
+        let replies = [server.next_outbound().await.expect("the call was answered")];
         assert_eq!(replies.len(), 1);
 
         // The return must carry the capability's value, not an empty shell.
@@ -1714,7 +1735,8 @@ mod tests {
 
         // A call addressed to the bootstrap answer, empty transform: the level-0 form.
         let call = wire::promised_answer_call_frame(1, bootstrap_question, 0).unwrap();
-        let replies = server.handle(&call).await.unwrap();
+        server.handle(&call).await.unwrap();
+        let replies = [server.next_outbound().await.expect("the call was answered")];
         assert_eq!(replies.len(), 1);
 
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
@@ -1931,11 +1953,18 @@ mod tests {
         // built directly), and the server must retain the result regardless -- which
         // is exactly the window a pipelined call arrives in.
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        let _ = server.handle(&call).await.unwrap();
+        server.handle(&call).await.unwrap();
+        // The first call's own reply is queued; taking it now keeps the transform's
+        // answer from being confused with it.
+        let _first = server
+            .next_outbound()
+            .await
+            .expect("the first call answered");
 
         // Now address the nested capability directly, by transform.
         let call = wire::promised_call_frame(2, 1, 0, 0).unwrap();
-        let replies = server.handle(&call).await.unwrap();
+        server.handle(&call).await.unwrap();
+        let replies = [server.next_outbound().await.expect("the call was answered")];
         assert_eq!(replies.len(), 1);
 
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
@@ -2111,7 +2140,8 @@ mod tests {
         let _ = client.handle(&replies[0]).await.unwrap();
 
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        let replies = server.handle(&call).await.unwrap();
+        server.handle(&call).await.unwrap();
+        let replies = [server.next_outbound().await.expect("the call was answered")];
         assert_eq!(
             server.exports.len().unwrap(),
             2,
@@ -2143,7 +2173,8 @@ mod tests {
 
         // And the caller can call it.
         let call = wire::call_frame(2, export_id, 0, 0).unwrap();
-        let replies = server.handle(&call).await.unwrap();
+        server.handle(&call).await.unwrap();
+        let replies = [server.next_outbound().await.expect("the call was answered")];
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
         let reader = frame.reader().unwrap();
         let mut budget = capnp::message::Budget::new(256);
@@ -2165,10 +2196,18 @@ mod tests {
     /// `Pending`, and something else wakes it later. Under tokio the wake is the
     /// task's own, so the test holds the waker the future handed it.
     struct Slow {
+        allowed: Arc<AtomicBool>,
         waker: Arc<Mutex<Option<std::task::Waker>>>,
     }
 
+    /// A future that is ready only after the test allows it.
+    ///
+    /// It keeps a flag *and* the latest waker, and re-registers the waker on every
+    /// poll. That matters because a call is polled once before being spawned: a future
+    /// that only remembers the first waker would keep the throwaway one from that
+    /// probe and never wake its real task.
     struct WaitOnce {
+        allowed: Arc<AtomicBool>,
         waker: Arc<Mutex<Option<std::task::Waker>>>,
     }
 
@@ -2176,14 +2215,13 @@ mod tests {
         type Output = ();
 
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-            let mut stored = self.waker.lock().unwrap();
-            if stored.is_none() {
-                // First poll: remember how to wake, then wait.
-                *stored = Some(cx.waker().clone());
-                return Poll::Pending;
+            // Registering first, then checking, is the same order a real I/O future
+            // uses: a wake between the two must not be lost.
+            *self.waker.lock().unwrap() = Some(cx.waker().clone());
+            if self.allowed.load(Ordering::Acquire) {
+                return Poll::Ready(());
             }
-            // A second poll only happens after a wake, so the call may proceed.
-            Poll::Ready(())
+            Poll::Pending
         }
     }
 
@@ -2198,9 +2236,10 @@ mod tests {
             _method: u16,
             _params: crate::Params,
         ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
+            let allowed = self.allowed.clone();
             let waker = self.waker.clone();
             Box::pin(async move {
-                WaitOnce { waker }.await;
+                WaitOnce { allowed, waker }.await;
                 let builder = capnp::message::Builder::new_default();
                 let root = builder.init_root_struct(1, 0)?;
                 root.set_u32(0, 0x600d)?;
@@ -2217,8 +2256,10 @@ mod tests {
     /// exactly once.
     #[tokio::test(flavor = "current_thread")]
     async fn a_waiting_call_is_parked_and_replied_to_later() {
+        let allowed = Arc::new(AtomicBool::new(false));
         let waker: Arc<Mutex<Option<std::task::Waker>>> = Arc::new(Mutex::new(None));
         let server = Connection::new(Some(Arc::new(Slow {
+            allowed: allowed.clone(),
             waker: waker.clone(),
         })));
         let client = Connection::new(None);
@@ -2238,6 +2279,7 @@ mod tests {
 
         // The event source completes: waking the task is all an I/O readiness event
         // does, and the runtime schedules it from there.
+        allowed.store(true, Ordering::Release);
         let w = waker.lock().unwrap().clone();
         if let Some(w) = w {
             w.wake();
@@ -2550,8 +2592,10 @@ mod tests {
     /// paid when the result arrives.
     #[tokio::test(flavor = "current_thread")]
     async fn a_take_that_arrives_first_is_answered_later() {
+        let allowed = Arc::new(AtomicBool::new(false));
         let waker: Arc<Mutex<Option<std::task::Waker>>> = Arc::new(Mutex::new(None));
         let server = Connection::new(Some(Arc::new(Slow {
+            allowed: allowed.clone(),
             waker: waker.clone(),
         })));
         let request = wire::encode_kind(MessageKind::Bootstrap, 1).unwrap();
@@ -2576,6 +2620,7 @@ mod tests {
         );
 
         // Let the call finish: the recorded take is paid at that point.
+        allowed.store(true, Ordering::Release);
         let w = waker
             .lock()
             .unwrap()

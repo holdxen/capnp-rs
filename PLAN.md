@@ -994,6 +994,27 @@ RPC 特有的，而是任何 schema 都会遇到：
    引用兄弟模块时两者叠加。现在拆成 `path_to`（产出模块表达式）与
    `list_module_path`（把 `<T>_list` 放在元素模块旁边）。
 
+### 11.11 RPC 的性能画像（2026-12-03 实测）
+
+`bench/src/rpc_bench.rs` 测一次完整 call（best of 5，每次 1000 轮，release，
+本机 Apple silicon）：
+
+| 场景 | 每 call |
+|---|---|
+| `encode`：只构造 params 消息 | ~180 ns |
+| `framing`：写一帧 + 读一帧，无连接状态 | ~90 ns |
+| `local`：两端在内存 pipe 上，走真实 `Transport::run` | ~11.7 µs |
+| `roundtrip`：两端走 loopback socket | ~33.5 µs |
+
+**读法**：`framing` 是地板。`local` 比它高两个数量级，差距不在字节处理——消息只有
+一百多字节——而在每次 call 跨任务调度数次（客户端写、服务端读、服务端答、客户端读），
+每次唤醒都要过一次 scheduler。`roundtrip` 与 `local` 的差就是两次 socket 往返。
+
+**已试过但没用的优化**：同步能力不 spawn，先 poll 一次直接在同一帧完成（`dispatch`
+里的快路径）。它确实省掉了一次 spawn 和一次唤醒，但 `local` 从 10.7 µs 到 11.7 µs
+没有可辨变化——瓶颈在传输层的 `select!` 与 pipe 调度，不在任务数量。这个快路径保留
+下来了（省资源是真的，语义也一致），但**不能声称它改善了延迟**。
+
 ### 11.10 `capnp-futures` 与 `Transport` 的分界
 
 两者都从 `AsyncRead` 分阶段读一条消息，framing 算术是同一套，但职责不同：
