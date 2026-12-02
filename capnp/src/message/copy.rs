@@ -486,6 +486,152 @@ mod tests {
 
     /// Capability indices are copied verbatim: the table that interprets them travels
     /// with the message, not inside it.
+    /// A struct list reached through a far pointer, i.e. in another segment.
+    ///
+    /// The single-far branch of `describing` exists because `follow` returns the landing
+    /// pad, whose kind is the *list* kind, while `target.tag_*` points at the tag. Getting
+    /// this wrong copies a struct list as a plain struct — which every single-segment test
+    /// survives, because there the describing pointer is read from the original slot and
+    /// the far branch never runs.
+    #[test]
+    fn copies_a_struct_list_reached_through_a_far_pointer() {
+        // Segment 0: root pointer, then the root body's only pointer slot holding a
+        // single far pointer into segment 1.
+        //   w0  root: struct, offset 0 -> body at w1, data 0, pointers 1
+        //   w1  far:  position 0 (seg1 w0), not double
+        let seg0: [u64; 2] = [
+            // Struct pointer: offset 1, no data words, one pointer slot.
+            struct_ptr(1, 0, 1),
+            // Far pointer: position 0, single (bit 2 clear), kind Far(2), segment 1.
+            word(2, 1),
+        ];
+        // Segment 1: the landing pad is the describing pointer, and `follow` computes
+        // the body as "one word past the pad, plus the pad's offset" — so with offset 0
+        // the body (the tag) starts at w1, not w0.
+        //   w0  landing pad / list pointer: InlineComposite(7), 3 element words
+        //   w1  tag: element count 2 (low), data 1, pointers 1 (high)
+        //   w2  elem0 data = 7
+        //   w3  elem0 pointer slot = null
+        //   w4  elem1 data = 8
+        //   w5  elem1 pointer slot = null
+        let seg1: [u64; 6] = [
+            // List pointer: offset 0, kind List(1); element size InlineComposite(7) in
+            // the low 3 bits of the high half, word count above it.
+            word(1, 7 | (3 << 3)),
+            // Tag: element count 2 above the kind bits, then data 1 and pointers 1.
+            word(2 << 2, 1 | (1 << 16)),
+            7,
+            0,
+            8,
+            0,
+        ];
+        let bytes = two_segments(&seg0, &seg1);
+        let src = Reader::new(&bytes).unwrap();
+
+        let dst_builder = Builder::new_default();
+        let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
+        let mut budget = Budget::default_limits();
+        copy_pointer_at(&dst_root, 0, &src, 0, 1, &mut budget).expect("the copy succeeds");
+        let dst_bytes = dst_builder.to_bytes().unwrap();
+
+        let dst = Reader::new(&dst_bytes).unwrap();
+        let mut budget = Budget::new(1024);
+        let root = dst.root(&mut budget).unwrap();
+        let list = root
+            .get_struct_list(0, &mut budget)
+            .expect("the copy is a struct list, not a struct");
+        assert_eq!(list.element_count, 2, "both elements survived the far pointer");
+        for (index, expected) in [7u32, 8].into_iter().enumerate() {
+            let element = root.get_struct_from_list(list, index, &mut budget).unwrap();
+            assert_eq!(element.get_u32(0), expected);
+        }
+    }
+
+    /// A struct list reached through a *double* far pointer.
+    ///
+    /// This is the case the `describing` branch exists for. For a double far, `follow`
+    /// takes the body location from F2 but the describing pointer from the landing pad's
+    /// tag. Reading the kind from the body word instead would see the list's tag — which
+    /// *is* a struct pointer — and copy the list as a single struct. No single-far test
+    /// can produce this, because there the landing pad itself is the describing pointer.
+    ///
+    /// Layout (segment 0 only; the second segment exists to satisfy the table):
+    /// ```text
+    /// w0  root: struct, offset 0 -> body at w1, data 0, pointers 1
+    /// w1  double far: landing pad at w2, segment 0
+    /// w2  F2: segment 0, position 4
+    /// w3  tag: inline-composite list, 3 element words (the describing pointer)
+    /// w4  element tag: count 2, data 1 word, pointers 1 word
+    /// w5  elem0 data = 7
+    /// w6  elem0 pointer slot = null
+    /// w7  elem1 data = 8
+    /// w8  elem1 pointer slot = null
+    /// ```
+    #[test]
+    fn copies_a_struct_list_through_a_double_far_pointer() {
+        let seg0: [u64; 9] = [
+            struct_ptr(0, 0, 1),
+            // Double far: landing pad at this segment's word 2, bit 2 set.
+            word((2 << 3) | (1 << 2) | 2, 0),
+            // F2: segment 0, position 4.
+            word((4 << 3) | 2, 0),
+            // The landing pad's tag: an inline-composite list, 3 element words.
+            word(1, 7 | (3 << 3)),
+            // Element tag: count 2 above the kind bits, then data 1 and pointers 1.
+            word(2 << 2, 1 | (1 << 16)),
+            7,
+            0,
+            8,
+            0,
+        ];
+        let bytes = two_segments(&seg0, &[0]);
+        let src = Reader::new(&bytes).expect("the reference layout parses");
+
+        let dst_builder = Builder::new_default();
+        let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
+        let mut budget = Budget::default_limits();
+        copy_pointer_at(&dst_root, 0, &src, 0, 1, &mut budget).expect("the copy succeeds");
+        let dst_bytes = dst_builder.to_bytes().unwrap();
+
+        let dst = Reader::new(&dst_bytes).unwrap();
+        let mut budget = Budget::new(1024);
+        let root = dst.root(&mut budget).unwrap();
+        let list = root
+            .get_struct_list(0, &mut budget)
+            .expect("copied as a struct list, not as a struct");
+        assert_eq!(list.element_count, 2);
+        for (index, expected) in [7u32, 8].into_iter().enumerate() {
+            let element = root.get_struct_from_list(list, index, &mut budget).unwrap();
+            assert_eq!(element.get_u32(0), expected);
+        }
+    }
+
+    /// Builds a two-segment message around raw segment words.
+    /// A wire word from its two halves, which is all the hand-built messages need.
+    fn word(lower: u32, upper: u32) -> u64 {
+        u64::from(lower) | (u64::from(upper) << 32)
+    }
+
+    /// A struct pointer: offset in words, then data words and pointers.
+    fn struct_ptr(offset: u32, data: u16, pointers: u16) -> u64 {
+        word(offset << 2, u32::from(data) | (u32::from(pointers) << 16))
+    }
+
+    fn two_segments(seg0: &[u64], seg1: &[u64]) -> Vec<u8> {
+        let mut bytes = vec![0u8; 8];
+        bytes[0..4].copy_from_slice(&1u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&u32::try_from(seg0.len()).unwrap().to_le_bytes());
+        bytes.extend_from_slice(&u32::try_from(seg1.len()).unwrap().to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 4]);
+        for w in seg0 {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        for w in seg1 {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        bytes
+    }
+
     #[test]
     fn copies_capability_indices() {
         let builder = Builder::new_default();
@@ -562,19 +708,67 @@ mod tests {
 
     /// Copying is charged against the budget, so a big message cannot be copied for
     /// free.
+    /// A struct with no pointers and no children: the *only* thing a copy can charge
+    /// for is the struct body itself.
+    ///
+    /// `copying_charges_the_budget` uses a message with text and a child struct, so
+    /// dropping the struct-body charge still leaves other charges, and `remaining` still
+    /// drops. This test isolates the charge so its absence is observable.
+    #[test]
+    fn a_bare_struct_charges_exactly_its_own_words() {
+        let builder = Builder::new_default();
+        // 3 data words, no pointers: the copy must charge 3.
+        builder.init_root_struct(3, 0).unwrap();
+        let src_bytes = builder.to_bytes().unwrap();
+        let src = Reader::new(&src_bytes).unwrap();
+
+        let dst_builder = Builder::new_default();
+        let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
+        let mut budget = Budget::new(16);
+        copy_root(&dst_root, 0, &src, &mut budget).expect("the copy succeeds");
+
+        assert_eq!(
+            budget.remaining(),
+            13,
+            "a 3-word struct with no pointers must charge exactly 3"
+        );
+    }
+
     #[test]
     fn copying_charges_the_budget() {
+        // A generous budget must succeed and must report having spent budget. Without a
+        // charge for the struct body, a large budget would be untouched and a small one
+        // would still fail on some later charge — so the assertion is on `remaining`,
+        // not on the error kind.
         let src_bytes = source();
         let src = Reader::new(&src_bytes).unwrap();
         let dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
 
-        let mut budget = Budget::new(1);
-        let error = copy_root(&dst_root, 0, &src, &mut budget).unwrap_err();
+        let mut budget = Budget::new(1024);
+        copy_root(&dst_root, 0, &src, &mut budget).expect("a generous budget is enough");
         assert!(
-            matches!(error, Error::LimitExceeded | Error::OutOfBounds),
-            "expected a budget failure, got {error:?}"
+            budget.remaining() < 1024,
+            "the copy must charge for what it copied, not just succeed"
         );
+
+        // And one word less than the observed cost must fail, which pins the charge to
+        // this message rather than to a coincidental limit.
+        let spent = 1024 - budget.remaining();
+        let dst_builder = Builder::new_default();
+        let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
+        let mut tight = Budget::new(spent.saturating_sub(1));
+        assert_eq!(
+            copy_root(&dst_root, 0, &src, &mut tight).unwrap_err(),
+            Error::LimitExceeded,
+            "a budget one word short must be refused"
+        );
+
+        // The same budget exactly must be accepted, so the charge is not off by one.
+        let dst_builder = Builder::new_default();
+        let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
+        let mut exact = Budget::new(spent);
+        copy_root(&dst_root, 0, &src, &mut exact).expect("the exact cost is enough");
     }
 
     /// A deeply nested message is refused rather than overflowing the stack.

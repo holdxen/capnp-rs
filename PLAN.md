@@ -20,7 +20,7 @@
 | 读侧 `Send + Sync` | 编译期断言覆盖全部公开读句柄；多线程共享读有测试 |
 | 零拷贝读取 | text / data / u8 list 直接返回 segment 切片，不分配 |
 | wire 格式互通 | **与 C++ 官方向两个方向都跑通** `Hello, Rust!`；8 个 C++ 布局字节级对照测试 |
-| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 90 个测试） |
+| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 95 个测试） |
 | RPC | level 1 完整，含 `Resolve`/`senderPromise`、pipelining、双向 capability、参数回调、tail call |
 | 代码生成 | reader / builder / client / server + `capnp` 插件 + `generated_code!` 宏，真实 schema 全绿 |
 | `no_std` | `no_std + alloc` 与纯 `no_alloc` 读侧两条轨道都通过 |
@@ -1278,6 +1278,48 @@ word 的低 `u16`，同时把列表指针放进 pointer 段。两者缺一，字
 
 **D8 复核**：`capnp` 全部 398 个测试通过，`grep` 确认 `capnp/src` 无 `Mutex` /
 `RwLock` / `Atomic` / `unsafe`（`unsafe_code = "forbid"` 在 workspace 级）。
+
+### 11.6.10 反向检查（第三轮）：深拷贝与规范化
+
+这轮转向 `copy.rs`（深拷贝）与 `canonical.rs`（规范化）——两者都是纯逻辑、正确性关键，
+且 RPC 的 `capTable` 依赖深拷贝跨段复制。六个变异里起初两个漏抓：
+
+| 还原 | 结果 |
+|---|---|
+| `copy` 的 double-far 描述指针分支 | 起初漏抓，补测试后 CAUGHT |
+| `copy` 的 struct body 计费 | 起初漏抓，补测试后 CAUGHT |
+| `copy` 忽略 capability | CAUGHT |
+| `canonical` 允许尾零 | CAUGHT |
+| `canonical` 允许 far 指针 | 起初漏抓，补测试后 CAUGHT |
+| `canonical` 允许区间重叠 | CAUGHT |
+
+**第一处值得细说**。深拷贝的 `describing` 有一个分支：
+
+```rust
+let describing = if describing.kind() == Kind::Far {
+    Pointer::decode(src.word(target.tag_segment_id, target.tag_word_index)?)
+} else { describing };
+```
+
+它存在的原因是：对 **double far**，`follow` 从 F2 取**位置**、从 landing pad 取**描述
+指针**。若从 body 位置读，读到的是 inline-composite 的 tag——它本身是个 struct 指针，
+于是整个列表会被当成单个 struct 复制。
+
+但深拷贝**完全没有多段测试**，而单 far 下 `target.tag_*` 恰好等于原始 slot，所以这个
+分支从未执行。补了两条测试：单 far 的 struct list（跨段）与 double far 的 struct list。
+后者构造时踩了几个坑——`far` 指针的 `upper` 是 **segment id** 而非 offset，`signed_offset`
+是 `lower >> 2`（包含 kind 位）。这两个都是先算错、用 `follow` 的返回值校准后才对的。
+
+**第二处**：`budget.charge(data_words + pointer_count)` 在 `copy.rs` 里出现**两次**
+（`copy_object_as_root` 与 `copy_pointer`）。测试走后者，第一次变异打在前者。分开变异后
+确认各自可被抓到。这已是第三轮遇到「同一段代码多处复制」，说明它是这个代码库的**系统性
+问题**，而不是偶发。
+
+**规范化**只有 3 个测试，覆盖文本、尾零、顺序。补了 far 指针禁止与空 struct 自指。
+
+空 struct 自指那条最终**没有写测试**，原因记在代码里：非自指的空 struct 不推进 `next_word`，
+`check` 收尾的「遍历必须消费完整段」条件在任何段长下都会拒绝它。所以把规则改成 `Ok(true)`
+不产生可观测差异——这是**等价变异**，不是测试缺口。区分这两者是变异测试的核心价值。
 
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 

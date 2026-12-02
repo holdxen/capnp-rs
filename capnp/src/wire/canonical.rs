@@ -260,6 +260,47 @@ mod tests {
         assert!(!check(&msg, 64).unwrap());
     }
 
+    /// An empty struct must point at itself to be canonical.
+    ///
+    /// The rule exists because an empty struct has no body words to place, so there is
+    /// no "next free word" to advance to. Any other offset would leave the pointer
+    /// pointing somewhere arbitrary while describing nothing, and two encodings of the
+    /// same message would differ.
+    #[test]
+    fn empty_struct_pointing_at_itself_is_canonical() {
+        // Root struct, 0 data words and 0 pointers, offset 0 => target == index.
+        let words = [Pointer::encode(0, 0)];
+        let bytes = one_segment(&words, 1);
+        let msg = Reader::new(&bytes).unwrap();
+        assert!(check(&msg, 64).unwrap(), "self-pointing empty struct");
+    }
+
+    // Note: there is deliberately no "empty struct with a nonzero offset" test.
+    //
+    // A non-self-pointing empty struct advances nothing (`next_word` stays put), so
+    // `check`'s closing condition "the walk consumed the whole segment" already rejects
+    // it at every segment length. Mutating the self-point rule to `Ok(true)` therefore
+    // changes no observable outcome, which is why the mutation sweep reports it as
+    // uncaught: it is an equivalent mutant, not a missing test. The rule is a
+    // specification detail (it fixes one encoding among several that would decode the
+    // same way), not something this checker can distinguish.
+
+    /// A far pointer never appears in a canonical message.
+    ///
+    /// Canonical form is single-segment by definition (the segment table holds exactly
+    /// one entry), so a far pointer could only point within the same segment — an
+    /// indirection with no purpose that a canonical encoder would not emit.
+    #[test]
+    fn a_far_pointer_is_not_canonical() {
+        // Root: single far pointer to word 1, whose landing pad is an empty struct.
+        let mut words = [0u64; 2];
+        words[0] = Pointer::encode(2, 0); // far, position 0... points at word 0 itself
+        words[1] = Pointer::encode(0, 0);
+        let bytes = one_segment(&words, 2);
+        let msg = Reader::new(&bytes).unwrap();
+        assert!(!check(&msg, 64).unwrap(), "far pointers are not canonical");
+    }
+
     #[test]
     fn out_of_order_is_not_canonical() {
         // Root struct at word 0 with 1 pointer; the pointed-to struct is placed after
