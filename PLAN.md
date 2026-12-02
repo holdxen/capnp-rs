@@ -1205,6 +1205,46 @@ schema 演进**（struct 的第一个字段是 `Bool`），那时步长是 struc
 **字节级对齐**：C++ 对 `{"item": {"counts": [7, 8, 9]}}` 的输出把判别式 `2` 写进 data
 word 的低 `u16`，同时把列表指针放进 pointer 段。两者缺一，字段就是不可达的。
 
+### 11.6.8 反向检查：把已修的缺陷逐个还原
+
+六轮形状覆盖修了十来个缺陷，但「修完之后测试通过」并不等于「测试真的能抓到它」。这
+一轮把每个修复逐个**还原**，看测试是否失败，以及失败是断言还是编译错误。
+
+| 还原的缺陷 | 结果 | 捕获者 |
+|---|---|---|
+| enum 默认值 XOR（getter） | 断言 | `a_defaulted_enum_stores_the_xored_code` |
+| enum 默认值 XOR（掩码来源） | 断言 | 同上 |
+| union list 成员不 select | 断言 | `initializing_a_union_list_member_selects_it` |
+| `element_size_of(Enum)` 归 Pointer | 断言 | `typed_lists_round_trip` |
+| bool 列表用下标而非 `step_bits` | **起初漏抓** | 强化后才被抓 |
+| bool 列表不清位 | 断言 | `a_bit_list_we_write_packs_into_the_reference_word` |
+| inline-composite tag 两半对调 | **起初漏抓** | 补字节级测试后才被抓 |
+| capability 列表 null 不读 0 | 断言 | `capability_list_reads_table_indices` |
+
+两处「起初漏抓」是这一轮的主要收获：
+
+1. **`bool_list_honours_a_wider_stride` 没有区分力**。它用 `words[1] = 1`，此时「按下标
+   寻址」和「按步长寻址」给出相同结果——两个实现都读到 `[true, false]`。改成
+   `words[1] = 0b11` 后两者分歧：错误实现给出 `[true, true]`。
+
+   这是**测试自身的设计缺陷**，而不是被测代码的缺陷。它说明「测试通过」可以是虚假的：
+   数据恰好落在两种实现重合的区间上。
+
+2. **`init_struct_list` 与 `init_struct_list_element` 各写了一份完全相同的 tag 编码**
+   （30 行逐字重复）。第一次变异只打到 `_element`，而字节级测试走的是 `init_struct_list`，
+   于是漏抓。这暴露的不只是测试缺口，是**源码层的共享假设**——正是我在测试里一直警惕的
+   那种结构。抽成 `write_inline_composite_tag` 后，一个变异同时命中两条路径。
+
+修复后两条路径各自有了字节级测试：`an_inline_composite_tag_encodes_count_low_and_sizes_high`
+（字段路径）与 `a_nested_list_tag_encodes_count_low_and_sizes_high`（元素路径）。
+
+**一个「未被抓到」是预期的**：还原「零默认值不生成 mask」的优化，测试仍然全过。这不是
+漏抓——`value XOR 0` 是恒等，两者语义等价。变异测试的价值在于区分「测试太弱」与
+「代码等价」，这一条属于后者。
+
+**方法结论**：往返测试对「两端可能一致写错」的错误完全无效（位序、tag 两半、宽度归类）。
+字节级断言与变异测试各补一半——前者针对已知的编码契约，后者针对「测试能否区分对错」。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是

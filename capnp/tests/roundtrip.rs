@@ -486,3 +486,75 @@ fn unpacks_bytes_written_by_the_cpp_implementation() {
         "packing must choose the same tags the reference implementation does"
     );
 }
+
+/// The tag word of an inline-composite list, asserted bit by bit.
+///
+/// Every other struct-list test writes and reads through the same code, so a tag whose
+/// two halves are swapped passes all of them: the reader would misinterpret it exactly
+/// the way the writer wrote it. Only comparing the bits against the specification (and
+/// against a reference implementation) catches the swap.
+///
+/// The specification: the tag is a struct pointer whose low half carries the *element*
+/// count and whose high half carries the data-word and pointer counts. The list pointer
+/// above it carries the *word* count, excluding the tag.
+#[test]
+fn an_inline_composite_tag_encodes_count_low_and_sizes_high() {
+    let builder = Builder::new_default();
+    let root = builder.init_root_struct(0, 1).unwrap();
+    // 3 elements, each 1 data word and 1 pointer word: 6 element words + 1 tag word.
+    root.init_struct_list(0, 3, 1, 1).unwrap();
+    let bytes = builder.to_bytes().unwrap();
+
+    // One segment word is the root pointer; the tag is the fourth word of the message
+    // (segment header excluded).
+    let tag_word_index = 3;
+    let mut word = [0u8; 8];
+    word.copy_from_slice(&bytes[tag_word_index * 8..tag_word_index * 8 + 8]);
+    let tag = u64::from_le_bytes(word);
+
+    // Low 32 bits: a struct pointer with offset 0 and element count 3.
+    let lower = u32::try_from(tag & 0xffff_ffff).unwrap();
+    assert_eq!(lower & 0x3, 0b0, "kind is Struct");
+    assert_eq!(
+        lower >> 2,
+        3,
+        "the high bits of the low half hold the ELEMENT count"
+    );
+    // High 32 bits: data words low, pointer words high.
+    let upper = u32::try_from(tag >> 32).unwrap();
+    assert_eq!(upper & 0xffff, 1, "data words per element");
+    assert_eq!(upper >> 16, 1, "pointer words per element");
+}
+
+/// The same tag, reached through `init_struct_list_element` rather than a struct field.
+///
+/// Two entry points write an inline-composite tag, so a defect in the shared encoding
+/// has to be caught by *both* paths' tests. The end-to-end test for nested lists is a
+/// write-then-read of the same code, which cannot see a swapped tag; this one asserts
+/// the bits.
+#[test]
+fn a_nested_list_tag_encodes_count_low_and_sizes_high() {
+    let builder = Builder::new_default();
+    let root = builder.init_root_struct(0, 1).unwrap();
+    let outer = root.init_list(0, capnp::wire::ElementSize::Pointer, 1).unwrap();
+    // One element, each 2 data words and 1 pointer word: 3 element words + 1 tag word.
+    root.init_struct_list_element(outer, 0, 1, 2, 1).unwrap();
+    let bytes = builder.to_bytes().unwrap();
+
+    // Word layout: header is w0, root pointer w1, the outer list body w2, then the tag.
+    let tag_word_index = 4;
+    let mut word = [0u8; 8];
+    word.copy_from_slice(&bytes[tag_word_index * 8..tag_word_index * 8 + 8]);
+    let tag = u64::from_le_bytes(word);
+
+    let lower = u32::try_from(tag & 0xffff_ffff).unwrap();
+    assert_eq!(lower & 0x3, 0b0, "kind is Struct");
+    assert_eq!(
+        lower >> 2,
+        1,
+        "the low half's high bits hold the ELEMENT count, not the data-word count"
+    );
+    let upper = u32::try_from(tag >> 32).unwrap();
+    assert_eq!(upper & 0xffff, 2, "data words per element");
+    assert_eq!(upper >> 16, 1, "pointer words per element");
+}

@@ -703,13 +703,15 @@ mod tests {
 
     #[test]
     fn bool_list_honours_a_wider_stride() {
-        // Reading a struct list as booleans: element 0 is the first bit of word 1,
-        // element 1 is the first bit of word 2 — not the second bit of word 1.
-        // Using the element index directly instead of `step_bits` would read the
-        // wrong bit here, which a one-element-per-byte list never reveals.
+        // Reading a struct list as booleans: element 0 is bit 0 of word 1, element 1 is
+        // bit 0 of word 2. The word below sets *two* bits precisely so the two
+        // implementations disagree: ignoring `step_bits` and using the index directly
+        // would give [true, true] instead of [true, false]. A first version of this
+        // test used `words[1] = 1`, where both readings coincidentally agreed and the
+        // mutation went unnoticed.
         let mut words = [0u64; 3];
         words[0] = super::Pointer::encode(1 << 2 | 1, 2 | (4 << 3));
-        words[1] = 1;
+        words[1] = 0b11;
         words[2] = 0;
         let bytes = one_segment(&words, 3);
 

@@ -615,6 +615,59 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         self.arena.write_word(self.segment_id, word, updated)
     }
 
+    /// Writes the tag and returns the body for an inline-composite list already
+    /// allocated at `ptr_word`.
+    ///
+    /// ## Why this is one function
+    ///
+    /// Two callers need exactly this layout: a struct-list field and a struct-list
+    /// *element* of a pointer list. Written twice, a wrong tag passes every round-trip
+    /// test in both places, because the reader would misinterpret the tag exactly the way
+    /// the writer wrote it. Keeping the encoding in one place means one byte-level test
+    /// guards both, and a mutation cannot be "fixed" on one side only.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when a count or size does not fit the tag.
+    fn write_inline_composite_tag(
+        &self,
+        ptr_word: usize,
+        count: usize,
+        element_data_words: usize,
+        element_pointer_count: usize,
+    ) -> Result<crate::wire::ListBody> {
+        let ptr = Pointer::decode(self.arena.read_word(self.segment_id, ptr_word)?);
+        if ptr.kind() != Kind::List {
+            return Err(Error::NotAList);
+        }
+        // `body_word_index` resolves the far/short offset the caller just wrote.
+        let tag_word = crate::wire::body_word_index(ptr_word, ptr.signed_offset())
+            .ok_or(Error::OutOfBounds)?;
+        let elements_start = tag_word.checked_add(1).ok_or(Error::OutOfBounds)?;
+        let stride = element_data_words
+            .checked_add(element_pointer_count)
+            .ok_or(Error::OutOfBounds)?;
+
+        let tag_upper = u32::try_from(element_data_words).map_err(|_| Error::OutOfBounds)?
+            | (u32::try_from(element_pointer_count).map_err(|_| Error::OutOfBounds)? << 16);
+        let tag_lower = u32::try_from(count).map_err(|_| Error::OutOfBounds)? << 2;
+        let tag = u64::from(tag_lower) | (u64::from(tag_upper) << 32);
+        self.arena.write_word(self.segment_id, tag_word, tag)?;
+
+        Ok(crate::wire::ListBody {
+            segment_id: self.segment_id,
+            word_index: elements_start,
+            element_count: count,
+            element_size: crate::wire::ElementSize::InlineComposite,
+            step_bits: u32::try_from(stride)
+                .map_err(|_| Error::OutOfBounds)?
+                .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+            struct_data_bits: u32::try_from(element_data_words)
+                .map_err(|_| Error::OutOfBounds)?
+                .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+            struct_pointer_count: element_pointer_count,
+        })
+    }
+
     /// Initializes element `index` of a pointer-element list as a struct list.
     ///
     /// ## Why this is a separate method
@@ -657,7 +710,6 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         let element_words = stride.checked_mul(count).ok_or(Error::OutOfBounds)?;
         let body_words = element_words.checked_add(1).ok_or(Error::OutOfBounds)?;
         let tag_word = self.arena.reserve(self.segment_id, body_words)?;
-        let elements_start = tag_word + 1;
 
         self.write_pointer(
             ptr_word,
@@ -668,25 +720,12 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
                 | (u32::try_from(element_words).map_err(|_| Error::OutOfBounds)? << 3),
         )?;
 
-        let tag_upper = u32::try_from(element_data_words).map_err(|_| Error::OutOfBounds)?
-            | (u32::try_from(element_pointer_count).map_err(|_| Error::OutOfBounds)? << 16);
-        let tag_lower = u32::try_from(count).map_err(|_| Error::OutOfBounds)? << 2;
-        let tag = u64::from(tag_lower) | (u64::from(tag_upper) << 32);
-        self.arena.write_word(self.segment_id, tag_word, tag)?;
-
-        Ok(crate::wire::ListBody {
-            segment_id: self.segment_id,
-            word_index: elements_start,
-            element_count: count,
-            element_size: crate::wire::ElementSize::InlineComposite,
-            step_bits: u32::try_from(stride)
-                .map_err(|_| Error::OutOfBounds)?
-                .saturating_mul(crate::wire::BITS_PER_WORD_U32),
-            struct_data_bits: u32::try_from(element_data_words)
-                .map_err(|_| Error::OutOfBounds)?
-                .saturating_mul(crate::wire::BITS_PER_WORD_U32),
-            struct_pointer_count: element_pointer_count,
-        })
+        self.write_inline_composite_tag(
+            ptr_word,
+            count,
+            element_data_words,
+            element_pointer_count,
+        )
     }
 
     /// Initializes element `index` of a pointer-element list as a list of `count`
@@ -772,7 +811,6 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
 
         // Body starts at the next free word; word 0 of it is the tag.
         let tag_word = self.arena.reserve(self.segment_id, body_words)?;
-        let elements_start = tag_word + 1;
 
         // List pointer: inline composite, word count = element words (tag excluded).
         self.write_pointer(
@@ -785,25 +823,12 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         )?;
 
         // Tag: a struct pointer whose low half carries the element count.
-        let tag_upper = u32::try_from(element_data_words).map_err(|_| Error::OutOfBounds)?
-            | (u32::try_from(element_pointer_count).map_err(|_| Error::OutOfBounds)? << 16);
-        let tag_lower = u32::try_from(count).map_err(|_| Error::OutOfBounds)? << 2;
-        let tag = u64::from(tag_lower) | (u64::from(tag_upper) << 32);
-        self.arena.write_word(self.segment_id, tag_word, tag)?;
-
-        Ok(crate::wire::ListBody {
-            segment_id: self.segment_id,
-            word_index: elements_start,
-            element_count: count,
-            element_size: crate::wire::ElementSize::InlineComposite,
-            step_bits: u32::try_from(stride)
-                .map_err(|_| Error::OutOfBounds)?
-                .saturating_mul(crate::wire::BITS_PER_WORD_U32),
-            struct_data_bits: u32::try_from(element_data_words)
-                .map_err(|_| Error::OutOfBounds)?
-                .saturating_mul(crate::wire::BITS_PER_WORD_U32),
-            struct_pointer_count: element_pointer_count,
-        })
+        self.write_inline_composite_tag(
+            ptr_word,
+            count,
+            element_data_words,
+            element_pointer_count,
+        )
     }
 
     /// A handle to element `index` of a pointer-element list, as a one-slot struct.
