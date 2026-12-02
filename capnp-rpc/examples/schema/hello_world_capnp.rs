@@ -250,7 +250,7 @@ pub mod calculator {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_literal(self) -> f64 {
-            self.reader.get_f64(0)
+            self.reader.get_f64_masked(0, 0x0000000000000000u64)
         }
         /// The capability index `previousResult` names in this message's table.
         ///
@@ -265,7 +265,7 @@ pub mod calculator {
         }
         #[must_use]
         pub fn get_parameter(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         /// A view of the `call` group, sharing this struct's storage.
         #[must_use]
@@ -297,7 +297,7 @@ pub mod calculator {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_literal(&self, value: f64) -> ::capnp::error::Result<()> {
-            self.builder.set_f64(0, value)
+            self.builder.set_f64_masked(0, value, 0x0000000000000000u64)
         }
         /// Sets `previousResult` to capability table index `index`.
         ///
@@ -311,7 +311,7 @@ pub mod calculator {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_parameter(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
         /// A mutable view of the `call` group, sharing this struct's storage.
         #[must_use]
@@ -634,7 +634,7 @@ pub mod calculator {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_value(self) -> f64 {
-            self.reader.get_f64(0)
+            self.reader.get_f64_masked(0, 0x0000000000000000u64)
         }
     }
     #[derive(Clone, Copy, Debug)]
@@ -649,7 +649,7 @@ pub mod calculator {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_value(&self, value: f64) -> ::capnp::error::Result<()> {
-            self.builder.set_f64(0, value)
+            self.builder.set_f64_masked(0, value, 0x0000000000000000u64)
         }
     }
         }
@@ -753,8 +753,8 @@ pub mod calculator {
 
     impl<'a> Reader<'a> {
         #[must_use]
-        pub fn get_param_count(self) -> u32 {
-            self.reader.get_u32(0)
+        pub fn get_param_count(self) -> i32 {
+            (self.reader.get_u32(0) ^ 0u32) as i32
         }
         pub fn get_body(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::expression::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
@@ -776,8 +776,8 @@ pub mod calculator {
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
-        pub fn set_param_count(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+        pub fn set_param_count(&self, value: i32) -> ::capnp::error::Result<()> {
+            self.builder.set_u32_masked(0, value as u32, 0u32)
         }
         /// Initializes `body`, overwriting any previous value.
         ///
@@ -999,7 +999,7 @@ pub mod calculator {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_value(self) -> f64 {
-            self.reader.get_f64(0)
+            self.reader.get_f64_masked(0, 0x0000000000000000u64)
         }
     }
     #[derive(Clone, Copy, Debug)]
@@ -1014,7 +1014,7 @@ pub mod calculator {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_value(&self, value: f64) -> ::capnp::error::Result<()> {
-            self.builder.set_f64(0, value)
+            self.builder.set_f64_masked(0, value, 0x0000000000000000u64)
         }
     }
         }

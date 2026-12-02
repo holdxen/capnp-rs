@@ -223,6 +223,54 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         Ok(byte & (1 << (bit_index % 8)) != 0)
     }
 
+    /// Writes an 8-bit data field with a default-value mask.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field lies outside the data section.
+    pub fn set_u8_masked(&self, field_index: usize, value: u8, mask: u8) -> Result<()> {
+        self.set_u8(field_index, value ^ mask)
+    }
+
+    /// Writes a 32-bit data field with a default-value mask.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field lies outside the data section.
+    pub fn set_u32_masked(&self, field_index: usize, value: u32, mask: u32) -> Result<()> {
+        self.set_u32(field_index, value ^ mask)
+    }
+
+    /// Writes a 64-bit data field with a default-value mask.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field lies outside the data section.
+    pub fn set_u64_masked(&self, field_index: usize, value: u64, mask: u64) -> Result<()> {
+        self.set_u64(field_index, value ^ mask)
+    }
+
+    /// Writes a 16-bit data field with a default-value mask.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field lies outside the data section.
+    pub fn set_u16_masked(&self, field_index: usize, value: u16, mask: u16) -> Result<()> {
+        self.set_u16(field_index, value ^ mask)
+    }
+
+    /// Writes a 32-bit float with a default-value mask applied to its bits.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field lies outside the data section.
+    pub fn set_f32_masked(&self, field_index: usize, value: f32, mask: u32) -> Result<()> {
+        self.set_u32(field_index, value.to_bits() ^ mask)
+    }
+
+    /// Writes a 64-bit float with a default-value mask applied to its bits.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field lies outside the data section.
+    pub fn set_f64_masked(&self, field_index: usize, value: f64, mask: u64) -> Result<()> {
+        self.set_u64(field_index, value.to_bits() ^ mask)
+    }
+
     /// Reads back a 64-bit data field.
     ///
     /// # Errors

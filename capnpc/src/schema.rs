@@ -224,6 +224,44 @@ pub struct Node {
     pub methods: Vec<Method>,
 }
 
+/// A field's declared default, reduced to what XOR encoding needs.
+///
+/// Cap'n Proto stores `value XOR default`, and the XOR is width-specific: a `UInt16`
+/// default of `65000` XORs the low 16 bits only. Carrying the raw bits per width keeps
+/// the generator honest without teaching it every default's meaning.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Default {
+    /// The zero value, which needs no masking.
+    Zero,
+    /// A boolean default.
+    Bool(bool),
+    /// An 8-bit integer default.
+    Int8(i8),
+    /// A 16-bit integer default.
+    Int16(i16),
+    /// A 32-bit integer default.
+    Int32(i32),
+    /// A 64-bit integer default.
+    Int64(i64),
+    /// An 8-bit unsigned default.
+    UInt8(u8),
+    /// A 16-bit unsigned default.
+    UInt16(u16),
+    /// A 32-bit unsigned default.
+    UInt32(u32),
+    /// A 64-bit unsigned default.
+    UInt64(u64),
+    /// A 32-bit float default.
+    Float32(f32),
+    /// A 64-bit float default.
+    Float64(f64),
+    /// A text or data default, or one this crate does not encode yet.
+    ///
+    /// Text defaults are rare and need the string carried into the generated code; the
+    /// generator refuses rather than writing a zero default it knows is wrong.
+    Unsupported,
+}
+
 /// One method of an interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Method {
@@ -251,14 +289,12 @@ pub struct Enumerant {
 pub struct Field {
     /// Field name as written in the schema.
     pub name: String,
-    /// The field's declared default, for the one kind this generator needs to encode.
+    /// The field's declared default, as it must be encoded on the wire.
     ///
-    /// Cap'n Proto stores `value XOR default` on the wire, so a field defaulting to
-    /// `true` sets its bit when the value is `false`. Only a `Bool` default matters
-    /// here: every other nonzero default is a value this crate does not yet read from
-    /// the schema, and treating them as zero would be a silent misreading rather than
-    /// an honest gap.
-    pub bool_default: bool,
+    /// Cap'n Proto stores `value XOR default`, so the default has to be known to read or
+    /// write a field correctly. `Zero` is the common case and costs nothing; every other
+    /// value carries its raw bits in the field's own width.
+    pub default: Default,
     /// For a group field, the id of the group node; `None` for a normal field.
     ///
     /// A group has no storage of its own: its members are addressed relative to the
@@ -282,8 +318,10 @@ pub enum Type {
     Void,
     /// A `Bool` field (bit-packed).
     Bool,
-    /// A signed or unsigned integer of the given width.
+    /// A signed integer of the given width.
     Int(u32),
+    /// An unsigned integer of the given width.
+    UInt(u32),
     /// A `Float32`/`Float64`.
     Float(u32),
     /// `Text`.
@@ -494,22 +532,11 @@ fn read_field(f: capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> R
         read_type_at(&f, field_field::TYPE, budget)?
     };
 
-    // `slot.defaultValue` is a `Value` union; its discriminant 1 is `bool`. A field
-    // whose default is the zero value leaves the slot empty, so absence means `false`.
-    let bool_default = if f.is_pointer_non_null(field_field::DEFAULT_VALUE) {
-        let value = f.get_struct(field_field::DEFAULT_VALUE, budget)?;
-        if value.get_u16(0) == 1 {
-            value.get_bool_field(0)
-        } else {
-            false
-        }
-    } else {
-        false
-    };
+    let default = read_default(&f, budget)?;
 
     Ok(Field {
         name,
-        bool_default,
+        default,
         group_id,
         code_order,
         offset,
@@ -528,6 +555,45 @@ fn read_enumerant(
     Ok(Enumerant { name, code_order })
 }
 
+/// Reads `slot.defaultValue` as a [`Default`].
+///
+/// The `Value` union keeps its discriminant in data slot 0 and the value itself in slot
+/// 1 (or bit 0 for `bool`). The slot is absent when the default is the zero value, and
+/// that absence is the common case.
+///
+/// # Errors
+/// Propagates traversal errors.
+fn read_default(
+    field: &capnp::message::StructReader<'_, '_>,
+    budget: &mut Budget,
+) -> Result<Default> {
+    if !field.is_pointer_non_null(field_field::DEFAULT_VALUE) {
+        return Ok(Default::Zero);
+    }
+    let value = field.get_struct(field_field::DEFAULT_VALUE, budget)?;
+    Ok(match value.get_u16(0) {
+        0 => Default::Zero,                       // void
+        1 => Default::Bool(value.get_bool_field(0)),
+        // The discriminant occupies the low 16 bits of data slot 0, so an 8-bit default
+        // sits in the next byte and a 16-bit one in the next half-word. Reading a
+        // 16-bit default from slot 2 instead lands one slot too late and reports zero.
+        2 => Default::Int8(i8::from_le_bytes([value.get_u8(2)])),
+        3 => Default::Int16(value.get_u16(1).cast_signed()),
+        4 => Default::Int32(value.get_u32(1).cast_signed()),
+        5 => Default::Int64(value.get_u64(1).cast_signed()),
+        6 => Default::UInt8(value.get_u8(2)),
+        7 => Default::UInt16(value.get_u16(1)),
+        8 => Default::UInt32(value.get_u32(1)),
+        9 => Default::UInt64(value.get_u64(1)),
+        10 => Default::Float32(value.get_f32(1)),
+        11 => Default::Float64(value.get_f64(1)),
+        // `text`, `data`, `list`, `enum`, `struct`, `interface`, `anyPointer`: a
+        // non-zero default of these needs more than raw bits, and writing zero would
+        // silently contradict the schema.
+        _ => Default::Unsupported,
+    })
+}
+
 /// Reads a `Type` located in pointer slot `field` of `container`.
 fn read_type_at(
     container: &capnp::message::StructReader<'_, '_>,
@@ -539,10 +605,16 @@ fn read_type_at(
     Ok(match which {
         0 => Type::Void,
         1 => Type::Bool,
-        2 | 6 => Type::Int(8),
-        3 | 7 => Type::Int(16),
-        4 | 8 => Type::Int(32),
-        5 | 9 => Type::Int(64),
+        // Signed and unsigned share a width but not a Rust type: reporting a `Int8`
+        // as `u8` makes every negative value read as a large positive one.
+        2 => Type::Int(8),
+        6 => Type::UInt(8),
+        3 => Type::Int(16),
+        7 => Type::UInt(16),
+        4 => Type::Int(32),
+        8 => Type::UInt(32),
+        5 => Type::Int(64),
+        9 => Type::UInt(64),
         10 => Type::Float(32),
         11 => Type::Float(64),
         12 => Type::Text,
@@ -575,7 +647,7 @@ pub fn element_size_of(ty: &Type) -> Option<ElementSize> {
     match ty {
         Type::Void => Some(ElementSize::Void),
         Type::Bool => Some(ElementSize::Bit),
-        Type::Int(width) => match width {
+        Type::Int(width) | Type::UInt(width) => match width {
             8 => Some(ElementSize::Byte),
             16 => Some(ElementSize::TwoBytes),
             32 => Some(ElementSize::FourBytes),

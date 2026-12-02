@@ -357,7 +357,7 @@ pub mod exception {
         }
         #[must_use]
         pub fn get_obsolete_durability(self) -> u16 {
-            self.reader.get_u16(1)
+            self.reader.get_u16(1) ^ 0u16
         }
         pub fn get_trace(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
             self.reader.get_text(1, budget)
@@ -409,7 +409,7 @@ pub mod exception {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_obsolete_durability(&self, value: u16) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(1, value)
+            self.builder.set_u16_masked(1, value, 0u16)
         }
         /// Sets `trace` from UTF-8 text.
         ///
@@ -466,7 +466,7 @@ impl Type {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_detail_id(self) -> u64 {
-            self.reader.get_u64(0)
+            self.reader.get_u64(0) ^ 0u64
         }
         pub fn get_data(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
             self.reader.get_data(0, budget)
@@ -484,7 +484,7 @@ impl Type {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_detail_id(&self, value: u64) -> ::capnp::error::Result<()> {
-            self.builder.set_u64(0, value)
+            self.builder.set_u64_masked(0, value, 0u64)
         }
         /// Sets `data` from raw bytes.
         ///
@@ -560,7 +560,7 @@ pub mod call {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_question_id(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::message_target::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
@@ -572,11 +572,11 @@ pub mod call {
         }
         #[must_use]
         pub fn get_interface_id(self) -> u64 {
-            self.reader.get_u64(1)
+            self.reader.get_u64(1) ^ 0u64
         }
         #[must_use]
         pub fn get_method_id(self) -> u16 {
-            self.reader.get_u16(2)
+            self.reader.get_u16(2) ^ 0u16
         }
         #[must_use]
         pub fn get_allow_third_party_tail_call(self) -> bool {
@@ -616,7 +616,7 @@ pub mod call {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
         /// Initializes `target`, overwriting any previous value.
         ///
@@ -631,14 +631,14 @@ pub mod call {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_interface_id(&self, value: u64) -> ::capnp::error::Result<()> {
-            self.builder.set_u64(1, value)
+            self.builder.set_u64_masked(1, value, 0u64)
         }
         /// Sets `methodId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_method_id(&self, value: u16) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(2, value)
+            self.builder.set_u16_masked(2, value, 0u16)
         }
         /// Sets `allowThirdPartyTailCall`.
         ///
@@ -825,7 +825,7 @@ pub mod r#return {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_answer_id(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         #[must_use]
         pub fn get_release_param_caps(self) -> bool {
@@ -855,7 +855,7 @@ pub mod r#return {
         pub fn get_results_sent_elsewhere(self) {}
         #[must_use]
         pub fn get_take_from_other_question(self) -> u32 {
-            self.reader.get_u32(2)
+            self.reader.get_u32(2) ^ 0u32
         }
         pub fn get_await_from_third_party(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(0)
@@ -885,7 +885,7 @@ pub mod r#return {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_answer_id(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
         /// Sets `releaseParamCaps`.
         ///
@@ -922,7 +922,7 @@ pub mod r#return {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_take_from_other_question(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(2, value)
+            self.builder.set_u32_masked(2, value, 0u32)
         }
     }
 }
@@ -963,7 +963,7 @@ pub mod finish {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_question_id(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         #[must_use]
         pub fn get_release_result_caps(self) -> bool {
@@ -986,7 +986,7 @@ pub mod finish {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
         /// Sets `releaseResultCaps`.
         ///
@@ -1075,7 +1075,7 @@ pub mod resolve {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_promise_id(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         pub fn get_cap(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::cap_descriptor::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
@@ -1118,7 +1118,7 @@ pub mod resolve {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_promise_id(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
         /// Initializes `cap`, overwriting any previous value.
         ///
@@ -1175,11 +1175,11 @@ pub mod release {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_id(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         #[must_use]
         pub fn get_reference_count(self) -> u32 {
-            self.reader.get_u32(1)
+            self.reader.get_u32(1) ^ 0u32
         }
     }
     #[derive(Clone, Copy, Debug)]
@@ -1194,14 +1194,14 @@ pub mod release {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_id(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
         /// Sets `referenceCount`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_reference_count(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(1, value)
+            self.builder.set_u32_masked(1, value, 0u32)
         }
     }
 }
@@ -1242,7 +1242,7 @@ pub mod bootstrap {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_question_id(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         pub fn get_deprecated_object_id(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(0)
@@ -1260,7 +1260,7 @@ pub mod bootstrap {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
     }
 }
@@ -1301,7 +1301,7 @@ pub mod provide {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_question_id(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::message_target::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
@@ -1327,7 +1327,7 @@ pub mod provide {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
         /// Initializes `target`, overwriting any previous value.
         ///
@@ -1376,7 +1376,7 @@ pub mod accept {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_question_id(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         pub fn get_provision(&self) -> ::capnp::error::Result<Option<(usize, usize)>> {
             self.reader.get_any_pointer(0)
@@ -1397,7 +1397,7 @@ pub mod accept {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
         /// Sets `embargo` from raw bytes.
         ///
@@ -1445,7 +1445,7 @@ pub mod join {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_question_id(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         pub fn get_target(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::message_target::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
@@ -1471,7 +1471,7 @@ pub mod join {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
         /// Initializes `target`, overwriting any previous value.
         ///
@@ -1598,11 +1598,11 @@ pub mod disembargo {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_sender_loopback(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         #[must_use]
         pub fn get_receiver_loopback(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         pub fn get_accept(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
             self.reader.get_data(1, budget)
@@ -1632,14 +1632,14 @@ pub mod disembargo {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_sender_loopback(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
         /// Sets `receiverLoopback`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_receiver_loopback(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
         /// Sets `accept` from raw bytes.
         ///
@@ -1691,7 +1691,7 @@ pub mod third_party_answer {
         }
         #[must_use]
         pub fn get_answer_id(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
     }
     #[derive(Clone, Copy, Debug)]
@@ -1706,7 +1706,7 @@ pub mod third_party_answer {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_answer_id(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
     }
 }
@@ -1781,7 +1781,7 @@ pub mod message_target {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_imported_cap(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         pub fn get_promised_answer(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::promised_answer::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
@@ -1816,7 +1816,7 @@ pub mod message_target {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_imported_cap(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
         /// Initializes `promisedAnswer`, overwriting any previous value.
         ///
@@ -1935,7 +1935,7 @@ pub mod promised_answer {
     impl<'a> Reader<'a> {
         #[must_use]
         pub fn get_question_id(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
         pub fn get_transform(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<self::op_list::Reader<'a>> {
             let body = self.reader.get_struct_list(0, budget)?;
@@ -1959,7 +1959,7 @@ pub mod promised_answer {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
         /// Initializes `transform` with `count` elements, overwriting any previous value.
         ///
@@ -2020,7 +2020,7 @@ pub mod promised_answer {
         pub fn get_noop(self) {}
         #[must_use]
         pub fn get_get_pointer_field(self) -> u16 {
-            self.reader.get_u16(1)
+            self.reader.get_u16(1) ^ 0u16
         }
     }
     #[derive(Clone, Copy, Debug)]
@@ -2047,7 +2047,7 @@ pub mod promised_answer {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_get_pointer_field(&self, value: u16) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(1, value)
+            self.builder.set_u16_masked(1, value, 0u16)
         }
     }
     }
@@ -2159,15 +2159,15 @@ pub mod cap_descriptor {
         pub fn get_none(self) {}
         #[must_use]
         pub fn get_sender_hosted(self) -> u32 {
-            self.reader.get_u32(1)
+            self.reader.get_u32(1) ^ 0u32
         }
         #[must_use]
         pub fn get_sender_promise(self) -> u32 {
-            self.reader.get_u32(1)
+            self.reader.get_u32(1) ^ 0u32
         }
         #[must_use]
         pub fn get_receiver_hosted(self) -> u32 {
-            self.reader.get_u32(1)
+            self.reader.get_u32(1) ^ 0u32
         }
         pub fn get_receiver_answer(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::promised_answer::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
@@ -2187,7 +2187,7 @@ pub mod cap_descriptor {
         }
         #[must_use]
         pub fn get_attached_fd(self) -> u8 {
-            self.reader.get_u8(2)
+            self.reader.get_u8(2) ^ 255u8
         }
     }
     #[derive(Clone, Copy, Debug)]
@@ -2214,21 +2214,21 @@ pub mod cap_descriptor {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_sender_hosted(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(1, value)
+            self.builder.set_u32_masked(1, value, 0u32)
         }
         /// Sets `senderPromise`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_sender_promise(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(1, value)
+            self.builder.set_u32_masked(1, value, 0u32)
         }
         /// Sets `receiverHosted`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_receiver_hosted(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(1, value)
+            self.builder.set_u32_masked(1, value, 0u32)
         }
         /// Initializes `receiverAnswer`, overwriting any previous value.
         ///
@@ -2251,7 +2251,7 @@ pub mod cap_descriptor {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_attached_fd(&self, value: u8) -> ::capnp::error::Result<()> {
-            self.builder.set_u8(2, value)
+            self.builder.set_u8_masked(2, value, 255u8)
         }
     }
 }
@@ -2295,7 +2295,7 @@ pub mod third_party_cap_descriptor {
         }
         #[must_use]
         pub fn get_vine_id(self) -> u32 {
-            self.reader.get_u32(0)
+            self.reader.get_u32(0) ^ 0u32
         }
     }
     #[derive(Clone, Copy, Debug)]
@@ -2310,7 +2310,7 @@ pub mod third_party_cap_descriptor {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         pub fn set_vine_id(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32(0, value)
+            self.builder.set_u32_masked(0, value, 0u32)
         }
     }
 }

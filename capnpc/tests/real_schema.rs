@@ -61,7 +61,7 @@ fn reads_field_slots_exactly() {
     let person = find("Person");
     // Reference values read from the same request with upstream's generated code.
     let expected: [(&str, u16, u32, Type); 5] = [
-        ("id", 0, 0, Type::Int(32)),
+        ("id", 0, 0, Type::UInt(32)),
         ("name", 1, 0, Type::Text),
         ("email", 2, 1, Type::Text),
         ("phones", 3, 2, Type::List(Box::new(Type::Struct(0)))), // id compared separately

@@ -802,12 +802,19 @@ fn write_mutators(
     let offset = field.offset;
 
     match &field.ty {
-        Type::Int(width) => {
-            let (rust, accessor) = match width {
-                8 => ("u8", "set_u8"),
-                16 => ("u16", "set_u16"),
-                32 => ("u32", "set_u32"),
-                _ => ("u64", "set_u64"),
+        Type::Int(width) | Type::UInt(width) => {
+            // Signedness decides the Rust type the caller sees; the accessor is chosen
+            // by width alone, because a signed integer is written as its bit pattern.
+            let signed = matches!(&field.ty, Type::Int(_));
+            let (rust, accessor) = match (width, signed) {
+                (8, true) => ("i8", "set_u8"),
+                (16, true) => ("i16", "set_u16"),
+                (32, true) => ("i32", "set_u32"),
+                (_, true) => ("i64", "set_u64"),
+                (8, false) => ("u8", "set_u8"),
+                (16, false) => ("u16", "set_u16"),
+                (32, false) => ("u32", "set_u32"),
+                (_, false) => ("u64", "set_u64"),
             };
             let _ = writeln!(out, "        /// Sets `{}`.", field.name);
             let _ = writeln!(out, "        ///");
@@ -820,11 +827,35 @@ fn write_mutators(
                 out,
                 "        pub fn {setter}(&self, value: {rust}) -> ::capnp::error::Result<()> {{"
             );
-            let _ = writeln!(out, "            self.builder.{accessor}({offset}, value)");
+            // A signed value is written as its bit pattern, so it converts to the
+            // unsigned width the accessor takes. A nonzero default is XORed, or the
+            // stored bits would describe a different value than the caller asked for.
+            // The value converts to the *unsigned* width the runtime accessor takes,
+            // which is the bit pattern of the signed value.
+            let unsigned = format!("u{width}");
+            let arg = if signed {
+                format!("value as {unsigned}")
+            } else {
+                "value".to_string()
+            };
+            match int_mask(field.default, *width) {
+                Some(mask) => {
+                    let _ = writeln!(
+                        out,
+                        "            self.builder.{accessor}_masked({offset}, {arg}, {mask})"
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "            self.builder.{accessor}({offset}, {arg})"
+                    );
+                }
+            }
             let _ = writeln!(out, "        }}");
         }
         Type::Bool => {
-            let call = if field.bool_default {
+            let call = if matches!(field.default, crate::schema::Default::Bool(true)) {
                 format!("set_bool_field_mask({offset}, value, true)")
             } else {
                 format!("set_bool_field({offset}, value)")
@@ -915,7 +946,19 @@ fn write_mutators(
                 out,
                 "        pub fn {setter}(&self, value: {rust}) -> ::capnp::error::Result<()> {{"
             );
-            let _ = writeln!(out, "            self.builder.{accessor}({offset}, value)");
+            match float_mask(field.default, *width) {
+                // A float default is XORed as raw bits, so the mask is applied by the
+                // runtime rather than to the `f32`/`f64` value itself.
+                Some(mask) => {
+                    let _ = writeln!(
+                        out,
+                        "            self.builder.{accessor}_masked({offset}, value, {mask})"
+                    );
+                }
+                None => {
+                    let _ = writeln!(out, "            self.builder.{accessor}({offset}, value)");
+                }
+            }
             let _ = writeln!(out, "        }}");
         }
         Type::Enum(id) => {
@@ -1279,6 +1322,49 @@ fn list_module_path(from: &[String], to: &[String], suffix: &str) -> Option<Stri
     Some(format!("{base}::{last}{suffix}"))
 }
 
+
+/// The mask a default contributes to a field of `width` bits, as a Rust literal.
+///
+/// `None` means the default is zero (no mask) or cannot be represented, and the plain
+/// accessor is emitted.
+fn int_mask(default: crate::schema::Default, width: u32) -> Option<String> {
+    use crate::schema::Default;
+    // Signed and unsigned defaults share a bit pattern, so each is reduced to the
+    // unsigned value of the field's width first.
+    // Signed defaults are reduced to their bit pattern, which is what the wire stores;
+    // `cast_unsigned` states that rather than looking like a lossy conversion.
+    let raw: u64 = match default {
+        Default::Int8(v) => u64::from(v.cast_unsigned()),
+        Default::Int16(v) => u64::from(v.cast_unsigned()),
+        Default::Int32(v) => u64::from(v.cast_unsigned()),
+        Default::Int64(v) => v.cast_unsigned(),
+        Default::UInt8(v) => u64::from(v),
+        Default::UInt16(v) => u64::from(v),
+        Default::UInt32(v) => u64::from(v),
+        Default::UInt64(v) => v,
+        // `Zero` needs no mask; a bool or float default belongs to a different field
+        // type, and the caller chooses the accessor per type — reaching here means the
+        // generator was handed a schema it should not have accepted.
+        _ => return None,
+    };
+    Some(match width {
+        8 => format!("{}u8", u8::try_from(raw).unwrap_or(u8::MAX)),
+        16 => format!("{}u16", u16::try_from(raw).unwrap_or(u16::MAX)),
+        32 => format!("{}u32", u32::try_from(raw).unwrap_or(u32::MAX)),
+        _ => format!("{raw}u64"),
+    })
+}
+
+fn float_mask(default: crate::schema::Default, width: u32) -> Option<String> {
+    use crate::schema::Default;
+    match (default, width) {
+        (Default::Float32(v), 32) => Some(format!("{:#010x}u32", v.to_bits())),
+        (Default::Float64(v), 64) => Some(format!("{:#018x}u64", v.to_bits())),
+        // `Zero` and non-float defaults need no mask from this function.
+        _ => None,
+    }
+}
+
 /// Emits a getter that returns the raw list body for primitive elements.
 ///
 /// `wire::ListBody` is a plain description, not a view that knows how to index its
@@ -1346,25 +1432,53 @@ fn write_accessors(
     let offset = field.offset;
 
     match &field.ty {
-        Type::Int(width) => {
+        Type::Int(width) | Type::UInt(width) => {
             // `accessor` is the *runtime* method; `getter` is the generated method
             // name and must not be shadowed here, or every integer field would come
             // out named after its width instead of its schema name.
-            let (rust, accessor) = match width {
-                8 => ("u8", "get_u8"),
-                16 => ("u16", "get_u16"),
-                32 => ("u32", "get_u32"),
-                _ => ("u64", "get_u64"),
+            //
+            // Signedness decides the Rust type: a `Int8` field read as `u8` turns
+            // every negative value into a large positive one, and the XOR mask then
+            // applies to the wrong width.
+            let signed = matches!(&field.ty, Type::Int(_));
+            let (rust, accessor) = match (width, signed) {
+                (8, true) => ("i8", "get_u8"),
+                (16, true) => ("i16", "get_u16"),
+                (32, true) => ("i32", "get_u32"),
+                (_, true) => ("i64", "get_u64"),
+                (8, false) => ("u8", "get_u8"),
+                (16, false) => ("u16", "get_u16"),
+                (32, false) => ("u32", "get_u32"),
+                (_, false) => ("u64", "get_u64"),
             };
             let _ = writeln!(out, "        #[must_use]");
             let _ = writeln!(out, "        pub fn {getter}(self) -> {rust} {{");
-            let _ = writeln!(out, "            self.reader.{accessor}({offset})");
+            if let Some(mask) = int_mask(field.default, *width) {
+                // A nonzero default is stored XORed, so the plain read would report a
+                // value the schema never wrote. The XOR happens in the unsigned width
+                // the wire stores, so a signed field converts after masking; the
+                // parentheses are needed because `as` binds tighter than `^`.
+                if signed {
+                    let _ = writeln!(
+                        out,
+                        "            (self.reader.{accessor}({offset}) ^ {mask}) as {rust}"
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "            self.reader.{accessor}({offset}) ^ {mask}"
+                    );
+                }
+            } else {
+                let cast = if signed { format!(" as {rust}") } else { String::new() };
+                let _ = writeln!(out, "            self.reader.{accessor}({offset}){cast}");
+            }
             let _ = writeln!(out, "        }}");
         }
         Type::Bool => {
             // A field defaulting to `true` is stored inverted (`value XOR default`),
             // so reading the raw bit would report the opposite of what was written.
-            let accessor = if field.bool_default {
+            let accessor = if matches!(field.default, crate::schema::Default::Bool(true)) {
                 format!("get_bool_field_mask({offset}, true)")
             } else {
                 format!("get_bool_field({offset})")
@@ -1513,7 +1627,17 @@ fn write_accessors(
             };
             let _ = writeln!(out, "        #[must_use]");
             let _ = writeln!(out, "        pub fn {getter}(self) -> {rust} {{");
-            let _ = writeln!(out, "            self.reader.{accessor}({offset})");
+            match float_mask(field.default, *width) {
+                Some(mask) => {
+                    let _ = writeln!(
+                        out,
+                        "            self.reader.{accessor}_masked({offset}, {mask})"
+                    );
+                }
+                None => {
+                    let _ = writeln!(out, "            self.reader.{accessor}({offset})");
+                }
+            }
             let _ = writeln!(out, "        }}");
         }
         // `anyPointer` carries an unknown payload; expose the slot so callers can

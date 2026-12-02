@@ -136,6 +136,36 @@ impl<'m, 'a> StructReader<'m, 'a> {
         self.get_u16(field_index) ^ mask
     }
 
+    /// Reads an 8-bit data field with a default-value mask.
+    #[must_use]
+    pub fn get_u8_masked(&self, field_index: usize, mask: u8) -> u8 {
+        self.get_u8(field_index) ^ mask
+    }
+
+    /// Reads a 32-bit data field with a default-value mask.
+    #[must_use]
+    pub fn get_u32_masked(&self, field_index: usize, mask: u32) -> u32 {
+        self.get_u32(field_index) ^ mask
+    }
+
+    /// Reads a 64-bit data field with a default-value mask.
+    #[must_use]
+    pub fn get_u64_masked(&self, field_index: usize, mask: u64) -> u64 {
+        self.get_u64(field_index) ^ mask
+    }
+
+    /// Reads a 32-bit float data field, with a default-value mask applied to its bits.
+    #[must_use]
+    pub fn get_f32_masked(&self, field_index: usize, mask: u32) -> f32 {
+        f32::from_bits(self.get_u32(field_index) ^ mask)
+    }
+
+    /// Reads a 64-bit float data field, with a default-value mask applied to its bits.
+    #[must_use]
+    pub fn get_f64_masked(&self, field_index: usize, mask: u64) -> f64 {
+        f64::from_bits(self.get_u64(field_index) ^ mask)
+    }
+
     /// Reads a 32-bit float data field. Absent fields read as `0.0`.
     #[must_use]
     pub fn get_f32(&self, field_index: usize) -> f32 {
