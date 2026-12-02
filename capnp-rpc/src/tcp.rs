@@ -24,7 +24,7 @@
 //! So the loop selects between two futures: the next socket frame, and the next frame
 //! the connection wants to send. Whichever is ready first makes progress.
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use capnp::error::{Error, Result};
@@ -39,20 +39,28 @@ use crate::connection::Connection;
 /// a protocol that carries calls and returns.
 pub const WORD_LIMIT: usize = 16 * 1024 * 1024;
 
-/// An asynchronous RPC connection over a socket.
+/// An asynchronous RPC connection over any bidirectional stream.
 ///
-/// Reads frames from `stream` and writes whatever the connection produces, concurrently.
-/// One task drives one connection; the socket's own send and receive buffers provide the
-/// rest of the pipelining.
-pub struct TcpTransport {
+/// Reads frames from the stream and writes whatever the connection produces,
+/// concurrently. One task drives one connection; the stream's own buffering provides
+/// the rest of the pipelining.
+///
+/// ## Why it is generic
+///
+/// The protocol is a byte stream with its own framing, so a socket is not required:
+/// a test can drive two connections over an in-memory pipe and exercise the same code
+/// the network does. Binding the transport to `TcpStream` meant every test had to
+/// open a real port, which is why the framing tests lived in a module that Miri
+/// could not run.
+pub struct Transport<S> {
     connection: Connection,
     /// The read half. Separate from the write half so a read and a write can be
     /// pending at the same time; one `&mut self` cannot be borrowed twice, and
     /// `select!` cancelling a read would discard the bytes it had already consumed.
-    reader: tokio::io::ReadHalf<TcpStream>,
+    reader: tokio::io::ReadHalf<S>,
     /// The write half.
-    writer: tokio::io::WriteHalf<TcpStream>,
-    /// Bytes read from the socket but not yet consumed by a frame.
+    writer: tokio::io::WriteHalf<S>,
+    /// Bytes read from the stream but not yet consumed by a frame.
     ///
     /// One read can deliver several frames, and a frame boundary falls between
     /// arrivals rather than at the end of a read. Keeping the remainder here is what
@@ -60,19 +68,22 @@ pub struct TcpTransport {
     pending: Vec<u8>,
 }
 
-impl core::fmt::Debug for TcpTransport {
+/// A transport over a TCP socket. The name the examples and callers use.
+pub type TcpTransport = Transport<TcpStream>;
+
+impl<S: AsyncRead + AsyncWrite + Send + Unpin> core::fmt::Debug for Transport<S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("TcpTransport")
+        f.debug_struct("Transport")
             .field("connection", &self.connection)
             .finish_non_exhaustive()
     }
 }
 
-impl TcpTransport {
-    /// Wraps a socket and the connection that answers on it.
+impl<S: AsyncRead + AsyncWrite + Send + Unpin> Transport<S> {
+    /// Wraps a stream and the connection that answers on it.
     #[must_use]
-    pub fn new(connection: Connection, stream: TcpStream) -> Self {
-        // `split` needs the socket to be both readable and writable at once, which is
+    pub fn new(connection: Connection, stream: S) -> Self {
+        // `split` needs the stream to be both readable and writable at once, which is
         // exactly what the protocol needs.
         let (reader, writer) = tokio::io::split(stream);
         Self {
@@ -83,16 +94,9 @@ impl TcpTransport {
         }
     }
 
-    /// Waits for the socket to be readable or writable, for a caller that drives both
-    /// halves itself.
+    /// The read and write halves, for a caller that drives them itself.
     #[must_use]
-    pub fn into_parts(
-        self,
-    ) -> (
-        Connection,
-        tokio::io::ReadHalf<TcpStream>,
-        tokio::io::WriteHalf<TcpStream>,
-    ) {
+    pub fn into_parts(self) -> (Connection, tokio::io::ReadHalf<S>, tokio::io::WriteHalf<S>) {
         (self.connection, self.reader, self.writer)
     }
 
@@ -286,6 +290,154 @@ pub async fn listen(address: &str) -> Result<(TcpListener, std::net::SocketAddr)
         .local_addr()
         .map_err(|_| Error::BuildFailed("cannot read the bound address"))?;
     Ok((listener, bound))
+}
+
+/// Tests that need no operating system socket.
+///
+/// The transport is generic over any byte stream, so these run an in-memory pipe rather
+/// than binding a port: faster, order-independent, and the framing path is the same.
+///
+/// Excluded from Miri along with the socket tests. `tokio::io::duplex` itself needs no
+/// reactor, but `#[tokio::test]` builds a runtime just to poll one future, and that
+/// runtime's construction calls `kqueue` on macOS — an operation Miri reports as
+/// unsupported. A test that cannot start is worse than one that is absent, so the
+/// module is compiled out there and the byte-level framing tests in `capnp` cover what
+/// this would have checked.
+#[cfg(all(test, not(miri)))]
+mod in_memory {
+    use super::*;
+    use crate::connection::Connection;
+    use crate::wire;
+
+    /// A message with one data word, enough to prove a frame survives framing.
+    fn sample() -> Vec<u8> {
+        let builder = capnp::message::Builder::new_default();
+        let root = builder.init_root_struct(1, 0).unwrap();
+        root.set_u32(0, 0xabcd).unwrap();
+        builder.to_bytes().unwrap()
+    }
+
+    /// A frame written to a pipe is read back from the other end.
+    ///
+    /// This is the framing path without a socket: the staged read has to compute the
+    /// same length it does over TCP, and a byte boundary between frames has to be
+    /// preserved the same way.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_frame_survives_an_in_memory_pipe() {
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let message = sample();
+
+        let (mut left, mut right) = (
+            Transport::new(Connection::new(None), a),
+            Transport::new(Connection::new(None), b),
+        );
+        left.write_frame(&message).await.expect("write");
+        let read = right.read_frame().await.expect("read").expect("a frame");
+        assert_eq!(read, message, "the frame round-trips through the pipe");
+    }
+
+    /// Two frames written together are read one at a time.
+    ///
+    /// The frame boundary falls wherever the stream happens to split it, not at a read
+    /// boundary, so this is the case `pending` exists for.
+    #[tokio::test(flavor = "current_thread")]
+    async fn two_frames_in_one_write_stay_separate() {
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let (mut left, mut right) = (
+            Transport::new(Connection::new(None), a),
+            Transport::new(Connection::new(None), b),
+        );
+        let first = sample();
+        let second = sample();
+        let mut both = first.clone();
+        both.extend_from_slice(&second);
+        left.write_frame(&both).await.expect("write both");
+
+        assert_eq!(right.read_frame().await.unwrap().unwrap(), first);
+        assert_eq!(right.read_frame().await.unwrap().unwrap(), second);
+    }
+
+    /// A truncated frame is an error, not a clean end.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_truncated_frame_is_an_error() {
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let message = sample();
+        let (mut left, mut right) = (
+            Transport::new(Connection::new(None), a),
+            Transport::new(Connection::new(None), b),
+        );
+        // A complete segment table but only part of the body.
+        left.write_frame(&message[..BYTES_PER_WORD * 2])
+            .await
+            .expect("write partial");
+        drop(left);
+        assert!(right.read_frame().await.is_err());
+    }
+
+    /// An RPC round trip over a pipe: bootstrap, answer, finish.
+    ///
+    /// Both halves of the transport are driven as the socket loop would drive them,
+    /// which is what proves the generic stream carries the protocol and not just bytes.
+    ///
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_bootstrap_round_trip_over_a_pipe() {
+        /// Answers every call with a fixed value.
+        struct Answerer;
+
+        impl crate::Capability for Answerer {
+            fn id(&self) -> u64 {
+                1
+            }
+
+            fn call(
+                self: std::sync::Arc<Self>,
+                _interface_id: u64,
+                _method: u16,
+                _params: crate::Params,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = capnp::error::Result<crate::Results>>
+                        + Send
+                        + 'static,
+                >,
+            > {
+                Box::pin(async {
+                    let builder = capnp::message::Builder::new_default();
+                    builder.init_root_struct(0, 0)?;
+                    crate::Results::new(std::sync::Arc::new(builder.to_bytes()?))
+                })
+            }
+        }
+
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let mut server = Transport::new(Connection::new(Some(std::sync::Arc::new(Answerer))), a);
+        let mut client = Transport::new(Connection::new(None), b);
+
+        // `run` is the transport's own loop: it selects between reading and writing, so
+        // starting it is all the server side needs. It ends when the client closes.
+        let serving = tokio::spawn(async move { server.run().await });
+
+        let (question, request) = client.connection().start_bootstrap().unwrap();
+        client.write_frame(&request).await.unwrap();
+        let reply = client.read_frame().await.unwrap().expect("a return");
+        assert_eq!(
+            wire::Frame::parse(std::sync::Arc::new(reply.clone()))
+                .unwrap()
+                .kind(),
+            wire::MessageKind::Return
+        );
+        let finishes = client.connection().handle(&reply).await.unwrap();
+        for finish in &finishes {
+            client.write_frame(finish).await.unwrap();
+        }
+        // The server's loop ends when this end closes, so it has to go first.
+        drop(client);
+        serving
+            .await
+            .expect("the server task did not panic")
+            .expect("the server loop ended cleanly");
+        assert_eq!(question, 0, "the bootstrap question was first");
+    }
 }
 
 #[cfg(all(test, not(miri)))]

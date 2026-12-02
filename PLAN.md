@@ -943,7 +943,7 @@ RPC 层，从不进入 `capnp`。
 | descriptor 方向 | ✅ | `CapSlot` 区分 `senderHosted`/`receiverHosted`/`receiverAnswer`/`none`，两侧 id 空间不混用 |
 | 方法返回 capability | ✅ | 结果根的 capability 被导出，`capTable` 描述它，调用方可继续调用 |
 | **与上游 C++ 实现互通** | ✅ | 双向：C++ 客户端调 Rust 服务端、Rust 客户端调 C++ 服务端，均返回 `Hello, Rust!` |
-| TCP 传输（无压缩帧） | ✅ | tokio 异步；socket 拆成读/写两半，`select!` 同时推进读帧与出站帧 |
+| 传输（无压缩帧） | ✅ | tokio 异步；泛型 `Transport<S: AsyncRead + AsyncWrite>`，`TcpTransport` 是其别名；`select!` 同时推进读帧与出站帧 |
 | `capnpc-rust` 插件 | ✅ | `capnp compile -orust:dir` 直接可用，真跑 `capnp` 的回归测试 |
 | codegen 的 Builder | ✅ | setter / init / union 选择；客户端可由 schema 驱动构造请求 |
 | codegen 的 interface | ✅ | 生成 `Client`（方法构造 Call、`take_*` 解析 Return）与 `Server`/`ServerDispatch`（async trait、按 ordinal + interface id 分派）；参数含 capability 的方法额外生成 `_with_caps` |
@@ -1000,7 +1000,8 @@ RPC 特有的，而是任何 schema 都会遇到：
 tokio 的 I/O reactor（macOS 上报 `kqueue` 为不可用的外部函数）。因此那两个测试模块在
 Miri 下按 `cfg(all(test, not(miri)))` 编译排除，而不是逐个加 `ignore`——前者会让整个
 模块悄悄消失，后者至少每条都报「ignored」。字节层面的逻辑（framing、表、wire 构造）
-都在不需要 runtime 的测试里，Miri 仍然覆盖它们。
+都在不需要 runtime 的测试里，Miri 仍然覆盖它们。注意 `#[tokio::test]` 本身就会构造
+runtime（调用 `kqueue`），所以哪怕测试体只做纯流操作，Miri 下也跑不了。
 
 ## 12. P9 — 稳定化
 
