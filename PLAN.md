@@ -20,7 +20,7 @@
 | 读侧 `Send + Sync` | 编译期断言覆盖全部公开读句柄；多线程共享读有测试 |
 | 零拷贝读取 | text / data / u8 list 直接返回 segment 切片，不分配 |
 | wire 格式互通 | **与 C++ 官方向两个方向都跑通** `Hello, Rust!`；8 个 C++ 布局字节级对照测试 |
-| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 96 个测试） |
+| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 102 个测试） |
 | RPC | level 1 完整，含 `Resolve`/`senderPromise`、pipelining、双向 capability、参数回调、tail call |
 | 代码生成 | reader / builder / client / server + `capnp` 插件 + `generated_code!` 宏，真实 schema 全绿 |
 | `no_std` | `no_std + alloc` 与纯 `no_alloc` 读侧两条轨道都通过 |
@@ -1346,6 +1346,41 @@ let describing = if describing.kind() == Kind::Far {
 **验证**：收敛后一处变异即可命中所有调用方（此前需要分开变异两处）。两条计费路径各自的
 变异仍分别被测试抓到——`a_bare_struct_charges_exactly_its_own_words`（字段路径）与
 `copying_an_object_as_a_root_charges_the_same`（根路径）。
+
+### 11.6.12 反向检查（第四轮）：列表视图与分帧
+
+这轮转向还没被变异测试碰过的纯逻辑模块。按「行数 / 单元测试数」筛，`struct_list.rs`
+最可疑：84 行、**零**单元测试，行为只经由生成代码间接验证。
+
+| 还原 | 结果 |
+|---|---|
+| `struct_list` 接受任意元素尺寸 | 起初漏抓，补测试后 CAUGHT |
+| `struct_list` 允许非整字的 data 段 | 起初漏抓，补测试后 CAUGHT |
+| `struct_list` 不按元素形状计费 | 起初漏抓，补测试后 CAUGHT |
+| `struct_list` 把 data bits 按 32 而非 64 折算 | 起初漏抓，补测试后 CAUGHT |
+| `primitive_list` 的 `Bit` 匹配臂 | **不可达**（等价变异） |
+| `primitive_list` 的 `Pointer` 匹配臂 | **不可达**（等价变异） |
+| `serialize` 的段数上限 | CAUGHT |
+| `serialize` 的 `table_tail_words` off-by-one | 起初漏抓，补测试后 CAUGHT |
+
+**`struct_list` 四项全漏**。它被生成的 `child_list::Reader` 包着，任何测试都只是「字段
+读回来对不对」，而这四条规则（元素尺寸、整字校验、计费、位宽折算）没有一条会改变那种
+往返结果——除非恰好构造出违反它们的消息。补了 5 个直接测试。
+
+**`table_tail_words` 值得单说**：它有三个**跨 crate** 调用者（`capnp-futures` 与
+`capnp-rpc` 都靠它读多段帧），但本 crate 的测试自己手算表长而从不调用它。off-by-one
+会让所有异步读取多取或少取一个 word。补了直接断言各段数。
+
+**`primitive_list` 的两个臂是死代码，不是漏测**。`Primitive` 的八个实现只映射
+`Byte` / `TwoBytes` / `FourBytes` / `EightBytes`，所以 `superset_check` 的 `Bit` 与
+`Pointer` 臂永远到不了。同时发现原有一条测试名叫 `bit_list_is_not_primitive_addressable`，
+但它实际测的是**宽度比较**而非那个 `Bit` 臂——名字暗示了并不存在的覆盖。改名为
+`a_bit_list_does_not_satisfy_a_byte_expectation` 并在注释里写明原因。这两条臂保留，
+因为 `Reader::new` 是公开的，加一个 `bool: Primitive` 就会让 `Bit` 臂活起来。
+
+**`segment_count` 的 `wrapping_add` 是等价变异**：`u32::MAX` 用 `wrapping` 回绕成 0
+被 `count == 0` 拒绝，用 `saturating` 得 `u32::MAX` 被上限拒绝——两条路都拒绝，
+选哪个都不影响可观测行为。
 
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 

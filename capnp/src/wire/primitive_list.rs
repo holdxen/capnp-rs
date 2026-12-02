@@ -137,6 +137,13 @@ fn superset_check(actual: ListBody, expected: ElementSize) -> Result<()> {
         return Ok(());
     }
     match expected {
+        // Neither arm below can be reached today: every `Primitive` implementation
+        // declares one of Byte / TwoBytes / FourBytes / EightBytes, so `expected` is
+        // never Bit or Pointer. They are kept because `superset_check` is reached from
+        // the public `Reader::new`, and adding `bool: Primitive` (the obvious next one)
+        // would make the Bit arm live. A mutation sweep reports both as uncaught for
+        // exactly this reason — they are unreachable, not untested.
+        //
         // Bits are packed differently from anything else; no reinterpretation.
         Bit => Err(Error::NotAList),
         Pointer => {
@@ -266,7 +273,10 @@ mod tests {
     }
 
     #[test]
-    fn bit_list_is_not_primitive_addressable() {
+    fn a_bit_list_does_not_satisfy_a_byte_expectation() {
+        // Note: this exercises the width comparison, not `superset_check`'s `Bit` arm —
+        // no `Primitive` type declares `ElementSize::Bit`, so that arm cannot be reached.
+        // The name says what it observes instead of implying coverage it does not have.
         let bytes = byte_list_message();
         let msg = crate::message::Reader::new(&bytes).unwrap();
         let list = ListBody {

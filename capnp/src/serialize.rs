@@ -190,6 +190,24 @@ mod tests {
     }
 
     /// A segment count beyond the limit is rejected before any sizing.
+    /// The number of table words after the first, for each segment count.
+    ///
+    /// `computed_length_matches_what_the_reader_consumes` computes this value itself
+    /// rather than calling this function, so the function had no test — despite three
+    /// callers outside this crate (`capnp-futures` and `capnp-rpc` read multi-segment
+    /// frames through it). Off by one here would make every async reader take a word
+    /// too many or too few from the table.
+    #[test]
+    fn table_tail_words_covers_the_extra_segments() {
+        // The first 4 bytes of the table hold segment 0's size; the rest are the
+        // remaining sizes, two per word, rounded up.
+        assert_eq!(table_tail_words(1), 0, "a single segment needs no tail");
+        assert_eq!(table_tail_words(2), 1, "one extra size, still one word");
+        assert_eq!(table_tail_words(3), 1, "two extra sizes share a word");
+        assert_eq!(table_tail_words(4), 2, "three extra sizes need a second word");
+        assert_eq!(table_tail_words(5), 2, "four extra sizes fill two words");
+    }
+
     #[test]
     fn an_out_of_range_segment_count_is_rejected() {
         let mut first = [0u8; BYTES_PER_WORD];
