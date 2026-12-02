@@ -6,7 +6,7 @@
 
 use crate::error::{Error, Result};
 use crate::message::{Budget, Reader};
-use crate::wire::{self, BYTES_PER_WORD, Pointer, StructBody};
+use crate::wire::{self, BYTES_PER_WORD, Kind, Pointer, StructBody};
 
 /// A handle to a struct: a borrowed message plus a resolved body location.
 ///
@@ -217,6 +217,31 @@ impl<'m, 'a> StructReader<'m, 'a> {
             return Ok(None);
         }
         Ok(Some((self.body.segment_id, ptr_word)))
+    }
+
+    /// Reads pointer field `i` as a capability pointer, returning its table index.
+    ///
+    /// A capability is not data: the pointer holds only an index into the message's
+    /// capability table, and resolving that index to a callable object is the RPC
+    /// layer's job. Stopping at the index keeps this crate independent of how
+    /// capabilities are implemented.
+    ///
+    /// # Errors
+    /// - [`Error::NotACapability`] when the pointer is present but not a capability.
+    /// - [`Error::OutOfBounds`] when the pointer word does not exist.
+    pub fn get_capability(&self, i: usize) -> Result<u32> {
+        let Some(ptr_word) = self.body.pointer_word(i) else {
+            return Ok(0);
+        };
+        let ptr = Pointer::decode(self.msg.word(self.body.segment_id, ptr_word)?);
+        match ptr.kind() {
+            Kind::Other => Ok(ptr.cap_index()),
+            // A null pointer is the default value of an absent capability. The
+            // canonical "no capability" descriptor is also index 0, so both read
+            // as the same thing.
+            _ if ptr.is_null() => Ok(0),
+            _ => Err(Error::NotACapability),
+        }
     }
 
     /// Follows pointer field `i` as text, returning the bytes without the NUL

@@ -80,6 +80,12 @@ impl Pointer {
         (lower as u64) | ((upper as u64) << 32)
     }
 
+    /// The pointer's wire word.
+    #[must_use]
+    pub const fn to_word(self) -> u64 {
+        Self::encode(self.lower, self.upper)
+    }
+
     /// The pointer's kind.
     #[must_use]
     pub const fn kind(self) -> Kind {
@@ -121,6 +127,27 @@ impl Pointer {
     #[must_use]
     pub const fn far_segment(self) -> u32 {
         self.upper
+    }
+
+    /// Index into the message's capability table, for [`Kind::Other`].
+    ///
+    /// A capability pointer carries no location: its high half is an index into the
+    /// table that travels with the message, and the low half holds only the kind
+    /// bits. This index is what the RPC layer later resolves to a callable object.
+    #[must_use]
+    pub const fn cap_index(self) -> u32 {
+        self.upper
+    }
+
+    /// Encodes a capability pointer for `index`.
+    ///
+    /// The low half is the kind bits alone; a non-null capability has no offset.
+    #[must_use]
+    pub const fn capability(index: u32) -> Self {
+        Self {
+            lower: Kind::Other as u32,
+            upper: index,
+        }
     }
 
     /// Data-section word count, for [`Kind::Struct`].

@@ -20,6 +20,22 @@ pub enum Error {
     NotAText,
     /// A pointer was followed expecting a list, but had a different kind.
     NotAList,
+    /// A pointer was followed expecting a capability, but had a different kind.
+    ///
+    /// Capabilities are not values: this crate reads and writes only their index
+    /// into the peer's capability table. Resolving that index to a callable object
+    /// belongs to `capnp-rpc`, so a wrong kind here is a malformed message rather
+    /// than something that can be defaulted away.
+    NotACapability,
+    /// A message containing a capability pointer cannot be canonicalized.
+    ///
+    /// Canonical form exists so two messages can be compared byte for byte, and a
+    /// capability pointer holds only a table index — the same index means different
+    /// objects on different connections. There is therefore no message-independent
+    /// canonical form for one, and producing bytes that claimed to be canonical
+    /// would be a lie. Callers that need to carry capabilities must keep the
+    /// original bytes instead.
+    CapabilityHasNoCanonicalForm,
     /// The traversal exceeded the configured nesting limit.
     NestingLimitExceeded,
     /// A builder operation could not be completed.
@@ -38,6 +54,10 @@ impl fmt::Display for Error {
             Self::NotAStruct => f.write_str("expected a struct pointer"),
             Self::NotAText => f.write_str("expected a text pointer"),
             Self::NotAList => f.write_str("expected a list pointer"),
+            Self::NotACapability => f.write_str("expected a capability pointer"),
+            Self::CapabilityHasNoCanonicalForm => {
+                f.write_str("a message containing a capability has no canonical form")
+            }
             Self::NestingLimitExceeded => f.write_str("nesting limit exceeded"),
             Self::BuildFailed(what) => write!(f, "build failed: {what}"),
             Self::LimitExceeded => f.write_str("traversal limit exceeded"),

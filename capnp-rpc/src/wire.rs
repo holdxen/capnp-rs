@@ -17,8 +17,11 @@ use capnp::wire::ListBody;
 /// The generated bindings for `rpc.capnp`.
 ///
 /// Generated output carries no doc comments; the lints are relaxed here rather than in
-/// the generator, so hand-written crates keep the strict defaults.
+/// the generator, so hand-written crates keep the strict defaults. `pedantic` is
+/// included because the workspace raises it to `warn` and generated code is not
+/// written by hand to satisfy it (`elidable_lifetime_names` fires on every module).
 #[allow(clippy::all)]
+#[allow(clippy::pedantic)]
 #[allow(dead_code)] // the state machine will use the parts this layer does not yet
 #[allow(missing_docs)]
 pub mod rpc_capnp {
@@ -271,6 +274,18 @@ mod tests {
     #[test]
     fn frame_rejects_non_messages() {
         assert!(Frame::parse(Arc::new(Vec::new())).is_err());
+    }
+
+    /// Probe: can generated single-lifetime readers be built from a real message?
+    #[test]
+    fn generated_readers_accept_a_real_frame() {
+        let bytes = encode_kind(MessageKind::Bootstrap, 1).expect("encode");
+        let frame = Frame::parse(bytes).expect("parse");
+        let reader = frame.reader().expect("reader");
+        let mut budget = Budget::new(64);
+        let root = reader.root(&mut budget).expect("root");
+        let msg = rpc_capnp::message::Reader { reader: root };
+        assert_eq!(msg.which_raw(), 8);
     }
 
     #[test]

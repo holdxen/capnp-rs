@@ -420,6 +420,20 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
             .map_err(|_| Error::OutOfBounds)
     }
 
+    /// Writes pointer field `i` as a capability pointer holding `index`.
+    ///
+    /// As on the read side, the builder does not own a capability table: it writes
+    /// the index the caller has already assigned, and the RPC layer keeps the table
+    /// that makes the index meaningful.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field index is out of range.
+    pub fn set_capability(&self, i: usize, index: u32) -> Result<()> {
+        let ptr_word = self.pointer_word(i).ok_or(Error::OutOfBounds)?;
+        self.arena
+            .write_word(self.segment_id, ptr_word, Pointer::capability(index).to_word())
+    }
+
     /// Marks pointer field `i` as null, releasing nothing (the words stay allocated).
     ///
     /// # Errors

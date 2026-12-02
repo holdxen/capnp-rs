@@ -11,9 +11,11 @@
 //!
 //! ## Scope
 //!
-//! Structs, text, data, and struct/primitive lists are supported. Capability
-//! pointers are rejected rather than silently dropped, because the capability table
-//! arrives with P8.
+//! Structs, text, data, and struct/primitive lists are supported. A message
+//! containing a capability pointer is rejected rather than copied: canonical form
+//! is a message-independent byte image, while a capability is a table index whose
+//! meaning is per-connection (upstream reaches the same conclusion with
+//! `CannotCreateACanonicalMessageWithACapability`).
 
 use alloc::vec::Vec;
 
@@ -29,8 +31,9 @@ use crate::wire::{BYTES_PER_WORD, ElementSize, Kind, Pointer, StructBody};
 /// # Errors
 /// - [`Error::OutOfBounds`] when the source message is malformed.
 /// - [`Error::NotAStruct`] when the root is not a struct pointer.
-/// - [`Error::BuildFailed`] when a capability pointer is present (not yet
-///   representable) or the destination cannot place an object.
+/// - [`Error::CapabilityHasNoCanonicalForm`] when the message contains a
+///   capability pointer.
+/// - [`Error::BuildFailed`] when the destination cannot place an object.
 pub fn canonicalize(reader: &Reader<'_>) -> Result<Vec<u8>> {
     let root = Pointer::decode(reader.word(0, 0)?);
 
@@ -117,6 +120,15 @@ fn copy_pointer(
     dst: StructBuilder<'_>,
     field: usize,
 ) -> Result<()> {
+    // A capability pointer must be rejected *before* `follow`: that function
+    // resolves object locations and correctly refuses the non-positional kinds.
+    // Canonical form is a message-independent byte image, and a capability is a
+    // table index whose meaning is per-connection, so such a message has none.
+    let raw = Pointer::decode(reader.word(segment_id, ptr_word)?);
+    if raw.kind() == Kind::Other {
+        return Err(Error::CapabilityHasNoCanonicalForm);
+    }
+
     // Resolve any far indirection: `follow` yields the body location and the word
     // holding the describing pointer.
     let target = crate::wire::follow(reader, segment_id, ptr_word)?;
@@ -145,9 +157,10 @@ fn copy_pointer(
             }
         }
         Kind::Other => {
-            return Err(Error::BuildFailed(
-                "capability pointers cannot be canonicalized yet",
-            ));
+            // Unreachable: capability pointers are rejected above, before `follow`.
+            // Spelled out rather than wildcarded so a future pointer kind cannot
+            // silently fall through.
+            return Err(Error::CapabilityHasNoCanonicalForm);
         }
         Kind::Far => return Err(Error::OutOfBounds),
     }

@@ -393,3 +393,65 @@ fn packed_zero_run_layout_is_canonical() {
     let back = serialize_packed::read_message_bytes(&packed, usize::MAX).unwrap();
     assert_eq!(back, unpacked);
 }
+
+/// A capability pointer round-trips as a table index, and canonicalization refuses
+/// it rather than producing bytes that merely look canonical.
+///
+/// The runtime knows nothing about capability tables: a pointer holds only an index.
+/// Canonical form, by contrast, is a message-independent byte image, and the same
+/// index names different objects on different connections -- so there is no canonical
+/// form to produce. This test pins both halves of that contract, since the RPC layer
+/// relies on the read path and must never attempt to canonicalize a capability.
+#[test]
+fn capability_pointer_roundtrips_and_is_not_canonicalizable() {
+    use capnp::message::canonical::canonicalize;
+
+    let builder = Builder::new_default();
+    let root = builder.init_root_struct(0, 2).unwrap();
+    root.set_capability(0, 5).unwrap();
+    root.set_capability(1, 0).unwrap();
+    let bytes = builder.to_bytes().unwrap();
+
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(64);
+    let root = reader.root(&mut budget).unwrap();
+    assert_eq!(root.get_capability(0).unwrap(), 5);
+    assert_eq!(root.get_capability(1).unwrap(), 0, "index 0 is preserved");
+
+    assert_eq!(
+        canonicalize(&reader).unwrap_err(),
+        Error::CapabilityHasNoCanonicalForm,
+        "a capability index has no connection-independent byte image"
+    );
+}
+
+/// A pointer slot holding a struct where a capability is expected is malformed, not
+/// silently read as index 0: the RPC layer must be able to tell the difference.
+#[test]
+fn non_capability_pointer_is_rejected() {
+    let builder = Builder::new_default();
+    let root = builder.init_root_struct(0, 1).unwrap();
+    root.init_struct(0, 1, 0).unwrap();
+    let bytes = builder.to_bytes().unwrap();
+
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(64);
+    let root = reader.root(&mut budget).unwrap();
+    assert_eq!(
+        root.get_capability(0).unwrap_err(),
+        Error::NotACapability
+    );
+}
+
+/// An absent pointer slot reads as capability index 0 rather than an error.
+#[test]
+fn absent_capability_reads_as_index_zero() {
+    let builder = Builder::new_default();
+    builder.init_root_struct(0, 0).unwrap();
+    let bytes = builder.to_bytes().unwrap();
+
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(64);
+    let root = reader.root(&mut budget).unwrap();
+    assert_eq!(root.get_capability(3).unwrap(), 0, "no slot at all");
+}
