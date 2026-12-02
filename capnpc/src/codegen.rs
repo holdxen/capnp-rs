@@ -465,6 +465,123 @@ fn write_interface(
     }
 
     let _ = writeln!(out, "    }}");
+    write_server(out, node, path, modules)?;
+    Ok(())
+}
+
+/// Emits the server side of an interface.
+///
+/// ## What the split buys
+///
+/// The trait has one method per schema method, taking the params message and returning
+/// the results message. That is the smallest honest interface: an implementation never
+/// sees a method ordinal, a `Call` envelope or a question id, because those are the
+/// protocol's business rather than the application's.
+///
+/// The dispatcher turns a protocol `Capability::call` into the trait method by matching
+/// the ordinal the peer sent. It is generated rather than hand-written for the same
+/// reason the client is: the ordinal-to-method mapping is part of the schema.
+#[allow(clippy::unnecessary_wraps)] // matches the other emitters' uniform shape
+fn write_server(
+    out: &mut String,
+    node: &Node,
+    path: &[String],
+    modules: &[(u64, String)],
+) -> Result<(), Error> {
+    let _ = writeln!(out, "\n    /// The service side of this interface.");
+    let _ = writeln!(out, "    ///");
+    let _ = writeln!(out, "    /// An implementation sees only its own parameters and results: no ordinals,");
+    let _ = writeln!(out, "    /// no envelopes, no question ids.");
+    let _ = writeln!(
+        out,
+        "    pub trait Server: Send + Sync + 'static {{"
+    );
+    for method in &node.methods {
+        let name = escape_keyword(&to_snake_case(&method.name));
+        let _ = writeln!(out, "        /// Handles `{}`.", method.name);
+        let _ = writeln!(out, "        ///");
+        let _ = writeln!(
+            out,
+            "        /// `params` is the caller's parameter message; the returned message must"
+        );
+        let _ = writeln!(out, "        /// carry this method's results as its root.");
+        let _ = writeln!(out, "        ///");
+        let _ = writeln!(out, "        /// # Errors");
+        let _ = writeln!(out, "        /// Returning an error becomes an exception `Return`, so the");
+        let _ = writeln!(out, "        /// caller sees the message instead of waiting forever.");
+        let _ = writeln!(
+            out,
+            "        fn {name}(&self, params: ::capnp_rpc::Params) -> \
+             ::capnp::error::Result<::capnp_rpc::Results>;"
+        );
+    }
+    let _ = writeln!(out, "    }}\n");
+
+    // The dispatcher owns the implementation and forwards by ordinal.
+    let _ = writeln!(out, "    /// Dispatches protocol calls to a [`Server`].");
+    let _ = writeln!(out, "    pub struct ServerDispatch<S> {{");
+    let _ = writeln!(out, "        /// The implementation receiving the calls.");
+    let _ = writeln!(out, "        pub server: ::std::sync::Arc<S>,");
+    let _ = writeln!(out, "        /// This capability's id within the connection.");
+    let _ = writeln!(out, "        pub id: u64,");
+    let _ = writeln!(out, "    }}\n");
+    let _ = writeln!(
+        out,
+        "    impl<S: Server> ServerDispatch<S> {{"
+    );
+    let _ = writeln!(out, "        /// A dispatcher for `server`, reporting `id` to the connection.");
+    let _ = writeln!(out, "        #[must_use]");
+    let _ = writeln!(
+        out,
+        "        pub fn new(server: ::std::sync::Arc<S>, id: u64) -> Self {{"
+    );
+    let _ = writeln!(out, "            Self {{ server, id }}");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}\n");
+    let _ = writeln!(
+        out,
+        "    impl<S: Server> ::capnp_rpc::Capability for ServerDispatch<S> {{"
+    );
+    let _ = writeln!(out, "        fn id(&self) -> u64 {{");
+    let _ = writeln!(out, "            self.id");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "        /// Matches the ordinal the peer sent, so a method number the");
+    let _ = writeln!(out, "        /// schema does not declare is an exception rather than a panic.");
+    let _ = writeln!(out, "        fn call(");
+    let _ = writeln!(out, "            self: ::std::sync::Arc<Self>,");
+    let _ = writeln!(out, "            method: u16,");
+    let _ = writeln!(out, "            params: ::capnp_rpc::Params,");
+    let _ = writeln!(out, "        ) -> ::std::pin::Pin<");
+    let _ = writeln!(out, "            Box<");
+    let _ = writeln!(out, "                dyn ::core::future::Future<");
+    let _ = writeln!(out, "                    Output = ::capnp::error::Result<::capnp_rpc::Results>, ");
+    let _ = writeln!(out, "                > + Send + 'static,");
+    let _ = writeln!(out, "            >,");
+    let _ = writeln!(out, "        > {{");
+    let _ = writeln!(out, "            Box::pin(async move {{");
+    let _ = writeln!(out, "                let server = self.server.clone();");
+    let _ = writeln!(
+        out,
+        "                match method {{"
+    );
+    for method in &node.methods {
+        let name = escape_keyword(&to_snake_case(&method.name));
+        let _ = writeln!(
+            out,
+            "                    {} => <S as Server>::{name}(&*server, params),",
+            method.ordinal
+        );
+    }
+    let _ = writeln!(
+        out,
+        "                    _ => Err(::capnp::error::Error::BuildFailed(\"unknown method\")),"
+    );
+    let _ = writeln!(out, "                }}");
+    let _ = writeln!(out, "            }})");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+    let _ = &path;
+    let _ = &modules;
     Ok(())
 }
 

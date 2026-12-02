@@ -45,6 +45,65 @@ pub mod hello_world {
             self.cap.take_return(frame)
         }
     }
+
+    /// The service side of this interface.
+    ///
+    /// An implementation sees only its own parameters and results: no ordinals,
+    /// no envelopes, no question ids.
+    pub trait Server: Send + Sync + 'static {
+        /// Handles `sayHello`.
+        ///
+        /// `params` is the caller's parameter message; the returned message must
+        /// carry this method's results as its root.
+        ///
+        /// # Errors
+        /// Returning an error becomes an exception `Return`, so the
+        /// caller sees the message instead of waiting forever.
+        fn say_hello(&self, params: ::capnp_rpc::Params) -> ::capnp::error::Result<::capnp_rpc::Results>;
+    }
+
+    /// Dispatches protocol calls to a [`Server`].
+    pub struct ServerDispatch<S> {
+        /// The implementation receiving the calls.
+        pub server: ::std::sync::Arc<S>,
+        /// This capability's id within the connection.
+        pub id: u64,
+    }
+
+    impl<S: Server> ServerDispatch<S> {
+        /// A dispatcher for `server`, reporting `id` to the connection.
+        #[must_use]
+        pub fn new(server: ::std::sync::Arc<S>, id: u64) -> Self {
+            Self { server, id }
+        }
+    }
+
+    impl<S: Server> ::capnp_rpc::Capability for ServerDispatch<S> {
+        fn id(&self) -> u64 {
+            self.id
+        }
+        /// Matches the ordinal the peer sent, so a method number the
+        /// schema does not declare is an exception rather than a panic.
+        fn call(
+            self: ::std::sync::Arc<Self>,
+            method: u16,
+            params: ::capnp_rpc::Params,
+        ) -> ::std::pin::Pin<
+            Box<
+                dyn ::core::future::Future<
+                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
+                > + Send + 'static,
+            >,
+        > {
+            Box::pin(async move {
+                let server = self.server.clone();
+                match method {
+                    0 => <S as Server>::say_hello(&*server, params),
+                    _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
+                }
+            })
+        }
+    }
     pub mod hello_request {
     #[derive(Clone, Copy, Debug)]
     pub struct Reader<'a> {

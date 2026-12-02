@@ -100,4 +100,20 @@ interface Greeting {
         source.contains("pub fn take_greet("),
         "and so must the return interpreter"
     );
+
+    // The server side is generated from the same schema: a trait with one method per
+    // method, plus a dispatcher mapping the peer's ordinal to it. Hand-writing that
+    // mapping is where an off-by-one ordinal becomes an "unknown method" at runtime.
+    assert!(
+        source.contains("pub trait Server"),
+        "interfaces must generate a server trait"
+    );
+    assert!(
+        source.contains("pub struct ServerDispatch"),
+        "and a dispatcher"
+    );
+    assert!(
+        source.contains("<S as Server>::greet"),
+        "the dispatcher must map ordinals to trait methods"
+    );
 }

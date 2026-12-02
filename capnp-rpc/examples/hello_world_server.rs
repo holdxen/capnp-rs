@@ -8,20 +8,18 @@
 //!
 //! `schema/hello_world_capnp.rs` is what `capnp compile -orust:` produced for
 //! `schema/hello_world.capnp`, run through this crate's own plugin. Using it here is the
-//! point of the example: the accessors below are generated, so the `group` levels and
-//! pointer slots come from the compiler rather than from a hand-written guess. The
-//! hand-written version had the reply's group level wrong, which only appeared against
-//! the reference implementation.
+//! point of the example: the `Server` trait, its dispatcher and the parameter readers all
+//! come from the compiler, so no method ordinal or pointer slot is a hand-written guess.
+//! The hand-written version had the reply's group level wrong, which only appeared
+//! against the reference implementation.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use capnp::error::{Error, Result};
 use capnp::message::Budget;
 use capnp_rpc::connection::Connection;
 use capnp_rpc::tcp::TcpTransport;
-use capnp_rpc::{Capability, Params, Results};
+use capnp_rpc::{Params, Results};
 
 #[allow(clippy::all, clippy::pedantic, dead_code, missing_docs)]
 mod hello_world_capnp {
@@ -31,40 +29,28 @@ mod hello_world_capnp {
 }
 
 /// Answers `sayHello` by greeting the caller by name.
+///
+/// The implementation writes only business logic: the generated dispatcher decides
+/// which method the peer called and the generated readers carry the parameter shape.
 struct HelloWorld;
 
-impl Capability for HelloWorld {
-    fn id(&self) -> u64 {
-        0x9663_f4dd_604a_fa35
-    }
+impl hello_world_capnp::hello_world::Server for HelloWorld {
+    fn say_hello(&self, params: Params) -> Result<Results> {
+        // `params`' root is `SayHelloParams`, which is what the generated reader expects.
+        let reader = params.reader()?;
+        let mut budget = Budget::new(1 << 20);
+        let root = reader.root(&mut budget)?;
+        let say_hello =
+            hello_world_capnp::hello_world::say_hello_params::Reader { reader: root };
+        let name = read_name(say_hello, &mut budget)?;
 
-    fn call(
-        self: Arc<Self>,
-        method: u16,
-        params: Params,
-    ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
-        Box::pin(async move {
-            if method != 0 {
-                return Err(Error::BuildFailed("unknown method"));
-            }
-
-            // `Params` content is the method's parameter struct, copied out of the frame
-            // by the connection, so its root is what the generated reader expects.
-            let reader = params.reader()?;
-            let mut budget = Budget::new(1 << 20);
-            let root = reader.root(&mut budget)?;
-            let say_hello = hello_world_capnp::hello_world::say_hello_params::Reader { reader: root };
-            let name = read_name(say_hello, &mut budget)?;
-
-            // The reply is `SayHelloResults`, whose `reply` field is a group: the
-            // generated shape is one pointer slot holding `HelloReply`.
-            let builder = capnp::message::Builder::new_default();
-            let results = builder.init_root_struct(0, 1)?;
-            let reply = results.init_struct(0, 0, 1)?;
-            let message = format!("Hello, {name}!");
-            reply.set_text(0, &message)?;
-            Results::new(Arc::new(builder.to_bytes()?))
-        })
+        // `SayHelloResults.reply` is a group, so the results root holds a pointer to
+        // `HelloReply`; the generated builder would express the same shape.
+        let builder = capnp::message::Builder::new_default();
+        let results = builder.init_root_struct(0, 1)?;
+        let reply = results.init_struct(0, 0, 1)?;
+        reply.set_text(0, &format!("Hello, {name}!"))?;
+        Results::new(Arc::new(builder.to_bytes()?))
     }
 }
 
@@ -102,7 +88,11 @@ fn main() -> Result<()> {
         let Ok(stream) = stream else {
             continue;
         };
-        let connection = Connection::new(Some(Arc::new(HelloWorld)));
+        let hello = Arc::new(hello_world_capnp::hello_world::ServerDispatch::new(
+            Arc::new(HelloWorld),
+            0x9663_f4dd_604a_fa35,
+        ));
+        let connection = Connection::new(Some(hello));
         let mut transport = TcpTransport::new(connection, stream);
         // One connection per thread: the blocking transport's natural unit of work.
         std::thread::spawn(move || {
