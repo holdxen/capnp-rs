@@ -487,11 +487,37 @@ pub fn unimplemented_frame(original: &[u8]) -> Result<Arc<Vec<u8>>> {
 /// only means something relative to the message holding it, which is why this copies
 /// rather than forwarding the bytes.
 ///
+/// `exports` supplies one export id per entry in `cap_table`, in order. The payload's
+/// `capTable` then describes them as `senderHosted`, and the copied content's
+/// capability indices address those slots. Sending a capability index without this
+/// table would give the peer a number it cannot resolve.
+///
 /// # Errors
 /// - Propagates parse errors when `results` is not a message.
 /// - [`Error::LimitExceeded`] when the copy exceeds the traversal budget.
-pub fn results_return(question_id: u32, results: &[u8]) -> Result<Arc<Vec<u8>>> {
+/// - [`Error::BuildFailed`] when `exports` and the payload's capability indices
+///   disagree: a mismatch means the peer would resolve a capability to the wrong
+///   object, so it is refused rather than emitted.
+pub fn results_return(
+    question_id: u32,
+    results: &[u8],
+    exports: &[u32],
+) -> Result<Arc<Vec<u8>>> {
     let src = capnp::message::Reader::new(results)?;
+
+    // Every capability index the content uses must have a table entry, or the peer
+    // would read a slot that is not there. Collecting them first makes the count
+    // check possible before anything is written.
+    let max_index = max_capability_index(&src)?;
+    if let Some(used) = max_index {
+        let needed = usize::try_from(used).map_err(|_| Error::BuildFailed("index too large"))? + 1;
+        if exports.len() < needed {
+            return Err(Error::BuildFailed(
+                "results use a capability the payload does not describe",
+            ));
+        }
+    }
+
     let builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
@@ -506,9 +532,58 @@ pub fn results_return(question_id: u32, results: &[u8]) -> Result<Arc<Vec<u8>>> 
         let payload = ret.init_struct(0, 0, 2)?;
         let mut budget = capnp::message::Budget::default_limits();
         capnp::message::copy::copy_root(&payload, 0, &src, &mut budget)?;
+
+        if !exports.is_empty() {
+            // `CapDescriptor` has 1 data word and 1 pointer; `senderHosted` is
+            // discriminant 1 with the export id in data slot 1.
+            let table = payload.init_struct_list(1, exports.len(), 1, 0)?;
+            for (index, &export) in exports.iter().enumerate() {
+                let descriptor = payload.get_struct_element(table, index)?;
+                descriptor.set_u16(0, 1)?;
+                descriptor.set_u32(1, export)?;
+            }
+        }
         // An empty capability table is left null, which means "no capabilities".
     }
     encode(&builder)
+}
+
+/// The largest capability index the object graph rooted at `msg`'s root refers to.
+///
+/// Walks the same objects the copy walks, so the result bounds what the payload's
+/// table must describe. A malformed message that cannot be traversed reports
+/// [`Error::OutOfBounds`] rather than a partial answer: emitting a return from a
+/// message whose capabilities cannot all be found would give the peer indices it
+/// cannot resolve.
+fn max_capability_index(msg: &capnp::message::Reader<'_>) -> Result<Option<u32>> {
+    let mut budget = capnp::message::Budget::default_limits();
+    let root = msg.root(&mut budget)?;
+    visit(&root, &mut budget)
+}
+
+/// The largest capability index inside `s`, scanning its pointers recursively.
+fn visit(
+    s: &capnp::message::StructReader<'_, '_>,
+    budget: &mut capnp::message::Budget,
+) -> Result<Option<u32>> {
+    let mut max: Option<u32> = None;
+    for i in 0..s.pointer_count() {
+        if !s.is_pointer_non_null(i) {
+            continue;
+        }
+        // A slot is either a capability or an object; one read decides which, and
+        // the wrong read is an error rather than a reason to skip.
+        if let Ok(index) = s.get_capability(i) {
+            max = Some(max.map_or(index, |m: u32| m.max(index)));
+            continue;
+        }
+        if let Ok(nested) = s.get_struct(i, budget) {
+            if let Some(index) = visit(&nested, budget)? {
+                max = Some(max.map_or(index, |m: u32| m.max(index)));
+            }
+        }
+    }
+    Ok(max)
 }
 
 #[cfg(test)]
@@ -621,6 +696,80 @@ mod tests {
             "a capability this side hosts"
         );
         assert_eq!(descriptor.get_sender_hosted(), 3);
+    }
+
+    /// A result that names a capability its table does not describe must not be sent:
+    /// the peer would receive an index into a table that has no entry there.
+    #[test]
+    fn results_return_rejects_an_undescribed_capability() {
+        // Content names capability index 1, but only one export is supplied, so slot
+        // 1 has nothing to resolve to.
+        let builder = capnp::message::Builder::new_default();
+        let root = builder.init_root_struct(0, 2).unwrap();
+        root.set_capability(1, 1).unwrap();
+        let results = builder.to_bytes().unwrap();
+
+        let error = results_return(1, &results, &[7]).unwrap_err();
+        assert!(
+            error.to_string().contains("does not describe"),
+            "expected the table mismatch to be refused, got {error}"
+        );
+    }
+
+    /// A result whose content names no capabilities needs no table.
+    #[test]
+    fn results_return_without_capabilities_has_a_null_table() {
+        let builder = capnp::message::Builder::new_default();
+        let root = builder.init_root_struct(1, 0).unwrap();
+        root.set_u32(0, 42).unwrap();
+        let results = builder.to_bytes().unwrap();
+
+        let bytes = results_return(2, &results, &[]).unwrap();
+        let frame = Frame::parse(bytes).unwrap();
+        let reader = frame.reader().unwrap();
+        let mut budget = Budget::new(64);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        let payload = ret.get_results(&mut budget).unwrap();
+        assert!(!payload.reader.is_pointer_non_null(1), "table stays null");
+
+        let content = payload.reader.get_struct(0, &mut budget).unwrap();
+        assert_eq!(content.get_u32(0), 42, "the value crossed");
+    }
+
+    /// A capability in the result is described by a `senderHosted` entry naming its
+    /// export, so the peer can resolve the content's index.
+    #[test]
+    fn results_return_describes_capabilities() {
+        let builder = capnp::message::Builder::new_default();
+        let root = builder.init_root_struct(0, 1).unwrap();
+        root.set_capability(0, 0).unwrap();
+        let results = builder.to_bytes().unwrap();
+
+        let bytes = results_return(3, &results, &[5]).unwrap();
+        let frame = Frame::parse(bytes).unwrap();
+        let reader = frame.reader().unwrap();
+        let mut budget = Budget::new(64);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        let payload = ret.get_results(&mut budget).unwrap();
+        let table = payload.get_cap_table(&mut budget).unwrap();
+        assert_eq!(table.len(), 1);
+        let descriptor = table.get(0, &mut budget).unwrap();
+        assert_eq!(
+            descriptor.which(),
+            Some(rpc_capnp::cap_descriptor::CapDescriptorWhich::SenderHosted)
+        );
+        assert_eq!(descriptor.get_sender_hosted(), 5, "names the export");
+        // `content` is the copied result root, and *its* slot 0 addresses the table.
+        let content = payload.reader.get_struct(0, &mut budget).unwrap();
+        assert_eq!(
+            content.get_capability(0).unwrap(),
+            0,
+            "content addresses table slot 0"
+        );
     }
 
     #[test]

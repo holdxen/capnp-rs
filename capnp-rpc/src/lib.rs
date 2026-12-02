@@ -48,6 +48,66 @@ pub trait Capability: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + '_>>;
 }
 
+/// The capabilities a payload's pointer indices refer to.
+///
+/// Cap'n Proto messages do not carry capabilities: they carry *indices*, and the
+/// table that turns an index into a callable object travels alongside the message. A
+/// payload without its table is incomplete in a way that is easy to miss, because
+/// every index still reads as a plausible number — so `Params` and `Results` both
+/// carry the table and every consumer receives it.
+///
+/// This is also why a `Results` cannot be forwarded to another peer by copying its
+/// bytes: the indices would name entries in the *third* peer's table, which have
+/// nothing to do with the ones the original sender meant.
+#[derive(Clone, Default)]
+pub struct CapTable {
+    capabilities: Vec<Arc<dyn Capability>>,
+}
+
+impl core::fmt::Debug for CapTable {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // A capability has no printable form beyond its own id, which is what a
+        // reader of a debug dump actually wants: which table slot names what object.
+        let ids: Vec<u64> = self.capabilities.iter().map(|c| c.id()).collect();
+        f.debug_struct("CapTable").field("ids", &ids).finish()
+    }
+}
+
+impl CapTable {
+    /// A table with no capabilities.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A table holding `capabilities`, indexed from zero.
+    #[must_use]
+    pub fn from_capabilities(capabilities: Vec<Arc<dyn Capability>>) -> Self {
+        Self { capabilities }
+    }
+
+    /// The capability at `index`, if the table has one.
+    #[must_use]
+    pub fn get(&self, index: u32) -> Option<Arc<dyn Capability>> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.capabilities.get(i))
+            .cloned()
+    }
+
+    /// Number of entries.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.capabilities.len()
+    }
+
+    /// Whether the table is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.capabilities.is_empty()
+    }
+}
+
 /// A parameters payload: bytes owned by the RPC layer, parsed on demand.
 ///
 /// It deliberately stores **only** the bytes. A `Reader` borrows its buffer, so keeping
@@ -56,26 +116,42 @@ pub trait Capability: Send + Sync {
 /// word reads — and it keeps the whole crate free of `unsafe`.
 pub struct Params {
     bytes: Arc<Vec<u8>>,
+    cap_table: CapTable,
 }
 
 impl core::fmt::Debug for Params {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Params")
             .field("bytes", &self.bytes.len())
+            .field("capabilities", &self.cap_table.len())
             .finish()
     }
 }
 
 impl Params {
-    /// Wraps bytes that are known to contain one message.
+    /// Wraps bytes that are known to contain one message, with no capabilities.
     ///
     /// # Errors
     /// [`Error::Truncated`] when the bytes are not a parseable message.
     pub fn new(bytes: Arc<Vec<u8>>) -> Result<Self> {
+        Self::with_cap_table(bytes, CapTable::new())
+    }
+
+    /// Wraps bytes plus the capabilities their pointer indices refer to.
+    ///
+    /// # Errors
+    /// [`Error::Truncated`] when the bytes are not a parseable message.
+    pub fn with_cap_table(bytes: Arc<Vec<u8>>, cap_table: CapTable) -> Result<Self> {
         // Validate eagerly so a malformed payload is rejected at the boundary rather
         // than halfway through a call.
         Reader::new(&bytes)?;
-        Ok(Self { bytes })
+        Ok(Self { bytes, cap_table })
+    }
+
+    /// The capabilities this payload's pointer indices refer to.
+    #[must_use]
+    pub fn cap_table(&self) -> &CapTable {
+        &self.cap_table
     }
 
     /// The raw bytes.
@@ -100,30 +176,46 @@ impl Params {
 /// A results payload, mirroring [`Params`].
 pub struct Results {
     bytes: Arc<Vec<u8>>,
+    cap_table: CapTable,
 }
 
 impl core::fmt::Debug for Results {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Results")
             .field("bytes", &self.bytes.len())
+            .field("capabilities", &self.cap_table.len())
             .finish()
     }
 }
 
 impl Results {
-    /// Wraps bytes that are known to contain one message.
+    /// Wraps bytes that are known to contain one message, with no capabilities.
     ///
     /// # Errors
     /// [`Error::Truncated`] when the bytes are not a parseable message.
     pub fn new(bytes: Arc<Vec<u8>>) -> Result<Self> {
+        Self::with_cap_table(bytes, CapTable::new())
+    }
+
+    /// Wraps bytes plus the capabilities their pointer indices refer to.
+    ///
+    /// # Errors
+    /// [`Error::Truncated`] when the bytes are not a parseable message.
+    pub fn with_cap_table(bytes: Arc<Vec<u8>>, cap_table: CapTable) -> Result<Self> {
         Reader::new(&bytes)?;
-        Ok(Self { bytes })
+        Ok(Self { bytes, cap_table })
     }
 
     /// The raw bytes.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The capabilities this result's pointer indices refer to.
+    #[must_use]
+    pub fn cap_table(&self) -> &CapTable {
+        &self.cap_table
     }
 
     /// A reader over this payload.

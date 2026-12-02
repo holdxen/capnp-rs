@@ -184,29 +184,19 @@ impl Connection {
 
     /// Dispatches a call and encodes its return.
     ///
-    /// Returns the reply and, when the result was a capability, the export
-    /// representing it.
+    /// Returns the reply and, when the result's root was a capability, the export
+    /// representing it — which is what a pipelined call on this answer resolves to.
     fn answer_call(&self, call: &crate::loop_::Call) -> Result<(Arc<Vec<u8>>, Option<u32>)> {
-        // A call's target is either an export of ours or one of the capabilities the
-        // connection was given directly.
         let capability = self.resolve_target(call)?;
         let params = crate::Params::new(Arc::new(call.params.bytes.to_vec()))?;
         // `block_on` reports whether the future could be driven at all; the
         // capability's own result is nested inside. Conflating the two would turn a
         // capability error into a transport error and lose the peer's explanation.
         match block_on(capability.as_ref().call(call.method, params)) {
-            // The capability's result is a message of its own; the return copies its
-            // root object into the reply's content slot. A result that is a bare
-            // capability is exported so a pipelined call on this answer can resolve
-            // to it, which is what a `Bootstrap` result is.
-            Ok(Ok(results)) => match Self::detect_capability_result(results.bytes()) {
-                Ok(export) => Ok((
-                    wire::results_return(call.question_id, results.bytes())?,
-                    export,
-                )),
-                // A capability result cannot be described to the peer yet, so it is
-                // reported as a call failure rather than as a return the peer would
-                // fail to interpret.
+            Ok(Ok(results)) => match self.encode_results(call.question_id, &results) {
+                Ok(reply) => Ok(reply),
+                // A result the peer could not interpret is reported as a call
+                // failure, not sent as a return that would silently mislead it.
                 Err(error) => Ok((
                     wire::exception_return(call.question_id, &error.to_string())?,
                     None,
@@ -216,6 +206,72 @@ impl Connection {
                 wire::exception_return(call.question_id, &error.to_string())?,
                 None,
             )),
+        }
+    }
+
+    /// Encodes a successful call's results, exporting the capabilities they name.
+    ///
+    /// The result's capability table is what makes its pointer indices meaningful.
+    /// Each entry is exported so the peer receives a descriptor it can resolve; the
+    /// exports are returned in table order, which is the order the payload's
+    /// `capTable` describes.
+    ///
+    /// The root capability, if there is one, is also recorded for the answer table:
+    /// that is what a pipelined call on this answer resolves to.
+    fn encode_results(
+        &self,
+        question_id: QuestionId,
+        results: &crate::Results,
+    ) -> Result<(Arc<Vec<u8>>, Option<u32>)> {
+        let mut exports = Vec::with_capacity(results.cap_table().len());
+        for index in 0..results.cap_table().len() {
+            let index = u32::try_from(index).map_err(|_| Error::BuildFailed("index too large"))?;
+            let capability = results
+                .cap_table()
+                .get(index)
+                .ok_or(Error::BuildFailed("result capability table has a gap"))?;
+            exports.push(self.exports.export(capability)?);
+        }
+        // The payload's content indices address these slots, so the root capability
+        // is the first entry when the root itself is a capability.
+        let root_export = Self::root_capability_export(results, &exports)?;
+        let reply = wire::results_return(question_id, results.bytes(), &exports)?;
+        Ok((reply, root_export))
+    }
+
+    /// The export naming `results`' root capability, if its root is one.
+    ///
+    /// The content's root index is 0 by construction in `wire::results_return`, so a
+    /// root capability is the table's first entry. A root that is a struct has no
+    /// capability at index 0 and yields `None`.
+    fn root_capability_export(
+        results: &crate::Results,
+        exports: &[u32],
+    ) -> Result<Option<u32>> {
+        let reader = capnp::message::Reader::new(results.bytes())?;
+        let mut budget = capnp::message::Budget::new(usize::MAX);
+        let root = reader.root(&mut budget)?;
+        if root.pointer_count() == 0 {
+            return Ok(None);
+        }
+        let ptr_word = root
+            .word_index()
+            .checked_add(root.data_size_words())
+            .ok_or(Error::BuildFailed("result root has no pointer section"))?;
+        match capnp::wire::capability_index(&reader, root.segment_id(), ptr_word) {
+            Ok(Some(index)) => {
+                // The root capability is table slot 0 only when the content's index
+                // agrees; anything else means the result refers to a capability it
+                // did not describe.
+                if index == 0 {
+                    Ok(exports.first().copied())
+                } else {
+                    Err(Error::BuildFailed(
+                        "result root names a capability its table does not describe",
+                    ))
+                }
+            }
+            Ok(None) | Err(_) => Ok(None),
         }
     }
 
@@ -250,40 +306,6 @@ impl Connection {
             crate::loop_::Target::Unknown => {
                 Err(Error::BuildFailed("call target is not understood"))
             }
-        }
-    }
-
-    /// Detects whether `results`' root is a bare capability.
-    ///
-    /// A `Bootstrap` and a method returning an interface both produce one. Detecting
-    /// it here means the answer table can record the capability, so a pipelined call
-    /// resolves without walking message bytes.
-    ///
-    /// Such a result **cannot be re-exported** at this level: the capability index in
-    /// the result is meaningful only against the result's own capability table, and
-    /// this crate does not carry one. Returning `Err` is therefore the honest answer;
-    /// the caller turns it into an exception return rather than sending a return whose
-    /// capability index the peer could not resolve.
-    fn detect_capability_result(results: &[u8]) -> Result<Option<u32>> {
-        let reader = capnp::message::Reader::new(results)?;
-        let mut budget = capnp::message::Budget::new(usize::MAX);
-        let root = reader.root(&mut budget)?;
-        // Only a struct with a pointer section can hold a capability at slot 0.
-        // Without this check the read would address whatever word follows the struct.
-        if root.pointer_count() == 0 {
-            return Ok(None);
-        }
-        let ptr_word = root
-            .word_index()
-            .checked_add(root.data_size_words())
-            .ok_or(Error::BuildFailed("result root has no pointer section"))?;
-        match capnp::wire::capability_index(&reader, root.segment_id(), ptr_word) {
-            Ok(Some(_)) => Err(Error::BuildFailed(
-                "a capability result cannot be returned without its capability table",
-            )),
-            // `None` means the slot is null; a data pointer where a capability was
-            // expected means the result is a struct. Neither is a capability.
-            Ok(None) | Err(_) => Ok(None),
         }
     }
 
@@ -669,6 +691,95 @@ mod tests {
         assert!(
             server.pipeline.is_empty().unwrap(),
             "the finish cleared the promise record"
+        );
+    }
+
+    /// A capability whose result is itself a capability, which is how an interface
+    /// hands out a sub-interface.
+    struct Parent;
+
+    impl Capability for Parent {
+        fn id(&self) -> u64 {
+            3
+        }
+
+        fn call(
+            &self,
+            method: u16,
+            _params: crate::Params,
+        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + '_>> {
+            Box::pin(async move {
+                if method != 0 {
+                    return Err(Error::BuildFailed("unknown method"));
+                }
+                // A result whose root is a capability: one pointer slot, no data.
+                let builder = capnp::message::Builder::new_default();
+                let root = builder.init_root_struct(0, 1)?;
+                root.set_capability(0, 0)?;
+                Results::with_cap_table(
+                    Arc::new(builder.to_bytes()?),
+                    crate::CapTable::from_capabilities(vec![Arc::new(Answerer { value: 0xd00d })
+                        as Arc<dyn Capability>]),
+                )
+            })
+        }
+    }
+
+    /// A method that returns a capability: the caller learns an export it can then
+    /// call. This is the case the capability table makes possible -- without it the
+    /// result's index would name a slot the peer has no way to resolve.
+    #[test]
+    fn capability_result_is_exported_and_callable() {
+        let server = Connection::new(Some(Arc::new(Parent)));
+        let client = Connection::new(None);
+
+        // Ask the bootstrap capability for its sub-capability.
+        let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
+        let replies = server.handle(&request).unwrap();
+        let _ = client.handle(&replies[0]).unwrap();
+
+        let call = wire::call_frame(1, 0, 0, 0).unwrap();
+        let replies = server.handle(&call).unwrap();
+        assert_eq!(server.exports.len().unwrap(), 2, "bootstrap plus the result");
+
+        // The return must describe the capability rather than merely naming an index.
+        let frame = wire::Frame::parse(replies[0].clone()).unwrap();
+        let reader = frame.reader().unwrap();
+        let mut budget = capnp::message::Budget::new(256);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        assert_eq!(
+            ret.which(),
+            Some(wire::rpc_capnp::r#return::ReturnWhich::Results),
+            "the call succeeded"
+        );
+        let payload = ret.get_results(&mut budget).unwrap();
+        let table = payload.get_cap_table(&mut budget).unwrap();
+        assert_eq!(table.len(), 1, "one capability described");
+        let descriptor = table.get(0, &mut budget).unwrap();
+        let export_id = descriptor.get_sender_hosted();
+        assert_eq!(
+            server.exports.get(export_id).unwrap().id(),
+            2,
+            "the export names the returned capability"
+        );
+
+        // And the caller can call it.
+        let call = wire::call_frame(2, export_id, 0, 0).unwrap();
+        let replies = server.handle(&call).unwrap();
+        let frame = wire::Frame::parse(replies[0].clone()).unwrap();
+        let reader = frame.reader().unwrap();
+        let mut budget = capnp::message::Budget::new(256);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        let payload = ret.get_results(&mut budget).unwrap();
+        let content = payload.reader.get_struct(0, &mut budget).unwrap();
+        assert_eq!(
+            content.get_u32(0),
+            0xd00d,
+            "the returned capability answered with its own value"
         );
     }
 
