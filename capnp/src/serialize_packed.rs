@@ -11,6 +11,7 @@
 //!
 //! Reference: <https://capnproto.org/encoding.html#packing>
 
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::error::{Error, Result};

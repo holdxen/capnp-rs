@@ -5,22 +5,32 @@
 //! the caller and passed in as `&mut`, not stored here.
 
 pub use budget::{Budget, DEFAULT_NESTING_LIMIT, DEFAULT_TRAVERSAL_LIMIT_WORDS};
-pub use builder::Builder;
 pub use cursor::Cursor;
 pub use reader::{Reader, SEGMENTS_COUNT_LIMIT};
-pub use struct_builder::StructBuilder;
 pub use struct_reader::StructReader;
+
+#[cfg(feature = "alloc")]
+pub use builder::Builder;
+#[cfg(feature = "alloc")]
+pub use struct_builder::StructBuilder;
+#[cfg(feature = "alloc")]
 pub use word::{
     Allocator, HeapAllocator, ScratchSpaceAllocator, Segment, SingleSegmentAllocator, Word,
 };
 
+#[cfg(feature = "alloc")]
 pub mod arena;
 mod budget;
+#[cfg(feature = "alloc")]
 pub mod builder;
+#[cfg(feature = "alloc")]
 pub mod canonical;
+#[cfg(feature = "alloc")]
 pub mod copy;
 mod cursor;
 mod reader;
+#[cfg(feature = "alloc")]
 mod struct_builder;
 mod struct_reader;
+#[cfg(feature = "alloc")]
 pub mod word;

@@ -3,6 +3,8 @@
 //! This is deliberately a skeleton: it parses the segment table and hands out a
 //! root handle, but field accessors and list/union support come later.
 
+
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
 use crate::BYTES_PER_WORD;
@@ -16,13 +18,27 @@ pub const SEGMENTS_COUNT_LIMIT: usize = 512;
 use super::budget::Budget;
 use super::struct_reader::StructReader;
 
+/// The segment table a [`Reader`] uses.
+///
+/// The two shapes exist because the reader must stay heap-free when the caller cannot
+/// allocate, while the common case should parse the table itself. Choosing by `cfg`
+/// rather than by a type parameter keeps `Reader<'a>` non-generic: a `S` parameter
+/// would have to appear on every handle, list view and generated reader, which is the
+/// cost that made the earlier attempt expensive.
+#[cfg(feature = "alloc")]
+type SegmentTable<'a> = alloc::vec::Vec<&'a [u8]>;
+
+/// The segment table a [`Reader`] uses: a caller-provided slice when there is no heap.
+#[cfg(not(feature = "alloc"))]
+type SegmentTable<'a> = &'a [&'a [u8]];
+
 /// A parsed message: borrowed segment bytes plus the segment table.
 ///
 /// # Thread safety
 ///
 /// No interior mutability, therefore automatically `Send + Sync`.
 pub struct Reader<'a> {
-    segments: Vec<&'a [u8]>,
+    segments: SegmentTable<'a>,
     /// Size of the segment table in bytes, needed to report the message's total size.
     table_bytes: usize,
 }
@@ -43,6 +59,7 @@ impl<'a> Reader<'a> {
     /// Returns [`Error::Truncated`] when the input is shorter than the declared
     /// segment table or segment bodies, and [`Error::BadSegmentCount`] when the
     /// declared segment count is out of range.
+    #[cfg(feature = "alloc")]
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
         // Word 0: low 32 bits = segment_count - 1, high 32 bits = segment 0 size in words.
         // Splitting the fixed-size array gives infallible 4-byte chunks.
@@ -96,6 +113,21 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// A reader over segments the caller already sliced.
+    ///
+    /// This is the heap-free constructor: parsing a message's segment table normally
+    /// builds a `Vec`, which a caller without an allocator cannot do. Such a caller
+    /// slices the segments itself — the table encoding is published — and hands them
+    /// over.
+    #[cfg(not(feature = "alloc"))]
+    #[must_use]
+    pub fn from_segments(segments: &'a [&'a [u8]], table_bytes: usize) -> Self {
+        Self {
+            segments,
+            table_bytes,
+        }
+    }
+
     /// Total bytes the message occupies, including the segment table.
     #[must_use]
     pub fn total_bytes(&self) -> usize {
@@ -109,6 +141,7 @@ impl<'a> Reader<'a> {
     ///
     /// # Errors
     /// [`Error::BadSegment`] or [`Error::OutOfBounds`].
+    #[cfg(feature = "alloc")]
     pub(crate) fn arena_bytes(
         &self,
         segment_id: usize,

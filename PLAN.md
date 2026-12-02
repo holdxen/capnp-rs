@@ -393,9 +393,18 @@ pub struct Reader<'a, const N: usize> { segments: [Option<&'a [u8]>; N], .. }
 反射、canonical 复用，所以 `S` 参数会渗透到每一层的公开签名里。这会让生成的代码
 （`struct Reader<'a>`）也多一个类型参数，与「生成代码简洁」的目标冲突。
 
-**决定：暂不做。** `no_std + alloc` 已覆盖绝大多数嵌入式场景；纯 `no_alloc` 的收益
-不足以承担这个扩散面。若将来要做，更合适的方向是让 `Reader` 存
-`&'a [&'a [u8]]`（借用的段列表）而非泛型——调用方自己提供数组，类型参数不出现在句柄上。
+**决定：已实现，用 `cfg` 别名而非类型参数。** 上述评估的正确结论不是「不做」，而是
+「别用泛型」：段表类型由 `cfg` 选择（`alloc` 下是 `Vec<&'a [u8]>`，否则是
+`&'a [&'a [u8]]`），`Reader<'a>` 因此保持非泛型，38 处签名一处都不用改。
+
+无堆构建下不可用的模块按 `alloc` 门控：builder / arena / struct_builder / canonical /
+copy / word，以及 `Reader::new` 与 `arena_bytes`。调用方改用
+`Reader::from_segments(&segments, table_bytes)` 自己切分好的段。
+
+`capnp/tests/no_alloc/` 验证这条路径：`#![no_std]`、依赖 `capnp` 且不开任何 feature，
+手写一段消息后读 u32 与 text。它**独立成 workspace**，因为 Cargo 会跨 workspace 合并
+feature——放在父 workspace 里，`std` 会从其它成员泄漏进来，无堆路径就永远不会被编译。
+CI 用 `--manifest-path` 构建它。
 
 ### 6.4 验收标准
 
@@ -992,7 +1001,7 @@ RPC 特有的，而是任何 schema 都会遇到：
   `#![no_std]` crate，编译并运行消息与 packed 的往返测试。CI 增加了这条检查。
   纯 `no_alloc`（连堆都不要）尚未支持：`Reader` 用 `Vec<&[u8]>` 存段表，需要泛型化到
   定长数组或调用方提供的容器——即 §6.3 记录的架构债。
-- `no-alloc` 轨道：⬜ 需要重构 `Reader` 的段表存储
+- `no-alloc` 轨道：✅ 见 §6.3；`capnp/tests/no_alloc` 无堆读通，CI 覆盖
 - **性能对标：混合读达标，纯标量读不可达标（已论证）。** `bench` 实测：
   - `read u32 + u64 + text`（含指针跟读，即调用方遍历消息的真实形态）：**1.06–1.12x**，达到 M6 的 ≤1.10x 目标；
   - `read u32 + u64 only`（同一 handle 上重复读常量索引）：**~4.8x**。这不是读取开销的比值，

@@ -36,6 +36,13 @@ jobs:
           cargo test -p capnp-nostd-test
           cargo check -p capnp --no-default-features --features alloc
 
+      # The read path also supports no heap at all. This crate is its own workspace
+      # root, because Cargo unifies features across a workspace: sharing the parent
+      # would let `std` in from another member and the heap-free path would never be
+      # compiled.
+      - name: Test without a heap
+        run: cargo test --manifest-path capnp/tests/no_alloc/Cargo.toml
+
       - name: Build
         run: cargo build --workspace --all-targets
 
