@@ -615,6 +615,80 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         self.arena.write_word(self.segment_id, word, updated)
     }
 
+    /// Initializes element `index` of a pointer-element list as a struct list.
+    ///
+    /// ## Why this is a separate method
+    ///
+    /// `init_pointer_list_element` rejects `ElementSize::InlineComposite`, and rightly
+    /// so: an inline-composite body needs a tag word describing the element layout, which
+    /// a single element-size argument cannot express. `List(List(Struct))` is nonetheless
+    /// a legal schema (the C++ compiler accepts it and emits a nested composite list), so
+    /// the outer slot has to be fillable. The two dimensions are parameters here because
+    /// the tag has to carry both.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when `outer` is not a pointer-element list.
+    /// - [`Error::OutOfBounds`] when `index` is past the outer list, or the body does
+    ///   not fit.
+    pub fn init_struct_list_element(
+        &self,
+        outer: crate::wire::ListBody,
+        index: usize,
+        count: usize,
+        element_data_words: usize,
+        element_pointer_count: usize,
+    ) -> Result<crate::wire::ListBody> {
+        if outer.element_size != crate::wire::ElementSize::Pointer {
+            return Err(Error::NotAList);
+        }
+        if index >= outer.element_count {
+            return Err(Error::OutOfBounds);
+        }
+        let ptr_word = outer
+            .word_index
+            .checked_add(index)
+            .ok_or(Error::OutOfBounds)?;
+
+        // The same inline-composite layout `init_struct_list` writes, but targeted at a
+        // pointer element instead of a pointer field.
+        let stride = element_data_words
+            .checked_add(element_pointer_count)
+            .ok_or(Error::OutOfBounds)?;
+        let element_words = stride.checked_mul(count).ok_or(Error::OutOfBounds)?;
+        let body_words = element_words.checked_add(1).ok_or(Error::OutOfBounds)?;
+        let tag_word = self.arena.reserve(self.segment_id, body_words)?;
+        let elements_start = tag_word + 1;
+
+        self.write_pointer(
+            ptr_word,
+            ptr_word,
+            tag_word,
+            Kind::List,
+            (crate::wire::ElementSize::InlineComposite as u32)
+                | (u32::try_from(element_words).map_err(|_| Error::OutOfBounds)? << 3),
+        )?;
+
+        let tag_upper = u32::try_from(element_data_words).map_err(|_| Error::OutOfBounds)?
+            | (u32::try_from(element_pointer_count).map_err(|_| Error::OutOfBounds)? << 16);
+        let tag_lower = u32::try_from(count).map_err(|_| Error::OutOfBounds)? << 2;
+        let tag = u64::from(tag_lower) | (u64::from(tag_upper) << 32);
+        self.arena.write_word(self.segment_id, tag_word, tag)?;
+
+        Ok(crate::wire::ListBody {
+            segment_id: self.segment_id,
+            word_index: elements_start,
+            element_count: count,
+            element_size: crate::wire::ElementSize::InlineComposite,
+            step_bits: u32::try_from(stride)
+                .map_err(|_| Error::OutOfBounds)?
+                .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+            struct_data_bits: u32::try_from(element_data_words)
+                .map_err(|_| Error::OutOfBounds)?
+                .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+            struct_pointer_count: element_pointer_count,
+        })
+    }
+
     /// Initializes element `index` of a pointer-element list as a list of `count`
     /// elements of `element_size`.
     ///

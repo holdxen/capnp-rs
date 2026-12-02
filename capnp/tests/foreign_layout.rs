@@ -339,3 +339,81 @@ fn a_bit_list_we_write_packs_into_the_reference_word() {
         "expected the reference packing 0x175 somewhere in {bytes:?}"
     );
 }
+
+/// A defaulted enum field, written by the C++ implementation.
+///
+/// `value XOR default` applies to enum fields too, and the C++ output shows it plainly:
+/// a field defaulting to `second` (code 1) stores `0x0001` when written `first` (code 0)
+/// and `0x0000` when written `second`. A reader that skipped the XOR would report
+/// `second` for both, silently discarding the first write.
+///
+/// These bytes are `capnp convert json:binary` output for `{"kindDefault": "first"}`,
+/// copied verbatim.
+#[test]
+fn a_foreign_defaulted_enum_field_is_xored() {
+    const REFERENCE: [u8; 24] = [
+        0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, // one segment, 2 words
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // root ptr: struct, data 1
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // kindDefault = 1 (0 XOR 1)
+    ];
+    let reader = Reader::new(&REFERENCE).expect("the reference is a valid message");
+    let mut budget = Budget::new(256);
+    let root = reader.root(&mut budget).expect("a root struct");
+    assert_eq!(
+        root.get_u16_masked(0, 1),
+        0,
+        "XORing the default back gives the enumerant the writer chose"
+    );
+    assert_eq!(root.get_u16(0), 1, "the raw stored code is 1, not 0");
+}
+
+/// A `List(List(Struct))` written by the C++ implementation.
+///
+/// The nested list is inline-composite: its body starts with a tag word carrying the
+/// *element* count in its low half, and the list pointer's high half carries the
+/// *word* count. Swapping those two is the classic defect, and it is invisible in a
+/// round trip because both sides would make the same swap.
+///
+/// These bytes are `capnp convert json:binary` output for
+/// `{"rows": [[{"id": 10}, {"id": 11}], []]}`, copied verbatim:
+///
+/// ```text
+/// w0  root pointer      -> struct (data 0, ptrs 1) at w1
+/// w1  the struct        -> outer list at w2 (Pointer, 2 elements)
+/// w2  outer element 0   -> inner composite list at w3 (6 words, count 2)
+/// w3  outer element 1   -> null (an empty row)
+/// w4  inner tag         -> struct (data 1, ptrs 0) with 2 elements
+/// w5  Item 0 id         = 10
+/// w6  Item 1 id         = 11
+/// w7  inner body length padding
+/// ```
+#[test]
+fn a_foreign_nested_struct_list_reads_each_row() {
+    const REFERENCE: [u8; 72] = [
+        0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, // one segment, 8 words
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, // root: struct, ptrs 1
+        0x01, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00, // outer: Pointer, 2 elements
+        0x05, 0x00, 0x00, 0x00, 0x17, 0x00, 0x00, 0x00, // elem 0: composite, 2 words
+        0x0d, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, // elem 1: null (empty row)
+        0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // tag: data 1, ptrs 0, count 2
+        0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // id 10
+        0x0b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // id 11
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // padding
+    ];
+    let reader = Reader::new(&REFERENCE).expect("the reference is a valid message");
+    let mut budget = Budget::new(256);
+    let root = reader.root(&mut budget).expect("a root struct");
+    let outer = root.get_list_list(0, &mut budget).expect("the outer list");
+
+    let first = outer.get(0, &mut budget).expect("the first row");
+    assert_eq!(first.element_count, 2, "the row has two items");
+    let items = capnp::wire::StructList::new(first, &reader).expect("an inline-composite row");
+    let mut inner = Budget::new(64);
+    assert_eq!(items.get(0, &mut inner).expect("item 0").get_u32(0), 10);
+    assert_eq!(items.get(1, &mut inner).expect("item 1").get_u32(0), 11);
+
+    // A row written as `[]` is a null pointer, which reads as an empty list rather
+    // than as an error.
+    let second = outer.get(1, &mut budget).expect("the second row");
+    assert_eq!(second.element_count, 0, "an empty row");
+}

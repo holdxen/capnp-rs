@@ -59,9 +59,21 @@ struct Shapes {
   # `set_primitive_list_element` mask arithmetic would clobber the neighbours.
   flags @24 :List(Bool);
 
+  # A list of lists of structs. The inner list is inline-composite, which
+  # `init_pointer_list_element` refuses by design; without a separate entry point the
+  # outer list can be allocated and never filled.
+  rows @27 :List(List(Child));
+
+  # An enum field defaulting to a non-first enumerant. The wire stores
+  # `value XOR default`, so writing the logical code `first` (0) has to store 1;
+  # storing 0 makes the reader add the default back and report `second`.
+  kindDefault @25 :Kind = second;
+  kindPlain @26 :Kind;
+
   enum Kind {
     first @0;
     second @1;
+    third @2;
   }
 
   struct Child {

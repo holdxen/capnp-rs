@@ -41,7 +41,7 @@ mod tests {
     #[test]
     fn scalars_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 13).unwrap();
+        let root = builder.init_root_struct(5, 14).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_u8_field(200).unwrap();
         shapes.set_i32_field(-7).unwrap();
@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn non_zero_defaults_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 13).unwrap();
+        let root = builder.init_root_struct(5, 14).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_u16_default(0).unwrap();
         shapes.set_i64_default(0).unwrap();
@@ -95,7 +95,7 @@ mod tests {
 
         // And an untouched message must report the defaults, not zero.
         let fresh = Builder::new_default();
-        let root = fresh.init_root_struct(5, 13).unwrap();
+        let root = fresh.init_root_struct(5, 14).unwrap();
         let empty = super::shapes_capnp::shapes::Builder { builder: root };
         // Leave everything unset.
         let _ = empty;
@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn a_group_shares_the_parent_storage() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 13).unwrap();
+        let root = builder.init_root_struct(5, 14).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let details = shapes.reborrow_details();
         details.set_count(42).unwrap();
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn struct_and_nested_lists_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 13).unwrap();
+        let root = builder.init_root_struct(5, 14).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
 
         let children = shapes.init_children(3).unwrap();
@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn typed_lists_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 13).unwrap();
+        let root = builder.init_root_struct(5, 14).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
 
         // `List(Text)`: each element is a pointer to a byte list.
@@ -329,7 +329,7 @@ mod tests {
             (3, "missing"),
         ] {
             let builder = Builder::new_default();
-            let root = builder.init_root_struct(5, 13).unwrap();
+            let root = builder.init_root_struct(5, 14).unwrap();
             let shapes = super::shapes_capnp::shapes::Builder { builder: root };
             let choice = shapes.reborrow_choice();
 
@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn an_interface_field_round_trips_its_index() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 13).unwrap();
+        let root = builder.init_root_struct(5, 14).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_target(0).unwrap();
         let bytes = builder.to_bytes().unwrap();
@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn an_interface_list_round_trips_its_indices() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 13).unwrap();
+        let root = builder.init_root_struct(5, 14).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let list = shapes.init_targets(3).unwrap();
         shapes.builder.set_pointer_list_capability(list, 0, 5).unwrap();
@@ -434,7 +434,7 @@ mod tests {
     #[test]
     fn an_empty_interface_list_reads_as_no_elements() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 13).unwrap();
+        let root = builder.init_root_struct(5, 14).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let list = shapes.init_targets(0).unwrap();
         assert!(list.is_empty());
@@ -452,7 +452,7 @@ mod tests {
     #[test]
     fn a_pointer_in_a_capability_list_is_reported() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 13).unwrap();
+        let root = builder.init_root_struct(5, 14).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let list = shapes.init_targets(2).unwrap();
         shapes.builder.set_pointer_list_capability(list, 0, 3).unwrap();
@@ -481,7 +481,7 @@ mod tests {
     #[test]
     fn a_bit_list_round_trips_and_does_not_disturb_neighbours() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 13).unwrap();
+        let root = builder.init_root_struct(5, 14).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         // Nine elements: the ninth lands in the *second* word, so the word arithmetic is
         // exercised as well as the bit arithmetic.
@@ -507,12 +507,138 @@ mod tests {
         assert!(!flags.get(9), "an out-of-range bit is false");
     }
 
+    /// An enum field with a non-zero default stores `value XOR default`. Writing the
+    /// non-default enumerant is the case that fails without it: the logical code 0
+    /// would be stored as 0, and the reader would XOR the default back and report
+    /// `second` — so the write would silently be lost.
+    #[test]
+    fn a_defaulted_enum_round_trips_both_extremes() {
+        use super::shapes_capnp::shapes::kind::Kind;
+
+        for written in [Kind::First, Kind::Second, Kind::Third] {
+            let builder = Builder::new_default();
+            let root = builder.init_root_struct(5, 14).unwrap();
+            let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+            shapes.set_kind_default(written).unwrap();
+            let bytes = builder.to_bytes().unwrap();
+
+            let (reader, mut budget) = read(&bytes);
+            let root = reader.root(&mut budget).unwrap();
+            let shapes = super::shapes_capnp::shapes::Reader { reader: root };
+            assert_eq!(
+                shapes.get_kind_default(),
+                Some(written),
+                "a defaulted enum field must read back what was written, for every member"
+            );
+        }
+    }
+
+    /// The same field, written into a differently shaped struct: the *wire* word has to
+    /// carry the XOR, not just our own round trip. `first` (code 0) against a default of
+    /// `second` (code 1) must store 1, which is what a peer computing `value XOR default`
+    /// expects.
+    #[test]
+    fn a_defaulted_enum_stores_the_xored_code() {
+        use super::shapes_capnp::shapes::kind::Kind;
+
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(5, 14).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+        shapes.set_kind_default(Kind::First).unwrap();
+        let bytes = builder.to_bytes().unwrap();
+
+        let (reader, mut budget) = read(&bytes);
+        let root = reader.root(&mut budget).unwrap();
+        // Slot 18 in the data section, read raw: no generated accessor, no XOR.
+        assert_eq!(
+            root.get_u16(18),
+            1,
+            "value 0 XOR default 1 must be stored as 1"
+        );
+    }
+
+    /// `List(List(Struct))`: the outer list holds pointer elements, and each has to be
+    /// initialized as an inline-composite body. Before `init_struct_list_element` existed
+    /// the outer list could be allocated and then never filled, which is the shape of a
+    /// silent data loss rather than an error.
+    #[test]
+    fn a_nested_struct_list_round_trips() {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(5, 14).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+        let outer = shapes.init_rows(2).unwrap();
+        assert_eq!(outer.element_count, 2);
+
+        // Child declares 1 data word and 1 pointer.
+        let first = shapes
+            .builder
+            .init_struct_list_element(outer, 0, 2, 1, 1)
+            .unwrap();
+        for index in 0..2 {
+            let element = shapes.builder.get_struct_element(first, index).unwrap();
+            element.set_u32(0, 10 + index as u32).unwrap();
+            element.set_text(0, &format!("row0-{index}")).unwrap();
+        }
+
+        // The second row is empty: a legal nested list with zero elements.
+        let second = shapes
+            .builder
+            .init_struct_list_element(outer, 1, 0, 1, 1)
+            .unwrap();
+        assert_eq!(second.element_count, 0);
+
+        let bytes = builder.to_bytes().unwrap();
+
+        let (reader, mut budget) = read(&bytes);
+        let root = reader.root(&mut budget).unwrap();
+        let shapes = super::shapes_capnp::shapes::Reader { reader: root };
+        let rows = shapes.get_rows(&mut budget).expect("the outer list");
+        assert_eq!(rows.len(), 2);
+
+        let first_row = rows.get(0, &mut budget).expect("the first row");
+        assert_eq!(first_row.element_count, 2);
+        // Read the first element through the generated struct reader: this checks that
+        // the tag's stride and the inner body offset line up.
+        let mut inner_budget = ::capnp::message::Budget::new(64);
+        let inner = ::capnp::wire::StructList::new(first_row, &reader).expect("an inner list");
+        let element = inner.get(0, &mut inner_budget).expect("the first element");
+        let child = super::shapes_capnp::shapes::child::Reader { reader: element };
+        assert_eq!(child.get_id(), 10);
+        assert_eq!(
+            child.get_name(&mut inner_budget).expect("a name"),
+            b"row0-0"
+        );
+
+        let second_row = rows.get(1, &mut budget).expect("the second row");
+        assert_eq!(second_row.element_count, 0, "the empty nested list survived");
+    }
+
+    /// A plain enum field (no declared default) must NOT be XORed: it stores the code
+    /// directly. A generator that applied a mask everywhere would pass the defaulted
+    /// test above and fail this one.
+    #[test]
+    fn a_plain_enum_field_stores_its_code_directly() {
+        use super::shapes_capnp::shapes::kind::Kind;
+
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(5, 14).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+        shapes.set_kind_plain(Kind::Third).unwrap();
+        let bytes = builder.to_bytes().unwrap();
+
+        let (reader, mut budget) = read(&bytes);
+        let root = reader.root(&mut budget).unwrap();
+        assert_eq!(root.get_u16(19), 2, "an unmasked field stores the code");
+        let shapes = super::shapes_capnp::shapes::Reader { reader: root };
+        assert_eq!(shapes.get_kind_plain(), Some(Kind::Third));
+    }
+
     /// Clearing a bit that was set must work: the setter has to clear as well as set,
     /// and a set-only implementation would leave the element true.
     #[test]
     fn a_bit_list_clears_a_previously_set_element() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 13).unwrap();
+        let root = builder.init_root_struct(5, 14).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let list = shapes.init_flags(4).unwrap();
         for index in 0..4 {

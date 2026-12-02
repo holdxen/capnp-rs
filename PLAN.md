@@ -1153,6 +1153,39 @@ schema 演进**（struct 的第一个字段是 `Bool`），那时步长是 struc
 断言我们写出的字节里出现同一个 `0x175`。位序或字节边界任一出错，这条就失败；而「自己
 写、自己读」的往返测试对这类错误**完全无效**（两边共享同一个错误假设）。
 
+### 11.6.6 形状覆盖（第五轮）：enum 默认值，以及 `List(List(Struct))`
+
+**enum 字段的非零默认值**是这一轮最值钱的一条，它和 11.6.3 的 `List(Enum)` 是同一个
+错误的两个层次：
+
+| 问题 | 性质 |
+|---|---|
+| `read_default` 不认 `Value.enum`（discriminator 15），归为 `Unsupported` | schema 层：默认值根本没读进来 |
+| 生成器对 enum 字段的 getter/setter **不做 XOR** | 生成器：写 `first`（code 0）会存 0，读回时按默认值 `second` 报告——**那次写入静默丢失** |
+
+第二处的失效方式与 union 判别式那类不同：它不报错、不越界，只是把写进去的值换成了默认
+值。只有「写非默认成员」的测试能抓到——写默认成员、或者干脆不写，都会通过。
+
+顺带修掉一个对称问题：schema 对「没有声明默认值的 enum 字段」报的是 `Enum(0)` 而不是
+`Zero`，于是这类字段也曾生成 `set_u16_masked(…, 0u16)`。现在 `int_mask` 在 `raw == 0`
+时返回 `None`，两种表示统一走 plain accessor。
+
+**`List(List(Struct))`** 的缺口是「可分配但写不进去」：
+
+| 问题 | 性质 |
+|---|---|
+| `init_pointer_list_element` 明确拒绝 `InlineComposite` | 运行时 API 缺口：外层列表能分配，内层无法初始化 |
+| 该 schema 本身合法（C++ 编译器接受并产出嵌套 composite 列表） | 所以这是缺失而非未实现 |
+
+`InlineComposite` 需要 tag word 描述元素布局，一个 `element_size` 参数表达不了——这是
+拒绝它的正当理由。新增的 `init_struct_list_element` 带 data/pointer 两个维度，让外层
+指针槽可以填充；它与 `init_struct_list` 写同一套 tag 布局，只是目标是列表元素而非字段。
+
+**字节级对齐**：两个默认值 enum 的 C++ 输出直接证明了 XOR——写 `first`（code 0，默认
+`second`=1）存 `0x0001`，写 `second` 存 `0x0000`。嵌套 struct 列表的 72 字节也逐字节
+对照过，其中 tag word 的「低半 = 元素数、高半 = 字数」正是往返测试永远抓不到的那种错误
+（两边会一致地写反）。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是

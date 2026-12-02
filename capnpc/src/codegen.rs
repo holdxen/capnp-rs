@@ -1391,14 +1391,21 @@ fn write_mutators(
                 out,
                 "        pub fn {setter}(&self, value: {rust}) -> ::capnp::error::Result<()> {{"
             );
-            if rust == "u16" {
-                let _ = writeln!(out, "{select}");
-                let _ = writeln!(out, "            self.builder.set_u16({offset}, value)");
-            } else {
-                let _ = writeln!(
-                    out,
-                    "            self.builder.set_u16({offset}, value as u16)"
-                );
+            // A field defaulting to a non-zero enumerant stores `value XOR default`;
+            // writing the logical code would make the reader add the default back and
+            // report the wrong member. The selection goes first, as for every member.
+            let arg = if rust == "u16" { "value".to_string() } else { "value as u16".to_string() };
+            let _ = writeln!(out, "{select}");
+            match int_mask(&field.default, 16) {
+                Some(mask) => {
+                    let _ = writeln!(
+                        out,
+                        "            self.builder.set_u16_masked({offset}, {arg}, {mask})"
+                    );
+                }
+                None => {
+                    let _ = writeln!(out, "            self.builder.set_u16({offset}, {arg})");
+                }
             }
             let _ = writeln!(out, "        }}");
         }
@@ -1821,11 +1828,21 @@ fn int_mask(default: &crate::schema::Default, width: u32) -> Option<String> {
         Default::UInt16(v) => u64::from(v),
         Default::UInt32(v) => u64::from(v),
         Default::UInt64(v) => v,
+        // An enum default is the enumerant's ordinal, and the wire stores it as the same
+        // `u16` an integer default uses — the XOR rule does not care which it is.
+        Default::Enum(code) => u64::from(code),
         // `Zero` needs no mask; a bool or float default belongs to a different field
         // type, and the caller chooses the accessor per type — reaching here means the
         // generator was handed a schema it should not have accepted.
         _ => return None,
     };
+    // A zero default contributes nothing: XOR 0 is the identity, so the plain accessor
+    // is both cheaper and clearer than a `_masked` call with a zero mask. This also
+    // covers `Enum(0)`, which the schema reports for a field with no declared default —
+    // a distinct variant from `Zero` that means the same thing on the wire.
+    if raw == 0 {
+        return None;
+    }
     Some(match width {
         8 => format!("{}u8", u8::try_from(raw).unwrap_or(u8::MAX)),
         16 => format!("{}u16", u16::try_from(raw).unwrap_or(u16::MAX)),
@@ -2104,10 +2121,23 @@ fn write_accessors(
                     );
                     let _ = writeln!(out, "        #[must_use]");
                     let _ = writeln!(out, "        pub fn {getter}(self) -> Option<{path}> {{");
-                    let _ = writeln!(
-                        out,
-                        "            {path}::from_code(self.reader.get_u16({offset}))"
-                    );
+                    // A non-zero enumerant default is XORed on the wire, so reading the
+                    // raw code and decoding it would report the default for every value
+                    // -- including the one the writer actually chose.
+                    match int_mask(&field.default, 16) {
+                        Some(mask) => {
+                            let _ = writeln!(
+                                out,
+                                "            {path}::from_code(self.reader.get_u16({offset}) ^ {mask})"
+                            );
+                        }
+                        None => {
+                            let _ = writeln!(
+                                out,
+                                "            {path}::from_code(self.reader.get_u16({offset}))"
+                            );
+                        }
+                    }
                     let _ = writeln!(out, "        }}");
                 }
             } else {
@@ -2117,7 +2147,17 @@ fn write_accessors(
                     let _ = writeln!(out, "        /// The raw `{}` code.", field.name);
                     let _ = writeln!(out, "        #[must_use]");
                     let _ = writeln!(out, "        pub fn {getter}(self) -> u16 {{");
-                    let _ = writeln!(out, "            self.reader.get_u16({offset})");
+                    match int_mask(&field.default, 16) {
+                        Some(mask) => {
+                            let _ = writeln!(
+                                out,
+                                "            self.reader.get_u16({offset}) ^ {mask}"
+                            );
+                        }
+                        None => {
+                            let _ = writeln!(out, "            self.reader.get_u16({offset})");
+                        }
+                    }
                     let _ = writeln!(out, "        }}");
                 }
             }

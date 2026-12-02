@@ -255,6 +255,13 @@ pub enum Default {
     Float32(f32),
     /// A 64-bit float default.
     Float64(f64),
+    /// An enum default, carried as the enumerant's ordinal.
+    ///
+    /// The wire stores `value XOR default` for every field, so a field defaulting to a
+    /// non-zero enumerant has to know its code. Without it a writer that stores the
+    /// logical value reads back the *default* instead — the same class of defect as
+    /// 11.6.3's `List(Enum)`, one level up.
+    Enum(u16),
     /// A text default, carried as UTF-8 bytes.
     ///
     /// Text is compared and stored as bytes rather than as a `String`: a schema may
@@ -597,6 +604,9 @@ fn read_default(
         // these bytes can express, and writing zero would contradict the schema.
         12 => Default::Text(value.get_text(0, budget)?.to_vec()),
         13 => Default::Data(value.get_data(0, budget)?.to_vec()),
+        // `Value.enum` is a u16 in the same data slot as every other scalar default;
+        // the ordinal is the enumerant's position, which is what the wire carries.
+        15 => Default::Enum(value.get_u16(1)),
         _ => Default::Unsupported,
     })
 }
