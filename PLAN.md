@@ -879,6 +879,20 @@ far pointer 可以把列表体放到另一个段。而我在性能优化时让
 
 ---
 
+### 11.4 codegen 处理 `rpc.capnp`（已完成）
+
+`rpc.capnp`（RPC 协议自身的 schema，26 个节点 / 22 个 struct）用我们的生成器跑通：
+**生成的代码零错误、零警告编译**。这是 P8 线上协议的前置条件，也是对 codegen 的
+最强检验——它含大量嵌套 union 与 group。
+
+测试 `capnpc/tests/rpc_schema.rs`（fixture 为编译好的请求）覆盖：
+节点计数、协议 struct 存在性、`Return` 的 6 个 union 变体、以及生成代码的
+`-D warnings` 编译。
+
+**一处测试假设的修正**：我原以为 `Call` 自身有 union，实测上游也报
+`discriminantCount = 0`——`sendResultsTo` 是嵌套 group 而非 `Call` 的 union。
+协议的主要 union 在 `Return`（6 个变体，判别槽 3）。
+
 ## 11.5 D8 决策：RPC 的并发模型与安全边界
 
 > **状态：已定稿（2026-12-02）。**
