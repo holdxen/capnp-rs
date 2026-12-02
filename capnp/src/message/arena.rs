@@ -34,6 +34,12 @@ use crate::wire::BYTES_PER_WORD;
 pub struct Arena<A: Allocator = super::word::HeapAllocator> {
     segments: RefCell<Vec<Segment>>,
     allocator: RefCell<A>,
+    /// High-water mark of allocated words per segment.
+    ///
+    /// Separate from `Segment::len` so that pre-sizing a segment does not make the
+    /// allocator skip the words it just reserved: the first object goes at word 1
+    /// (after the root pointer), not at the segment's capacity.
+    used: RefCell<Vec<usize>>,
 }
 
 impl<A: Allocator> core::fmt::Debug for Arena<A> {
@@ -50,6 +56,7 @@ impl<A: Allocator> Arena<A> {
         Self {
             segments: RefCell::new(Vec::new()),
             allocator: RefCell::new(allocator),
+            used: RefCell::new(Vec::new()),
         }
     }
 
@@ -85,7 +92,9 @@ impl<A: Allocator> Arena<A> {
         }
         let mut seg = self.allocator.borrow_mut().allocate_segment(words)?;
         seg.grow_to(words);
+        let initial_used = 0;
         self.segments.borrow_mut().push(seg);
+        self.used.borrow_mut().push(initial_used);
         Ok(())
     }
 
@@ -98,6 +107,7 @@ impl<A: Allocator> Arena<A> {
         let mut seg = self.allocator.borrow_mut().allocate_segment(words)?;
         seg.grow_to(words);
         self.segments.borrow_mut().push(seg);
+        self.used.borrow_mut().push(0);
         Ok(id)
     }
 
@@ -208,17 +218,50 @@ impl<A: Allocator> Arena<A> {
         Ok(out)
     }
 
-    /// Highest word index that has not been handed out yet in `segment_id`.
+    /// Next word that has never been handed out in `segment_id`.
     ///
-    /// The arena does not track allocation pointers the way upstream's arena does;
-    /// instead each segment's *used* length is its live high-water mark. Callers that
-    /// need a stable "next free word" should treat the segment length as that mark.
+    /// This is the arena's allocation cursor. Objects are placed here and the cursor
+    /// advances, so allocation stays dense (which matters for canonical form and for
+    /// not wasting the space reserved by `ensure_segment`).
     ///
     /// # Errors
     /// [`Error::BadSegment`] when the segment does not exist.
     pub fn next_free_word(&self, segment_id: usize) -> Result<usize> {
-        self.segment_len(segment_id)
+        self.used
+            .borrow()
+            .get(segment_id)
+            .copied()
             .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))
+    }
+
+    /// Allocates `words` words at the cursor, returning the first word index.
+    ///
+    /// The cursor advances past the reservation, so consecutive allocations are dense
+    /// and never overlap — which is what makes multiple live handles safe.
+    ///
+    /// # Errors
+    /// [`Error::BadSegment`] or the allocator's error.
+    pub fn reserve(&self, segment_id: usize, words: usize) -> Result<usize> {
+        let start = self.next_free_word(segment_id)?;
+        let end = start.checked_add(words).ok_or(Error::OutOfBounds)?;
+        self.reserve_until(segment_id, end)?;
+        Ok(start)
+    }
+
+    /// Advances the allocation cursor to `word`, allocating segment space as needed.
+    ///
+    /// # Errors
+    /// [`Error::BadSegment`] or the allocator's error.
+    pub fn reserve_until(&self, segment_id: usize, word: usize) -> Result<()> {
+        self.ensure_segment(segment_id, word)?;
+        let mut used = self.used.borrow_mut();
+        let slot = used
+            .get_mut(segment_id)
+            .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
+        if *slot < word {
+            *slot = word;
+        }
+        Ok(())
     }
 
     /// Writes `bytes` at an explicit byte offset.

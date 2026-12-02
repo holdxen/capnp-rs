@@ -158,10 +158,9 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         let body_words = data_words
             .checked_add(pointer_count)
             .ok_or(Error::OutOfBounds)?;
-        // Allocate the body right after the highest word in use.
-        let body_start = self.arena.next_free_word(self.segment_id)?;
-        self.arena
-            .ensure_segment(self.segment_id, body_start + body_words)?;
+        // Claim the body at the allocation cursor. The cursor advances, so a second
+        // `init_struct` on this handle gets a distinct, non-overlapping range.
+        let body_start = self.arena.reserve(self.segment_id, body_words)?;
         let upper = u32::try_from(data_words).map_err(|_| Error::OutOfBounds)?
             | (u32::try_from(pointer_count).map_err(|_| Error::OutOfBounds)? << 16);
         self.write_pointer(ptr_word, ptr_word, body_start, Kind::Struct, upper)?;
@@ -190,23 +189,29 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
 
     /// Initializes pointer field `i` as a list of `count` elements of `element_size`.
     ///
+    /// Inline-composite lists cannot be created through this method because they need
+    /// a tag word describing the element layout; use [`Self::init_struct_list`] for
+    /// those.
+    ///
     /// # Errors
     /// - [`Error::OutOfBounds`] when the field index is out of range.
+    /// - [`Error::NotAList`] when `element_size` is inline-composite.
     pub fn init_list(
         &self,
         i: usize,
         element_size: crate::wire::ElementSize,
         count: usize,
     ) -> Result<crate::wire::ListBody> {
+        if element_size == crate::wire::ElementSize::InlineComposite {
+            return Err(Error::NotAList);
+        }
         let ptr_word = self.pointer_word(i).ok_or(Error::OutOfBounds)?;
         let bits = u64::from(element_size.data_bits())
             .checked_mul(u64::try_from(count).unwrap_or(u64::MAX))
             .ok_or(Error::OutOfBounds)?;
         let words = usize::try_from(crate::wire::element::round_bits_up_to_words(bits))
             .map_err(|_| Error::OutOfBounds)?;
-        let body_start = self.arena.next_free_word(self.segment_id)?;
-        self.arena
-            .ensure_segment(self.segment_id, body_start + words)?;
+        let body_start = self.arena.reserve(self.segment_id, words)?;
         self.write_pointer(
             ptr_word,
             ptr_word,
@@ -225,6 +230,86 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         })
     }
 
+    /// Initializes pointer field `i` as a list of `count` structs.
+    ///
+    /// The wire layout is a tag word followed by tightly packed element bodies. The
+    /// list pointer's upper half holds the *word* count of the bodies (excluding the
+    /// tag); the tag carries the *element* count in its low half. Getting those two
+    /// backwards is the bug class `wire::list` has a dedicated test for.
+    ///
+    /// # Errors
+    /// - [`Error::OutOfBounds`] when the field index is out of range.
+    pub fn init_struct_list(
+        &self,
+        i: usize,
+        count: usize,
+        element_data_words: usize,
+        element_pointer_count: usize,
+    ) -> Result<crate::wire::ListBody> {
+        let ptr_word = self.pointer_word(i).ok_or(Error::OutOfBounds)?;
+        let stride = element_data_words
+            .checked_add(element_pointer_count)
+            .ok_or(Error::OutOfBounds)?;
+        let element_words = stride.checked_mul(count).ok_or(Error::OutOfBounds)?;
+        let body_words = element_words.checked_add(1).ok_or(Error::OutOfBounds)?;
+
+        // Body starts at the next free word; word 0 of it is the tag.
+        let tag_word = self.arena.reserve(self.segment_id, body_words)?;
+        let elements_start = tag_word + 1;
+
+        // List pointer: inline composite, word count = element words (tag excluded).
+        self.write_pointer(
+            ptr_word,
+            ptr_word,
+            tag_word,
+            Kind::List,
+            (crate::wire::ElementSize::InlineComposite as u32)
+                | (u32::try_from(element_words).map_err(|_| Error::OutOfBounds)? << 3),
+        )?;
+
+        // Tag: a struct pointer whose low half carries the element count.
+        let tag_upper = u32::try_from(element_data_words).map_err(|_| Error::OutOfBounds)?
+            | (u32::try_from(element_pointer_count).map_err(|_| Error::OutOfBounds)? << 16);
+        let tag_lower = u32::try_from(count).map_err(|_| Error::OutOfBounds)? << 2;
+        let tag = u64::from(tag_lower) | (u64::from(tag_upper) << 32);
+        self.arena.write_word(self.segment_id, tag_word, tag)?;
+
+        Ok(crate::wire::ListBody {
+            segment_id: self.segment_id,
+            word_index: elements_start,
+            element_count: count,
+            element_size: crate::wire::ElementSize::InlineComposite,
+            step_bits: u32::try_from(stride)
+                .map_err(|_| Error::OutOfBounds)?
+                .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+            struct_data_bits: u32::try_from(element_data_words)
+                .map_err(|_| Error::OutOfBounds)?
+                .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+            struct_pointer_count: element_pointer_count,
+        })
+    }
+
+    /// A handle to element `index` of a struct list created by
+    /// [`Self::init_struct_list`].
+    ///
+    /// # Errors
+    /// - [`Error::OutOfBounds`] when the index is out of range.
+    pub fn get_struct_element(
+        &self,
+        list: crate::wire::ListBody,
+        index: usize,
+    ) -> Result<StructBuilder<'a, A>> {
+        let start = list.struct_element_start(index).ok_or(Error::OutOfBounds)?;
+        Ok(StructBuilder::new(
+            self.arena,
+            list.segment_id,
+            start,
+            usize::try_from(list.struct_data_bits / crate::wire::BITS_PER_WORD_U32)
+                .map_err(|_| Error::OutOfBounds)?,
+            list.struct_pointer_count,
+        ))
+    }
+
     /// Writes text into pointer field `i` in one call.
     ///
     /// # Errors
@@ -234,9 +319,7 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         let len = text.len();
         let count = len + 1; // include NUL
         let words = count.div_ceil(BYTES_PER_WORD);
-        let body_start = self.arena.next_free_word(self.segment_id)?;
-        self.arena
-            .ensure_segment(self.segment_id, body_start + words)?;
+        let body_start = self.arena.reserve(self.segment_id, words)?;
         self.write_pointer(
             ptr_word,
             ptr_word,
@@ -311,10 +394,25 @@ mod tests {
         arena
     }
 
+    /// Reserves the struct's own words at the cursor, then builds a handle for it.
+    ///
+    /// Hand-built coordinates are only valid when the allocation cursor agrees with
+    /// them, so tests that allocate bodies must first claim the struct's words.
+    fn struct_at_cursor(
+        arena: &Arena<HeapAllocator>,
+        data_words: usize,
+        pointer_count: usize,
+    ) -> StructBuilder<'_, HeapAllocator> {
+        let start = arena
+            .reserve(0, data_words + pointer_count)
+            .expect("reserve struct words");
+        StructBuilder::new(arena, 0, start, data_words, pointer_count)
+    }
+
     #[test]
     fn writes_and_reads_scalar_fields() {
         let arena = arena();
-        let s = StructBuilder::new(&arena, 0, 0, 2, 0);
+        let s = struct_at_cursor(&arena, 2, 0);
         s.set_u32(0, 42).unwrap();
         s.set_u64(1, 0x0102_0304_0506_0708).unwrap();
         assert_eq!(s.get_u32(0).unwrap(), 42);
@@ -324,7 +422,7 @@ mod tests {
     #[test]
     fn out_of_range_field_is_an_error() {
         let arena = arena();
-        let s = StructBuilder::new(&arena, 0, 0, 1, 0);
+        let s = struct_at_cursor(&arena, 1, 0);
         // A 1-word data section holds two u32 fields, not three.
         assert!(s.set_u32(2, 1).is_err());
         assert!(s.set_u64(1, 1).is_err());
@@ -333,7 +431,7 @@ mod tests {
     #[test]
     fn parent_and_children_can_coexist() {
         let arena = arena();
-        let parent = StructBuilder::new(&arena, 0, 0, 1, 2);
+        let parent = struct_at_cursor(&arena, 1, 2);
         parent.set_u32(0, 42).unwrap();
 
         let a = parent.init_struct(0, 1, 0).unwrap();
@@ -357,16 +455,17 @@ mod tests {
     #[test]
     fn set_text_writes_string_and_nul() {
         let arena = arena();
-        let s = StructBuilder::new(&arena, 0, 0, 0, 1);
+        let s = struct_at_cursor(&arena, 0, 1);
         s.set_text(0, "hello").unwrap();
 
-        // With 0 data words the single pointer slot is word 0.
-        let ptr = Pointer::decode(arena.read_word(0, 0).unwrap());
+        // With 0 data words the single pointer slot is the struct's first word.
+        let slot = s.word_index();
+        let ptr = Pointer::decode(arena.read_word(0, slot).unwrap());
         assert_eq!(ptr.kind(), Kind::List);
         assert_eq!(ptr.list_element_size(), crate::wire::ElementSize::Byte);
         assert_eq!(ptr.list_element_count(), 6, "5 bytes plus NUL");
 
-        let body = crate::wire::body_word_index(0, ptr.signed_offset()).unwrap();
+        let body = crate::wire::body_word_index(slot, ptr.signed_offset()).unwrap();
         let bytes = arena.read_bytes(0, body, 6).unwrap();
         assert_eq!(bytes, b"hello\0");
     }
@@ -374,10 +473,11 @@ mod tests {
     #[test]
     fn clear_makes_pointer_null() {
         let arena = arena();
-        let s = StructBuilder::new(&arena, 0, 0, 0, 1);
+        let s = struct_at_cursor(&arena, 0, 1);
+        let slot = s.word_index();
         s.set_text(0, "x").unwrap();
-        assert_ne!(arena.read_word(0, 0).unwrap(), 0);
+        assert_ne!(arena.read_word(0, slot).unwrap(), 0);
         s.clear(0).unwrap();
-        assert_eq!(arena.read_word(0, 0).unwrap(), 0);
+        assert_eq!(arena.read_word(0, slot).unwrap(), 0);
     }
 }

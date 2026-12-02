@@ -53,7 +53,9 @@ impl<A: Allocator> Builder<A> {
             .checked_add(pointer_count)
             .ok_or(Error::OutOfBounds)?;
         let body_start = 1; // word 0 is the root pointer
-        self.arena.ensure_segment(0, body_start + body_words)?;
+        // Move the allocation cursor past the root pointer *and* its body, so nested
+        // objects allocated later cannot overwrite the root.
+        self.arena.reserve_until(0, body_start + body_words)?;
 
         // Root pointer: struct at word 1.
         let upper = u32::try_from(data_words).map_err(|_| Error::OutOfBounds)?

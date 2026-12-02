@@ -14,7 +14,8 @@ pub mod primitive_list;
 pub mod resolve;
 
 pub use element::{
-    BITS_PER_WORD, BITS_PER_WORD_U64, BYTES_PER_WORD, ElementSize, round_bytes_up_to_words,
+    BITS_PER_WORD, BITS_PER_WORD_U32, BITS_PER_WORD_U64, BYTES_PER_WORD, ElementSize,
+    round_bytes_up_to_words,
 };
 pub use list::{Expected, ListBody, as_byte_slice, as_list, check_expected};
 pub use list_types::{AnyPointerList, DataList, EnumList, ListList, TextList};

@@ -455,11 +455,28 @@ list 的 `element_count` 都是错的（等于字数）。此前的测试没能�
 | arena（段管理、字节读写） | `private/arena.rs` | ✅ `message/arena.rs` |
 | struct builder（标量 / 嵌套 / 文本） | `layout.rs` 写侧 | ✅ `message/struct_builder.rs` |
 | 序列化输出（段表 + 体） | `serialize.rs` 写侧 | ✅ `Builder::to_bytes` |
-| list builder / capability / canonicalize | — | ⬜ 后续 |
+| primitive list builder | — | ✅ `init_list` |
+| struct list builder（含 tag 编码） | — | ✅ `init_struct_list` / `get_struct_element` |
+| 分配游标（dense placement） | `private/arena.rs` 分配器 | ✅ `Arena::reserve` / `reserve_until` |
+| capability / canonicalize | — | ⬜ 后续 |
 | `ScratchSpaceHeapAllocator` / `SingleSegmentAllocator` | 各约 40 行 | ⬜ 后续 |
 
-**端到端验证**：`tests/roundtrip.rs` 用写侧构造消息、读侧解析回来，9 个测试覆盖
-标量、嵌套结构体、文本、空槽位、越界拒绝、段表字节布局比对。
+**端到端验证**：`tests/roundtrip.rs` 用写侧构造消息、读侧解析回来，12 个测试覆盖
+标量、嵌套结构体、文本、struct list、primitive list、空槽位、越界拒绝、段表字节布局比对，
+以及 struct list 元素存储的互不干扰。
+
+**实现中修正的两个真实缺陷**：
+
+1. **分配游标缺失**。早期实现用「段长度」当分配起点，导致 body 落在段的**预留容量尾部**，
+   既浪费空间又让消息无法成为 canonical。改为显式游标（`Arena::used`）后分配是稠密的。
+2. **`init_root_struct` 未推进游标**。游标改造后，root 的 body 没有被计入，后续嵌套对象
+   会覆盖 root 的指针字。修法是在初始化 root 时 `reserve_until(root_ptr + body)`。
+
+这两条都是「测试先失败、再修实现」发现的：`roundtrip` 的 4 个用例在游标改造后立刻变红。
+
+**struct list 的 tag 编码**是最容易错的地方（P3 曾在读侧踩过同一坑）：列表指针的高半字存
+**字数**（不含 tag），而 tag 的低半字存**元素数**。`struct_list_roundtrip` 现在端到端验证
+这条往返。
 
 ### 8.2 D5 决策：builder 架构
 

@@ -162,3 +162,95 @@ fn uninitialized_pointer_reads_as_null() {
     assert_eq!(r.get_text(0, &mut budget).unwrap(), b"hi");
     assert!(!r.is_pointer_non_null(1), "untouched slot stays null");
 }
+
+#[test]
+fn struct_list_roundtrip() {
+    // Root: 0 data words, 1 pointer. The pointer holds a 3-element struct list where
+    // each element has 1 data word.
+    let builder = Builder::new_default();
+    let root = builder.init_root_struct(0, 1).unwrap();
+    let list = root.init_struct_list(0, 3, 1, 0).unwrap();
+    assert_eq!(list.element_count, 3);
+    assert_eq!(list.struct_data_bits, 64);
+
+    for (i, expected) in [11u64, 22, 33].into_iter().enumerate() {
+        let element = root.get_struct_element(list, i).unwrap();
+        element.set_u64(0, expected).unwrap();
+    }
+
+    let bytes = builder.to_bytes().unwrap();
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(256);
+    let r = reader.root(&mut budget).unwrap();
+
+    let read_back = r.get_struct_list(0, &mut budget).unwrap();
+    assert_eq!(
+        read_back.element_count, 3,
+        "element count must survive the tag round trip"
+    );
+    assert_eq!(read_back.struct_data_bits, 64);
+
+    for (i, expected) in [11u64, 22, 33].into_iter().enumerate() {
+        let element = r.get_struct_from_list(read_back, i, &mut budget).unwrap();
+        assert_eq!(element.get_u64(0), expected);
+    }
+}
+
+#[test]
+fn struct_list_elements_have_distinct_storage() {
+    let builder = Builder::new_default();
+    let root = builder.init_root_struct(0, 1).unwrap();
+    let list = root.init_struct_list(0, 2, 2, 0).unwrap();
+
+    let a = root.get_struct_element(list, 0).unwrap();
+    let b = root.get_struct_element(list, 1).unwrap();
+    assert_ne!(a.word_index(), b.word_index());
+    assert_eq!(
+        b.word_index() - a.word_index(),
+        2,
+        "stride is two words for two-word elements"
+    );
+
+    a.set_u64(0, 1).unwrap();
+    b.set_u64(0, 2).unwrap();
+    // Writing one element must not disturb the other.
+    a.set_u64(1, 10).unwrap();
+    assert_eq!(a.get_u64(0).unwrap(), 1);
+    assert_eq!(a.get_u64(1).unwrap(), 10);
+    assert_eq!(b.get_u64(0).unwrap(), 2);
+    assert_eq!(
+        b.get_u64(1).unwrap(),
+        0,
+        "second element's word 1 untouched"
+    );
+}
+
+#[test]
+fn primitive_list_roundtrip() {
+    use capnp::wire::{ElementSize, PrimitiveListReader};
+
+    let builder = Builder::new_default();
+    let root = builder.init_root_struct(0, 1).unwrap();
+    let list = root.init_list(0, ElementSize::TwoBytes, 3).unwrap();
+    assert_eq!(list.element_count, 3);
+
+    // Write three u16 codes through the arena-backed list body.
+    let element_bytes = [1u8, 0, 2, 0, 3, 0];
+    builder
+        .arena()
+        .write_bytes_at(0, list.word_index * 8, &element_bytes)
+        .unwrap();
+
+    let bytes = builder.to_bytes().unwrap();
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(64);
+    let r = reader.root(&mut budget).unwrap();
+    let read_back = r.get_primitive_list(0, &mut budget).unwrap();
+    assert_eq!(read_back.element_count, 3);
+
+    let typed: PrimitiveListReader<'_, '_, u16> =
+        PrimitiveListReader::new(read_back, &reader).unwrap();
+    assert_eq!(typed.get(0), 1);
+    assert_eq!(typed.get(1), 2);
+    assert_eq!(typed.get(2), 3);
+}
