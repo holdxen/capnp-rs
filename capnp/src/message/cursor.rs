@@ -49,9 +49,11 @@ impl<'m, 'a> Cursor<'m, 'a> {
     }
 }
 
-// These assertions pin down the thread-safety contract. They are the executable
-// form of the analysis in PLAN.md §5.2: `Cursor` must stay `Send + Sync`, otherwise
-// handles that borrow it would silently become `!Sync`.
+// These assertions pin down the thread-safety contract for the *cursor itself*.
+// They are necessary but NOT sufficient: a handle that stores `&Cursor` and reads
+// through `&self` is also `Send + Sync` by these same rules, yet cannot charge the
+// budget at all (a `&` reference gives no way to mutate it), so it cannot follow
+// any pointer. See PLAN.md section 5.2.1 before changing the shape of any handle.
 const _: fn() = || {
     fn assert_send<T: Send>() {}
     fn assert_sync<T: Sync>() {}

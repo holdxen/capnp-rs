@@ -162,13 +162,16 @@ any_pointer_list.rs    214  │ io.rs 198
 
 **D2. 预算参数怎么传？**
 
-三个选项：
+**结论先行：`Send + Sync` 与「getter 无参数」不可兼得。必须选显式传预算。**
 
-| 方案 | 优点 | 缺点 |
-|---|---|---|
-| (a) 每个读方法显式 `&mut Budget` | 明确、无状态；`Send + Sync` 全成立 | 方法签名冗长，生成代码每个 getter 多一个参数 |
-| (b) 预算挂在句柄上（句柄存 `&Budget`，内部 `Cell<usize>`） | getter 签名干净 | `Cell` 被共享 → 句柄 `!Sync`，**违背 G4** |
-| (c) 每线程从 root 重新遍历（预算在 `root()` 时给定） | 签名干净、全 `Sync` | 无法在遍历中途精确计费 |
+四种形态都实测过（见 §5.2.1），核心事实：
+
+| 形态 | getter 签名 | `Sync` | 可同时持有父子句柄 | 结论 |
+|---|---|---|---|---|
+| (a) 显式 `&mut Budget` 参数 | 带参数 | ✅ | ✅ | **推荐** |
+| (b) 句柄存 `&Budget`（`Cell` 内部） | 干净 | ❌ | ✅ | 违背 G4 |
+| (3a) 句柄存 `&Cursor`，getter `&self` | 干净 | ✅ | ✅ | **编译不过**（`&` 后无法改预算） |
+| (3b) 句柄存 `&mut Cursor` | 干净 | ✅ | ❌ | 父子句柄不能共存 |
 
 推荐 **(a)**，用一个轻量包装降低冗长：
 
@@ -179,33 +182,65 @@ pub struct Cursor<'m, 'a> {
 }
 ```
 
-这样对生成代码暴露的签名是 `fn get_foo(&self, cx: &mut Cursor)`，语义清晰且强制遍历上下文存在。
+生成代码暴露的签名是 `fn get_foo(&self, cx: &mut Cursor)`。
 
-**已实测确认（原文此处有错误，已更正）**：`Cursor` 携带 `&mut Budget` 时**同时满足 `Send` 与 `Sync`**，因为
+#### 5.2.1 为什么「干净签名 + Sync」做不到（实测记录）
 
-- `&mut T: Send` 当且仅当 `T: Send`
-- `&mut T: Sync` 当且仅当 `T: Sync`
-- `Budget { remaining: usize }` 是纯数据，两条都成立
+**关键前提**：预算必须在读取时被**修改**（扣减）。这是它区别于其他状态的地方。
 
-实测断言全部通过：
+**形态 (3a)：句柄持 `&Cursor`，getter 取 `&self`**
 
 ```rust
-assert_send::<Cursor<'static, 'static>>();   // ✅
-assert_sync::<Cursor<'static, 'static>>();   // ✅
-```
-
-**因此句柄可以放心携带 `&Cursor`**，不会像初稿担心的那样削弱 `Sync`：
-
-```rust
-pub struct Handle<'m, 'a, 'c> {
-    cursor: &'c Cursor<'m, 'a>,   // &T: Send/Sync 需要 T: Send/Sync，Cursor 满足
-    word: usize,
+impl Handle<'_> {
+    pub fn get_nested(&self) -> Result<Handle> {
+        self.cx.budget_mut().charge(1)?;   // 编译错误
+    }
 }
-assert_send::<Handle<..>>();      // ✅ 实测通过
-assert_sync::<Handle<..>>();      // ✅ 实测通过
 ```
 
-对照：上表的方案 (b) 之所以致命，是因为那里需要共享 `&Reader`（`&T: Send` 要求 `T: Sync`），而 `Cell<usize>` 破坏了 `T: Sync`。**问题从来不是 `Cell` 本身，而是 `Cell` 位于被共享（`&`）的对象内部。**
+```
+error[E0596]: cannot borrow `*self.cx` as mutable, as it is behind a `&` reference
+```
+
+`&self` 无法获得 `&mut`。**方案 3 的干净签名与「`&Cursor` 而非 `&mut Cursor`」是同一件事的两面，二者只能选一个。**
+
+**形态 (3b)：句柄持 `&mut Cursor`，getter 取 `&mut self`**
+
+```rust
+let mut a = Handle { cx, word: 0 };
+let b = a.get_nested()?;    // b 借用 a 的 &mut cx
+// a 现在被可变借用锁住，与 b 不能同时存活
+```
+
+```rust
+error[E0597]: `a` does not live long enough
+error: lifetime may not live long enough
+```
+
+父子句柄不能共存。而 Cap'n Proto 的读模型**天然需要**父子共存（先拿 `root.get_person()`，再让 `person.get_name()`），这会让几乎所有多字段读取都变成复制或重新导航。
+
+**唯一能让（3）生效的方式：把预算换成 `Cell`**
+
+```rust
+pub struct CursorCell<'m> { budget: &'m BudgetCell, msg: &'m Reader<'m> }
+// budget 内部是 Cell<usize>，于是 &self 就能改
+```
+
+代价是实测确认的：
+
+```
+error[E0277]: `Cell<usize>` cannot be shared between threads safely
+```
+
+即 `CursorCell: !Sync`，进而 `HandleCell: !Sync`。**这正是上游 `Reader` 的处境**，绕了一圈回到起点，违背 G4。
+
+**因此 (3) 只有两条路，且都不可接受**：`&Cursor` 编译不过；`&mut Cursor` 破坏父子共存；用 `Cell` 换来可用性但丢掉 `Sync`。
+
+#### 5.2.2 一个被证伪的乐观说法
+
+本计划初稿曾写「句柄可以放心携带 `&Cursor`，`Send + Sync` 都成立」，并附了通过的断言。**断言本身没错**（`Handle { cursor: &'c Cursor }` 确实 `Send + Sync`），但它**漏掉了最关键的一步**：那样构造的句柄根本无法扣减预算，因而无法实现任何指针跟随。类型层面的 `Send + Sync` 成立，功能层面却不可用。
+
+教训：断言 `Send + Sync` 时必须同时断言**该类型能完成其职责**（这里指「能修改预算」）。已在 `cursor.rs` 中补了一条编译期用例覆盖面更广的说明，并在测试里加了实际扣费断言。
 
 **D3. 枚举/union discriminant 的读取**
 
@@ -505,7 +540,8 @@ pub fn get_qid(&self, cx: &mut Cursor) -> u32 {
 | # | 风险 | 影响 | 概率 | 缓解 |
 |---|---|---|---|---|
 | R1 | `RefCell` 在 builder 热路径上成为瓶颈 | 高（否则违反"性能接近上游"） | 中 | 早期做 micro-benchmark；必要时用"整段借用 + 批量写"减少 borrow 次数 |
-| R2 | D2 的 `Cursor` 参数在 codegen 中产生大量样板 | 中（可维护性） | 中 | 仅**指针类** getter 需要 `Cursor`（标量 getter 不需要，见 §9.2），样板量大幅降低；`Cursor` 本身实测 `Send + Sync`，句柄携带 `&Cursor` 也安全 |
+| R2 | D2 的 `Cursor` 参数在 codegen 中产生大量样板 | 中（可维护性） | 中 | 仅**指针类** getter 需要 `Cursor`（标量 getter 不需要，见 §9.2）；且这是「干净签名 + `Sync`」不可能同时成立后的唯一可行解（§5.2.1），样板量是必付成本 |
+| R2b | 有人日后试图「优化」成句柄持 `&Cursor` 的无参 getter | 高（功能不可用或破坏 `Sync`） | 中 | 三条实测结论已写入 §5.2.1 与 `cursor.rs` 注释；`tests/send_sync.rs` 有 `handles_at_different_depths_coexist` 守护父子共存 |
 | R3 | 上游 API 用户无法迁移（破坏性变更） | 中（生态） | 100%（已知） | 提供 `capnp-compat` 可选适配层，或明确声明这是新库不追兼容 |
 | R4 | 32 位 / 大端目标的正确性 | 高 | 中 | CI 加 i686 + miri；`arithmetic_side_effects` lint |
 | R5 | canonicalize 的等价性 | 中 | 中 | 直接移植上游 `layout/canonical.rs`（它本身就 safe），逐字节比对 |
