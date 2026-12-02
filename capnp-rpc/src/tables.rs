@@ -1,0 +1,393 @@
+//! The question and answer tables.
+//!
+//! ## What these tables are for
+//!
+//! Every `Call` carries a question id chosen by the caller; every `Return` carries that
+//! same id back. The caller keeps a *question table* to match returns to the requests
+//! that are waiting for them, and the callee keeps an *answer table* so it can route a
+//! later `Finish` to the resources held for that call.
+//!
+//! ## Id reuse
+//!
+//! The protocol requires ids to be free for reuse once a question is finished, and it
+//! forbids reusing one that is still open. A monotonic counter alone would overflow on a
+//! long-lived connection, so the allocator hands out the lowest free id instead. That is
+//! also what makes the table's size an accurate measure of in-flight calls.
+//!
+//! ## Locking
+//!
+//! These tables use `Mutex` freely (decision D8): an RPC connection is shared between
+//! threads, and a question table is exactly the kind of state that must be. None of this
+//! reaches `capnp`, where a field read still takes no lock.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use capnp::error::{Error, Result};
+
+/// An id for an outstanding call, as it appears in `rpc.capnp`.
+pub type QuestionId = u32;
+
+/// A slot in the question table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuestionState {
+    /// A `Call` has been sent and no `Return` has arrived.
+    AwaitingReturn,
+    /// A `Return` arrived; a `Finish` still needs to be sent.
+    ReturnReceived,
+    /// A `Finish` was sent, or will be skipped, so the id may be reused.
+    Finished,
+}
+
+/// An entry in the question table.
+#[derive(Clone, Debug)]
+pub struct Question {
+    state: QuestionState,
+    /// Whether a `Finish` should be sent when this question completes.
+    send_finish: bool,
+}
+
+impl Question {
+    /// The question's current state.
+    #[must_use]
+    pub fn state(&self) -> &QuestionState {
+        &self.state
+    }
+
+    /// Whether a `Finish` message should be sent for this question.
+    #[must_use]
+    pub fn send_finish(&self) -> bool {
+        self.send_finish
+    }
+}
+
+/// A slot in the answer table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnswerState {
+    /// The call is running; no `Return` has been sent.
+    Pending,
+    /// A `Return` was sent; waiting for the peer's `Finish`.
+    ReturnSent,
+    /// A `Finish` arrived, so the entry may be dropped.
+    Finished,
+}
+
+/// An entry in the answer table.
+#[derive(Clone, Debug)]
+pub struct Answer {
+    state: AnswerState,
+}
+
+impl Answer {
+    /// The answer's current state.
+    #[must_use]
+    pub fn state(&self) -> &AnswerState {
+        &self.state
+    }
+}
+
+/// Tracks the ids of calls this side has sent.
+#[derive(Clone, Debug, Default)]
+pub struct QuestionTable {
+    inner: Arc<Mutex<BTreeMap<QuestionId, Question>>>,
+}
+
+impl QuestionTable {
+    /// An empty table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Allocates the lowest free id and marks it as awaiting a return.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn allocate(&self, send_finish: bool) -> Result<QuestionId> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("question table is poisoned"))?;
+
+        // The lowest id whose slot is free. Finished entries are removed on completion,
+        // so any absent id below the maximum is reusable.
+        let mut candidate: QuestionId = 0;
+        for &id in map.keys() {
+            if id == candidate {
+                candidate = id
+                    .checked_add(1)
+                    .ok_or(Error::BuildFailed("no question ids remain"))?;
+            } else if id > candidate {
+                break;
+            }
+        }
+
+        map.insert(
+            candidate,
+            Question {
+                state: QuestionState::AwaitingReturn,
+                send_finish,
+            },
+        );
+        Ok(candidate)
+    }
+
+    /// Records that a `Return` arrived for `id`.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the lock is poisoned.
+    /// - [`Error::BuildFailed`] when `id` has no entry, which means the peer sent a
+    ///   return for a question this side never asked.
+    pub fn receive_return(&self, id: QuestionId) -> Result<()> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("question table is poisoned"))?;
+        let entry = map
+            .get_mut(&id)
+            .ok_or(Error::BuildFailed("return for an unknown question id"))?;
+        if entry.state != QuestionState::AwaitingReturn {
+            return Err(Error::BuildFailed("duplicate return for a question"));
+        }
+        entry.state = QuestionState::ReturnReceived;
+        Ok(())
+    }
+
+    /// Marks `id` finished, freeing it for reuse.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the lock is poisoned.
+    /// - [`Error::BuildFailed`] when `id` has no entry.
+    pub fn finish(&self, id: QuestionId) -> Result<Question> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("question table is poisoned"))?;
+        let mut entry = map
+            .remove(&id)
+            .ok_or(Error::BuildFailed("finish for an unknown question id"))?;
+        entry.state = QuestionState::Finished;
+        Ok(entry)
+    }
+
+    /// The entry for `id`, if any.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn get(&self, id: QuestionId) -> Result<Option<Question>> {
+        let map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("question table is poisoned"))?;
+        Ok(map.get(&id).cloned())
+    }
+
+    /// Number of outstanding questions.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn len(&self) -> Result<usize> {
+        let map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("question table is poisoned"))?;
+        Ok(map.len())
+    }
+
+    /// Whether no question is outstanding.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn is_empty(&self) -> Result<bool> {
+        Ok(self.len()? == 0)
+    }
+}
+
+/// Tracks the ids of calls this side has received.
+#[derive(Clone, Debug, Default)]
+pub struct AnswerTable {
+    inner: Arc<Mutex<BTreeMap<QuestionId, Answer>>>,
+}
+
+impl AnswerTable {
+    /// An empty table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a call that arrived with `id`.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the lock is poisoned.
+    /// - [`Error::BuildFailed`] when `id` is already open, which means the peer reused a
+    ///   question id without finishing the previous call.
+    pub fn open(&self, id: QuestionId) -> Result<()> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("answer table is poisoned"))?;
+        if map.contains_key(&id) {
+            return Err(Error::BuildFailed("question id reused while still open"));
+        }
+        map.insert(
+            id,
+            Answer {
+                state: AnswerState::Pending,
+            },
+        );
+        Ok(())
+    }
+
+    /// Records that this side sent a `Return` for `id`.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the lock is poisoned.
+    /// - [`Error::BuildFailed`] when `id` has no open entry.
+    pub fn send_return(&self, id: QuestionId) -> Result<()> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("answer table is poisoned"))?;
+        let entry = map
+            .get_mut(&id)
+            .ok_or(Error::BuildFailed("return for an unknown answer id"))?;
+        if entry.state != AnswerState::Pending {
+            return Err(Error::BuildFailed("duplicate return for an answer"));
+        }
+        entry.state = AnswerState::ReturnSent;
+        Ok(())
+    }
+
+    /// Records that the peer sent a `Finish` for `id`, dropping the entry.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the lock is poisoned.
+    /// - [`Error::BuildFailed`] when `id` has no entry.
+    pub fn receive_finish(&self, id: QuestionId) -> Result<Answer> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("answer table is poisoned"))?;
+        let mut entry = map
+            .remove(&id)
+            .ok_or(Error::BuildFailed("finish for an unknown answer id"))?;
+        entry.state = AnswerState::Finished;
+        Ok(entry)
+    }
+
+    /// Number of open answers.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn len(&self) -> Result<usize> {
+        let map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("answer table is poisoned"))?;
+        Ok(map.len())
+    }
+
+    /// Whether no answer is open.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn is_empty(&self) -> Result<bool> {
+        Ok(self.len()? == 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn question_ids_start_at_zero_and_increase() {
+        let table = QuestionTable::new();
+        assert_eq!(table.allocate(true).unwrap(), 0);
+        assert_eq!(table.allocate(true).unwrap(), 1);
+        assert_eq!(table.allocate(true).unwrap(), 2);
+        assert_eq!(table.len().unwrap(), 3);
+    }
+
+    /// A finished id must be handed out again rather than growing the counter forever.
+    #[test]
+    fn finished_ids_are_reused_in_order() {
+        let table = QuestionTable::new();
+        assert_eq!(table.allocate(true).unwrap(), 0);
+        assert_eq!(table.allocate(true).unwrap(), 1);
+        assert_eq!(table.allocate(true).unwrap(), 2);
+
+        table.finish(1).unwrap();
+        assert_eq!(
+            table.allocate(true).unwrap(),
+            1,
+            "lowest free id comes back"
+        );
+
+        table.finish(0).unwrap();
+        assert_eq!(table.allocate(true).unwrap(), 0);
+    }
+
+    /// A return for a question that was never asked is a protocol violation.
+    #[test]
+    fn unknown_return_is_rejected() {
+        let table = QuestionTable::new();
+        assert!(table.receive_return(7).is_err());
+    }
+
+    /// Two returns for one call is also a violation.
+    #[test]
+    fn duplicate_return_is_rejected() {
+        let table = QuestionTable::new();
+        let id = table.allocate(true).unwrap();
+        table.receive_return(id).unwrap();
+        assert!(table.receive_return(id).is_err());
+    }
+
+    #[test]
+    fn question_lifecycle() {
+        let table = QuestionTable::new();
+        let id = table.allocate(false).unwrap();
+        assert_eq!(
+            table.get(id).unwrap().unwrap().state(),
+            &QuestionState::AwaitingReturn
+        );
+        assert!(!table.get(id).unwrap().unwrap().send_finish());
+
+        table.receive_return(id).unwrap();
+        assert_eq!(
+            table.get(id).unwrap().unwrap().state(),
+            &QuestionState::ReturnReceived
+        );
+
+        let finished = table.finish(id).unwrap();
+        assert_eq!(finished.state(), &QuestionState::Finished);
+        assert!(table.is_empty().unwrap());
+    }
+
+    #[test]
+    fn answer_lifecycle() {
+        let table = AnswerTable::new();
+        table.open(3).unwrap();
+        table.send_return(3).unwrap();
+        let finished = table.receive_finish(3).unwrap();
+        assert_eq!(finished.state(), &AnswerState::Finished);
+        assert!(table.is_empty().unwrap());
+    }
+
+    /// Reusing an id while its answer is still open would corrupt the peer's table.
+    #[test]
+    fn reusing_an_open_answer_id_is_rejected() {
+        let table = AnswerTable::new();
+        table.open(5).unwrap();
+        assert!(table.open(5).is_err());
+    }
+
+    #[test]
+    fn tables_are_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<QuestionTable>();
+        assert_send_sync::<AnswerTable>();
+    }
+}

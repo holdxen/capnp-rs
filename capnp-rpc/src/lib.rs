@@ -16,6 +16,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod tables;
 pub mod wire;
 
 use std::collections::HashMap;
