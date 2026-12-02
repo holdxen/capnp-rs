@@ -361,6 +361,7 @@ mod end_to_end {
 
         fn call(
             self: Arc<Self>,
+            _interface_id: u64,
             _method: u16,
             _params: Params,
         ) -> Pin<Box<dyn Future<Output = capnp::error::Result<Results>> + Send + 'static>> {

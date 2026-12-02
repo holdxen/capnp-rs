@@ -46,7 +46,31 @@ pub trait Capability: Send + Sync {
     /// Provides a stable identifier for this capability within its owning message.
     fn id(&self) -> u64;
 
-    /// Invokes `method` with `params`, producing a results payload.
+    /// How this capability should be described to the peer it is being sent to.
+    ///
+    /// `None` means "I am implemented locally": the sender exports me and names the
+    /// resulting export id as `senderHosted`. A capability that is itself an *import*
+    /// from that same peer returns `Some(ReceiverHosted(my_import_id))` instead, so the
+    /// peer recognises its own object and no round trip is introduced.
+    ///
+    /// The distinction is not cosmetic: a `senderHosted` id names an object in the
+    /// **sender's** export space, a `receiverHosted` id in the **receiver's**. Confusing
+    /// them resolves the descriptor to an unrelated capability.
+    fn describe(&self) -> Option<wire::CapDescriptor> {
+        None
+    }
+
+    /// Invokes `method` of `interface_id` with `params`, producing a results payload.
+    ///
+    /// ## Why the interface id is an argument
+    ///
+    /// A `CapDescriptor` names an object but says nothing about what interface it
+    /// implements, and neither does a [`Cap`](connection::Cap): the same export can be
+    /// called through several interfaces. So the id has to come from the caller's
+    /// schema — generated code passes its own `TYPE_ID`. A remote handle forwards it
+    /// verbatim into `Call.interfaceId`; a local server uses it to check the call was
+    /// addressed to an interface it actually implements, which is the check a
+    /// reference implementation performs.
     ///
     /// The receiver is `Arc<Self>` rather than `&self` so the returned future does not
     /// borrow the capability: it must be `'static` to be parked in the connection's task
@@ -56,6 +80,7 @@ pub trait Capability: Send + Sync {
     /// Everything is `Send` so a work-stealing executor can move a task between threads.
     fn call(
         self: Arc<Self>,
+        interface_id: u64,
         method: u16,
         params: Params,
     ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>>;
@@ -74,14 +99,21 @@ pub trait Capability: Send + Sync {
 /// nothing to do with the ones the original sender meant.
 #[derive(Clone, Default)]
 pub struct CapTable {
-    capabilities: Vec<Arc<dyn Capability>>,
+    /// One slot per `CapDescriptor`. `None` is a descriptor the writer marked
+    /// `CapDescriptor.none`, which is a legal table entry meaning "no capability":
+    /// it must keep its position, or every later index would name the wrong object.
+    slots: Vec<Option<Arc<dyn Capability>>>,
 }
 
 impl core::fmt::Debug for CapTable {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // A capability has no printable form beyond its own id, which is what a
         // reader of a debug dump actually wants: which table slot names what object.
-        let ids: Vec<u64> = self.capabilities.iter().map(|c| c.id()).collect();
+        let ids: Vec<Option<u64>> = self
+            .slots
+            .iter()
+            .map(|c| c.as_ref().map(|c| c.id()))
+            .collect();
         f.debug_struct("CapTable").field("ids", &ids).finish()
     }
 }
@@ -96,28 +128,46 @@ impl CapTable {
     /// A table holding `capabilities`, indexed from zero.
     #[must_use]
     pub fn from_capabilities(capabilities: Vec<Arc<dyn Capability>>) -> Self {
-        Self { capabilities }
+        Self {
+            slots: capabilities.into_iter().map(Some).collect(),
+        }
     }
 
-    /// The capability at `index`, if the table has one.
+    /// A table with the given slots, `None` standing for a null descriptor.
+    #[must_use]
+    pub fn from_slots(slots: Vec<Option<Arc<dyn Capability>>>) -> Self {
+        Self { slots }
+    }
+
+    /// The capability at `index`, if the table has one there.
+    ///
+    /// A null slot and an out-of-range index both yield `None`, because a consumer
+    /// can do nothing in either case; the distinction only matters when the table is
+    /// sent onward, which is what [`Self::slots`] exists for.
     #[must_use]
     pub fn get(&self, index: u32) -> Option<Arc<dyn Capability>> {
         usize::try_from(index)
             .ok()
-            .and_then(|i| self.capabilities.get(i))
-            .cloned()
+            .and_then(|i| self.slots.get(i))
+            .and_then(Clone::clone)
+    }
+
+    /// Every slot, including the null ones, in wire order.
+    #[must_use]
+    pub fn slots(&self) -> &[Option<Arc<dyn Capability>>] {
+        &self.slots
     }
 
     /// Number of entries.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.capabilities.len()
+        self.slots.len()
     }
 
     /// Whether the table is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.capabilities.is_empty()
+        self.slots.is_empty()
     }
 }
 
@@ -310,9 +360,15 @@ impl Registry {
     /// # Errors
     /// - [`Error::BuildFailed`] when the id is unknown.
     /// - Whatever the capability's own `call` returns.
-    pub async fn call(&self, id: u64, method: u16, params: Params) -> Result<Results> {
+    pub async fn call(
+        &self,
+        id: u64,
+        interface_id: u64,
+        method: u16,
+        params: Params,
+    ) -> Result<Results> {
         let capability = self.get(id)?;
-        capability.call(method, params).await
+        capability.call(interface_id, method, params).await
     }
 }
 
@@ -339,12 +395,14 @@ impl Client {
         self.id
     }
 
-    /// Calls `method` with `params`.
+    /// Calls `method` of `interface_id` with `params`.
     ///
     /// # Errors
     /// Propagates lookup and capability errors.
-    pub async fn call(&self, method: u16, params: Params) -> Result<Results> {
-        self.registry.call(self.id, method, params).await
+    pub async fn call(&self, interface_id: u64, method: u16, params: Params) -> Result<Results> {
+        self.registry
+            .call(self.id, interface_id, method, params)
+            .await
     }
 }
 
@@ -364,6 +422,7 @@ mod tests {
 
         fn call(
             self: Arc<Self>,
+            _interface_id: u64,
             method: u16,
             _params: Params,
         ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
@@ -427,7 +486,7 @@ mod tests {
         let bytes = Arc::new(valid_payload());
         let params = Params::new(bytes).expect("valid payload");
         let bad = Client::new(4, Registry::new());
-        let err = block_on(bad.call(0, params));
+        let err = block_on(bad.call(0, 0, params));
         assert!(err.is_err(), "no capability 4 is registered");
         assert_eq!(empty, Error::Truncated);
     }
@@ -447,6 +506,7 @@ mod tests {
 
             fn call(
                 self: Arc<Self>,
+                _interface_id: u64,
                 method: u16,
                 _params: Params,
             ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
@@ -468,7 +528,7 @@ mod tests {
 
         let client = Client::new(9, registry.clone());
         let params = Params::new(Arc::new(valid_payload())).unwrap();
-        let results = block_on(client.call(0, params)).expect("call succeeds");
+        let results = block_on(client.call(0, 0, params)).expect("call succeeds");
 
         assert_eq!(*counter.calls.lock().unwrap(), 1, "capability was invoked");
         // The returned payload parses and exposes its root.

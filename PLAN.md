@@ -936,6 +936,8 @@ RPC 层，从不进入 `capnp`。
 | `message::copy` | ✅ | 跨消息对象拷贝（结果值与 `unimplemented` 回显都依赖它） |
 | capability 指针 | ✅ | `capnp` 只读写表索引，不认识 capability 本体 |
 | 能力表随载荷传递 | ✅ | `Params`/`Results` 都带 `CapTable`；结果里的能力可被导出 |
+| 参数里的 capability（回调） | ✅ | `dispatch` 把 payload 的 capTable 解析成本地句柄；`Cap` 实现 `Capability`，回调可被调用 |
+| descriptor 方向 | ✅ | `CapSlot` 区分 `senderHosted`/`receiverHosted`/`receiverAnswer`/`none`，两侧 id 空间不混用 |
 | 方法返回 capability | ✅ | 结果根的 capability 被导出，`capTable` 描述它，调用方可继续调用 |
 | **与上游 C++ 实现互通** | ✅ | 双向：C++ 客户端调 Rust 服务端、Rust 客户端调 C++ 服务端，均返回 `Hello, Rust!` |
 | TCP 传输（无压缩帧） | ✅ | 分段读取，保留帧边界之外的字节 |
@@ -1067,7 +1069,7 @@ RPC 特有的，而是任何 schema 都会遇到：
 | P5 代码生成 | ✅ | reader/builder/client/server + 插件，`schema.capnp` 与 `calculator.capnp` 均 `-D warnings` 编译 |
 | P6 运行时反射 | ✅ | `StructSchema`/`DynamicStruct`/`ListValue`，且**生成代码自带描述** |
 | P7 异步 I/O | ✅ | `read_message_bytes` 分阶段读、`write_queue` 无原子、packed 双向互通 |
-| P8 RPC | ⚠️ level 1 | bootstrap/call/return/finish/release、pipelining（含 transform）、双向 capability、TCP、任务集、`Disembargo` 的 senderLoopback 回声；`Provide`/`Accept`/`Join` 与 `Disembargo.accept` 回显 unimplemented |
+| P8 RPC | ⚠️ level 1 | bootstrap/call/return/finish/release、pipelining（含 transform）、双向 capability（含**参数里的回调**）、descriptor 方向、`Disembargo` 的 senderLoopback 回声；`Provide`/`Accept`/`Join` 与 `Disembargo.accept` 回显 unimplemented |
 | P9 稳定化 | ✅ | 混合读 1.06x、`no_std+alloc`、纯 `no_alloc` 读侧、文档零警告、打包验证到发布顺序 |
 
 **两项标记为 ⚠️ 的部分都是范围而非欠账**：

@@ -822,6 +822,7 @@ mod tests {
 
         fn call(
             self: Arc<Self>,
+            _interface_id: u64,
             _method: u16,
             _params: crate::Params,
         ) -> core::pin::Pin<

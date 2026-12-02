@@ -106,14 +106,14 @@ pub struct Call {
 ///
 /// The bytes are kept whole rather than pre-resolved to a root: the payload's
 /// interpretation depends on the method's schema, which only the capability being
-/// called knows. `cap_table` holds the indices mentioned by the payload, in the
-/// order the wire declared them.
+/// called knows. `cap_slots` holds every table entry the wire declared, in order and
+/// with its direction — the order is what makes the content's indices meaningful.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParamsPayload {
     /// The message's bytes, including any segments the payload spans.
     pub bytes: Box<[u8]>,
-    /// Capability indices the payload references, resolved by the caller.
-    pub cap_indices: Vec<u32>,
+    /// The payload's capability table, resolved by the caller against its own tables.
+    pub cap_slots: Vec<CapSlot>,
 }
 
 /// A return for an outstanding question.
@@ -421,24 +421,57 @@ fn read_return(
     Ok(Inbound::Return(ret))
 }
 
-/// Reads a `Payload`: its content as a standalone message, plus its capability indices.
+/// A payload capability slot, as the wire described it.
+///
+/// The direction matters and cannot be flattened into one index: `senderHosted` names
+/// an object in the **peer's** export space, while `receiverHosted` names one in **this**
+/// side's. Treating them as the same number resolves a returned callback to the wrong
+/// object — the sender's export 3 is not the receiver's export 3.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CapSlot {
+    /// A descriptor with no capability (`CapDescriptor.none`), which still occupies
+    /// its table position.
+    None,
+    /// An object the peer hosts: an import from this side's point of view.
+    PeerHosted(u32),
+    /// An object this side hosts, named by an export id this side assigned.
+    /// `promised` is set for `senderPromise`, which means a `Resolve` will follow.
+    LocalHosted {
+        /// The export id, in this side's table.
+        id: u32,
+        /// Whether the peer called it a promise (`senderPromise`).
+        promised: bool,
+    },
+    /// A capability inside a peer answer's result, addressed by a transform.
+    /// Captured unresolved: resolving it needs the peer answer's tables.
+    PeerAnswer {
+        /// The question whose answer's result holds it.
+        question_id: u32,
+        /// The pointer fields to follow; empty means the result root.
+        transform: Vec<u16>,
+    },
+    /// A form this level does not implement (`thirdPartyHosted`).
+    Unsupported,
+}
+
+/// Reads a `Payload`: its content as a standalone message, plus its capability slots.
 ///
 /// The content is copied out into a message of its own rather than handed over as a
 /// slice of the frame. A callee parses `params.reader().root()` expecting the method's
 /// arguments, so passing the whole frame would give it the `Message` envelope instead —
-/// a payload that parses but means something else entirely. The capability indices
+/// a payload that parses but means something else entirely. The capability slots
 /// address the *payload's* table, which is why they are separate from the content.
 fn read_payload(
     payload: wire::rpc_capnp::payload::Reader<'_>,
     _bytes: &[u8],
     budget: &mut Budget,
 ) -> Result<ParamsPayload> {
-    let mut cap_indices = Vec::new();
+    let mut cap_slots = Vec::new();
     if payload.reader.is_pointer_non_null(1) {
         let table = payload.get_cap_table(budget)?;
         for i in 0..table.len() {
             let descriptor = table.get(i, budget)?;
-            cap_indices.push(descriptor_index(&descriptor));
+            cap_slots.push(descriptor_slot(&descriptor, budget)?);
         }
     }
 
@@ -484,34 +517,62 @@ fn read_payload(
 
     Ok(ParamsPayload {
         bytes: content.into_boxed_slice(),
-        cap_indices,
+        cap_slots,
     })
 }
 
-/// The table index a `CapDescriptor` names, or 0 for an entry with no slot of its own.
+/// The slot a `CapDescriptor` occupies, keeping which side hosts it.
 ///
-/// Only the index matters here: which side hosts the capability changes how it is
-/// resolved, not where it sits in the table. A descriptor this build cannot resolve
-/// (`receiverAnswer` needs pipelining; `thirdPartyHosted` needs level 3) reports 0
-/// rather than failing, so the rest of the payload stays readable.
-fn descriptor_index(descriptor: &wire::rpc_capnp::cap_descriptor::Reader<'_>) -> u32 {
+/// # Errors
+/// - Propagates errors resolving a `receiverAnswer` transform.
+fn descriptor_slot(
+    descriptor: &wire::rpc_capnp::cap_descriptor::Reader<'_>,
+    budget: &mut Budget,
+) -> Result<CapSlot> {
     use wire::rpc_capnp::cap_descriptor::CapDescriptorWhich;
 
-    match descriptor.which() {
-        // The remote vat hosts the capability and names its export or promise.
-        Some(CapDescriptorWhich::SenderHosted | CapDescriptorWhich::SenderPromise) => {
-            descriptor.get_sender_hosted()
+    Ok(match descriptor.which() {
+        // The remote vat hosts it, so the id is an import on this side.
+        Some(CapDescriptorWhich::SenderHosted) => {
+            CapSlot::PeerHosted(descriptor.get_sender_hosted())
         }
-        // This vat hosts it, so the index names one of our own imports.
-        Some(CapDescriptorWhich::ReceiverHosted) => descriptor.get_receiver_hosted(),
-        // Explicitly absent, or a form this build cannot resolve yet.
-        Some(
-            CapDescriptorWhich::None
-            | CapDescriptorWhich::ReceiverAnswer
-            | CapDescriptorWhich::ThirdPartyHosted,
-        )
-        | None => 0,
-    }
+        Some(CapDescriptorWhich::SenderPromise) => {
+            CapSlot::PeerHosted(descriptor.get_sender_promise())
+        }
+        // This vat hosts it, so the id names one of this side's own exports. Calling it
+        // back is a local dispatch, not a frame onto the wire.
+        Some(CapDescriptorWhich::ReceiverHosted) => CapSlot::LocalHosted {
+            id: descriptor.get_receiver_hosted(),
+            promised: false,
+        },
+        // A capability inside an answer this side already holds. The transform is
+        // carried unresolved because resolving it needs the answer tables.
+        Some(CapDescriptorWhich::ReceiverAnswer) => {
+            let promised = descriptor.get_receiver_answer(budget)?;
+            let mut transform = Vec::new();
+            if promised.has_transform() {
+                let ops = promised.get_transform(budget)?;
+                transform.reserve(ops.len());
+                for i in 0..ops.len() {
+                    let op = ops.get(i, budget)?;
+                    if let Some(wire::rpc_capnp::promised_answer::op::OpWhich::GetPointerField) =
+                        op.which()
+                    {
+                        transform.push(op.get_get_pointer_field());
+                    }
+                }
+            }
+            CapSlot::PeerAnswer {
+                question_id: promised.get_question_id(),
+                transform,
+            }
+        }
+        // A null descriptor is a *present* table entry with no object; keeping it as
+        // its own variant preserves the position every later index depends on.
+        Some(CapDescriptorWhich::None) | None => CapSlot::None,
+        // Level 3. Reporting it as unsupported keeps the rest of the payload readable.
+        Some(CapDescriptorWhich::ThirdPartyHosted) => CapSlot::Unsupported,
+    })
 }
 
 /// Applies a return to the question table, returning the id it freed.
@@ -718,7 +779,7 @@ mod tests {
             method: 0,
             params: ParamsPayload {
                 bytes: vec![0u8; 16].into_boxed_slice(),
-                cap_indices: Vec::new(),
+                cap_slots: Vec::new(),
             },
             results_to_caller: true,
         };

@@ -664,6 +664,7 @@ fn write_server(
     );
     let _ = writeln!(out, "        fn call(");
     let _ = writeln!(out, "            self: ::std::sync::Arc<Self>,");
+    let _ = writeln!(out, "            interface_id: u64,");
     let _ = writeln!(out, "            method: u16,");
     let _ = writeln!(out, "            params: ::capnp_rpc::Params,");
     let _ = writeln!(out, "        ) -> ::std::pin::Pin<");
@@ -677,6 +678,21 @@ fn write_server(
     let _ = writeln!(out, "            >,");
     let _ = writeln!(out, "        > {{");
     let _ = writeln!(out, "            Box::pin(async move {{");
+    // A call addressed to another interface is a caller error, not a method this
+    // server implements. Reporting it as an exception is what a reference
+    // implementation does, and it beats dispatching by ordinal alone: two interfaces
+    // can reuse an ordinal for different methods.
+    let _ = writeln!(
+        out,
+        "                if interface_id != {:#x} && interface_id != 0 {{",
+        node.id
+    );
+    let _ = writeln!(
+        out,
+        "                    return Err(::capnp::error::Error::BuildFailed(\
+         \"call addressed to a different interface\"));"
+    );
+    let _ = writeln!(out, "                }}");
     let _ = writeln!(out, "                let server = self.server.clone();");
     let _ = writeln!(out, "                match method {{");
     for method in &node.methods {

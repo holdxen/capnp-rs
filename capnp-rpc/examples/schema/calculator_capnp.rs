@@ -194,6 +194,7 @@ pub mod calculator {
         /// schema does not declare is an exception rather than a panic.
         fn call(
             self: ::std::sync::Arc<Self>,
+            interface_id: u64,
             method: u16,
             params: ::capnp_rpc::Params,
         ) -> ::std::pin::Pin<
@@ -204,6 +205,9 @@ pub mod calculator {
             >,
         > {
             Box::pin(async move {
+                if interface_id != 0x97983392df35cc36 && interface_id != 0 {
+                    return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
+                }
                 let server = self.server.clone();
                 match method {
                     0 => <S as Server>::evaluate(&*server, params),
@@ -683,6 +687,7 @@ pub mod calculator {
         /// schema does not declare is an exception rather than a panic.
         fn call(
             self: ::std::sync::Arc<Self>,
+            interface_id: u64,
             method: u16,
             params: ::capnp_rpc::Params,
         ) -> ::std::pin::Pin<
@@ -693,6 +698,9 @@ pub mod calculator {
             >,
         > {
             Box::pin(async move {
+                if interface_id != 0xc3e69d34d3ee48d2 && interface_id != 0 {
+                    return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
+                }
                 let server = self.server.clone();
                 match method {
                     0 => <S as Server>::read(&*server, params),
@@ -1130,6 +1138,7 @@ pub mod calculator {
         /// schema does not declare is an exception rather than a panic.
         fn call(
             self: ::std::sync::Arc<Self>,
+            interface_id: u64,
             method: u16,
             params: ::capnp_rpc::Params,
         ) -> ::std::pin::Pin<
@@ -1140,6 +1149,9 @@ pub mod calculator {
             >,
         > {
             Box::pin(async move {
+                if interface_id != 0xede83a3d96840394 && interface_id != 0 {
+                    return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
+                }
                 let server = self.server.clone();
                 match method {
                     0 => <S as Server>::call(&*server, params),
@@ -1582,465 +1594,6 @@ impl Operator {
             pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::get_operator_results::Reader<'a>> {
                 let inner = self.inner.get(index, budget)?;
                 Ok(super::get_operator_results::Reader { reader: inner })
-            }
-        }
-    }
-}
-pub mod hello_world {
-    /// A client for this interface.
-    #[derive(Clone, Debug)]
-    pub struct Client {
-        cap: ::capnp_rpc::connection::Cap,
-    }
-
-    impl Client {
-        /// Wraps a capability the peer exported.
-        #[must_use]
-        #[inline]
-        pub fn new(cap: ::capnp_rpc::connection::Cap) -> Self {
-            Self { cap }
-        }
-        /// The export id this client calls.
-        #[must_use]
-        #[inline]
-        pub fn export_id(&self) -> u32 {
-            self.cap.export_id()
-        }
-        /// This interface's schema id, as `Call.interfaceId` carries it.
-        pub const TYPE_ID: u64 = 0x801072b8b640fa59;
-        /// Starts `sayHello`.
-        ///
-        /// `params` is a complete message whose root is the parameter struct,
-        /// normally built with `self::say_hello_params::Builder`. The call copies it, so the
-        /// caller keeps ownership.
-        ///
-        /// Returns the frames the transport must write; the peer answers with
-        /// a `Return`, which `take_say_hello` interprets.
-        ///
-        /// # Errors
-        /// Propagates frame-build and table errors.
-        #[inline]
-        pub fn say_hello(&self, params: &[u8]) -> ::capnp::error::Result<Vec<::std::sync::Arc<Vec<u8>>>> {
-            self.cap.call(Self::TYPE_ID, 0, params)
-        }
-        /// Starts `sayHello`, reporting the question id.
-        ///
-        /// The id names this call in a `PromisedAnswer`, so a capability
-        /// this call returns can be used before the return arrives.
-        ///
-        /// # Errors
-        /// Propagates frame-build and table errors.
-        #[inline]
-        pub fn say_hello_with_question(&self, params: &[u8]) -> ::capnp::error::Result<(u32, Vec<::std::sync::Arc<Vec<u8>>>)> {
-            self.cap.call_with_question(Self::TYPE_ID, 0, params)
-        }
-        /// Reads `sayHello`'s results.
-        ///
-        /// Returns the results message, whose root is `self::say_hello_results::Reader`'s
-        /// shape. The bytes are owned, so the caller parses and reads at leisure.
-        ///
-        /// # Errors
-        /// Propagates parse errors, and a remote exception.
-        #[inline]
-        pub fn take_say_hello(&self, frame: &[u8]) -> ::capnp::error::Result<::std::sync::Arc<Vec<u8>>> {
-            self.cap.take_return(frame)
-        }
-    }
-
-    /// The service side of this interface.
-    ///
-    /// An implementation sees only its own parameters and results: no ordinals,
-    /// no envelopes, no question ids.
-    pub trait Server: Send + Sync + 'static {
-        /// Handles `sayHello`.
-        ///
-        /// `params` is the caller's parameter message; the returned message must
-        /// carry this method's results as its root.
-        ///
-        /// # Errors
-        /// Returning an error becomes an exception `Return`, so the
-        /// caller sees the message instead of waiting forever.
-        fn say_hello(&self, params: ::capnp_rpc::Params) -> ::capnp::error::Result<::capnp_rpc::Results>;
-    }
-
-    /// Dispatches protocol calls to a [`Server`].
-    pub struct ServerDispatch<S> {
-        /// The implementation receiving the calls.
-        pub server: ::std::sync::Arc<S>,
-        /// This capability's id within the connection.
-        pub id: u64,
-    }
-
-    impl<S: Server> ServerDispatch<S> {
-        /// A dispatcher for `server`, reporting `id` to the connection.
-        #[must_use]
-        #[inline]
-        pub fn new(server: ::std::sync::Arc<S>, id: u64) -> Self {
-            Self { server, id }
-        }
-    }
-
-    impl<S: Server> ::capnp_rpc::Capability for ServerDispatch<S> {
-        fn id(&self) -> u64 {
-            self.id
-        }
-        /// Matches the ordinal the peer sent, so a method number the
-        /// schema does not declare is an exception rather than a panic.
-        fn call(
-            self: ::std::sync::Arc<Self>,
-            method: u16,
-            params: ::capnp_rpc::Params,
-        ) -> ::std::pin::Pin<
-            Box<
-                dyn ::core::future::Future<
-                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
-                > + Send + 'static,
-            >,
-        > {
-            Box::pin(async move {
-                let server = self.server.clone();
-                match method {
-                    0 => <S as Server>::say_hello(&*server, params),
-                    _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
-                }
-            })
-        }
-    }
-    pub mod hello_request {
-    #[derive(Clone, Copy, Debug)]
-    pub struct Reader<'a> {
-        #[allow(dead_code)]
-        pub(crate) reader: ::capnp::message::StructReader<'a, 'a>,
-    }
-
-    impl<'a> Reader<'a> {
-        #[inline]
-        pub fn get_name(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
-            if !self.reader.is_pointer_non_null(0) {
-                return Ok(b"");
-            }
-            self.reader.get_text(0, budget)
-        }
-        #[must_use]
-        #[inline]
-        pub fn has_name(&self) -> bool {
-            self.reader.is_pointer_non_null(0)
-        }
-    }
-    #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
-        #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
-    }
-
-    impl<'a> Builder<'a> {
-        /// Sets `name` from UTF-8 text.
-        ///
-        /// # Errors
-        /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
-        #[inline]
-        pub fn set_name(&self, value: &str) -> ::capnp::error::Result<()> {
-            self.builder.set_text(0, value)
-        }
-    }
-    /// The schema description for [`Reader`].
-    pub static HELLO_REQUEST_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
-        name: "HelloRequest",
-        data_words: 0,
-        pointer_count: 1,
-        discriminant_offset: None,
-        fields: &HELLO_REQUEST_SCHEMA_FIELDS,
-    };
-
-    static HELLO_REQUEST_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
-        ::capnp::schema::Field {
-            name: "name",
-            offset: 0,
-            ty: ::capnp::schema::Type::Text,
-            discriminant: None,
-        },
-    ];
-    }
-    pub mod hello_request_list {
-        #[derive(Clone, Copy, Debug)]
-        pub struct Reader<'a> {
-            pub(crate) inner: ::capnp::wire::StructList<'a, 'a>,
-        }
-
-        impl<'a> Reader<'a> {
-            /// Number of elements.
-            #[must_use]
-            #[inline]
-            pub fn len(&self) -> usize {
-                self.inner.len()
-            }
-            /// Whether the list is empty.
-            #[must_use]
-            #[inline]
-            pub fn is_empty(&self) -> bool {
-                self.inner.is_empty()
-            }
-            /// Element `index`.
-            ///
-            /// # Errors
-            /// Out of range, or the element exceeds the traversal budget.
-            #[inline]
-            pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::hello_request::Reader<'a>> {
-                let inner = self.inner.get(index, budget)?;
-                Ok(super::hello_request::Reader { reader: inner })
-            }
-        }
-    }
-    pub mod say_hello_params {
-    #[derive(Clone, Copy, Debug)]
-    pub struct Reader<'a> {
-        #[allow(dead_code)]
-        pub(crate) reader: ::capnp::message::StructReader<'a, 'a>,
-    }
-
-    impl<'a> Reader<'a> {
-        #[inline]
-        pub fn get_request(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::hello_request::Reader<'a>> {
-            let inner = self.reader.get_struct(0, budget)?;
-            Ok(super::hello_request::Reader { reader: inner })
-        }
-        #[must_use]
-        #[inline]
-        pub fn has_request(&self) -> bool {
-            self.reader.is_pointer_non_null(0)
-        }
-    }
-    #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
-        #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
-    }
-
-    impl<'a> Builder<'a> {
-        /// Initializes `request`, overwriting any previous value.
-        ///
-        /// # Errors
-        /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
-        #[inline]
-        pub fn init_request(&self) -> ::capnp::error::Result<super::hello_request::Builder<'a>> {
-            let inner = self.builder.init_struct(0, 0, 1)?;
-            Ok(super::hello_request::Builder { builder: inner })
-        }
-    }
-    /// The schema description for [`Reader`].
-    pub static SAY_HELLO_PARAMS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
-        name: "sayHello$Params",
-        data_words: 0,
-        pointer_count: 1,
-        discriminant_offset: None,
-        fields: &SAY_HELLO_PARAMS_SCHEMA_FIELDS,
-    };
-
-    static SAY_HELLO_PARAMS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
-        ::capnp::schema::Field {
-            name: "request",
-            offset: 0,
-            ty: ::capnp::schema::Type::Struct(&super::hello_request::HELLO_REQUEST_SCHEMA),
-            discriminant: None,
-        },
-    ];
-    }
-    pub mod say_hello_params_list {
-        #[derive(Clone, Copy, Debug)]
-        pub struct Reader<'a> {
-            pub(crate) inner: ::capnp::wire::StructList<'a, 'a>,
-        }
-
-        impl<'a> Reader<'a> {
-            /// Number of elements.
-            #[must_use]
-            #[inline]
-            pub fn len(&self) -> usize {
-                self.inner.len()
-            }
-            /// Whether the list is empty.
-            #[must_use]
-            #[inline]
-            pub fn is_empty(&self) -> bool {
-                self.inner.is_empty()
-            }
-            /// Element `index`.
-            ///
-            /// # Errors
-            /// Out of range, or the element exceeds the traversal budget.
-            #[inline]
-            pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::say_hello_params::Reader<'a>> {
-                let inner = self.inner.get(index, budget)?;
-                Ok(super::say_hello_params::Reader { reader: inner })
-            }
-        }
-    }
-    pub mod hello_reply {
-    #[derive(Clone, Copy, Debug)]
-    pub struct Reader<'a> {
-        #[allow(dead_code)]
-        pub(crate) reader: ::capnp::message::StructReader<'a, 'a>,
-    }
-
-    impl<'a> Reader<'a> {
-        #[inline]
-        pub fn get_message(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
-            if !self.reader.is_pointer_non_null(0) {
-                return Ok(b"");
-            }
-            self.reader.get_text(0, budget)
-        }
-        #[must_use]
-        #[inline]
-        pub fn has_message(&self) -> bool {
-            self.reader.is_pointer_non_null(0)
-        }
-    }
-    #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
-        #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
-    }
-
-    impl<'a> Builder<'a> {
-        /// Sets `message` from UTF-8 text.
-        ///
-        /// # Errors
-        /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
-        #[inline]
-        pub fn set_message(&self, value: &str) -> ::capnp::error::Result<()> {
-            self.builder.set_text(0, value)
-        }
-    }
-    /// The schema description for [`Reader`].
-    pub static HELLO_REPLY_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
-        name: "HelloReply",
-        data_words: 0,
-        pointer_count: 1,
-        discriminant_offset: None,
-        fields: &HELLO_REPLY_SCHEMA_FIELDS,
-    };
-
-    static HELLO_REPLY_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
-        ::capnp::schema::Field {
-            name: "message",
-            offset: 0,
-            ty: ::capnp::schema::Type::Text,
-            discriminant: None,
-        },
-    ];
-    }
-    pub mod hello_reply_list {
-        #[derive(Clone, Copy, Debug)]
-        pub struct Reader<'a> {
-            pub(crate) inner: ::capnp::wire::StructList<'a, 'a>,
-        }
-
-        impl<'a> Reader<'a> {
-            /// Number of elements.
-            #[must_use]
-            #[inline]
-            pub fn len(&self) -> usize {
-                self.inner.len()
-            }
-            /// Whether the list is empty.
-            #[must_use]
-            #[inline]
-            pub fn is_empty(&self) -> bool {
-                self.inner.is_empty()
-            }
-            /// Element `index`.
-            ///
-            /// # Errors
-            /// Out of range, or the element exceeds the traversal budget.
-            #[inline]
-            pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::hello_reply::Reader<'a>> {
-                let inner = self.inner.get(index, budget)?;
-                Ok(super::hello_reply::Reader { reader: inner })
-            }
-        }
-    }
-    pub mod say_hello_results {
-    #[derive(Clone, Copy, Debug)]
-    pub struct Reader<'a> {
-        #[allow(dead_code)]
-        pub(crate) reader: ::capnp::message::StructReader<'a, 'a>,
-    }
-
-    impl<'a> Reader<'a> {
-        #[inline]
-        pub fn get_reply(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::hello_reply::Reader<'a>> {
-            let inner = self.reader.get_struct(0, budget)?;
-            Ok(super::hello_reply::Reader { reader: inner })
-        }
-        #[must_use]
-        #[inline]
-        pub fn has_reply(&self) -> bool {
-            self.reader.is_pointer_non_null(0)
-        }
-    }
-    #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
-        #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
-    }
-
-    impl<'a> Builder<'a> {
-        /// Initializes `reply`, overwriting any previous value.
-        ///
-        /// # Errors
-        /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
-        #[inline]
-        pub fn init_reply(&self) -> ::capnp::error::Result<super::hello_reply::Builder<'a>> {
-            let inner = self.builder.init_struct(0, 0, 1)?;
-            Ok(super::hello_reply::Builder { builder: inner })
-        }
-    }
-    /// The schema description for [`Reader`].
-    pub static SAY_HELLO_RESULTS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
-        name: "sayHello$Results",
-        data_words: 0,
-        pointer_count: 1,
-        discriminant_offset: None,
-        fields: &SAY_HELLO_RESULTS_SCHEMA_FIELDS,
-    };
-
-    static SAY_HELLO_RESULTS_SCHEMA_FIELDS: &[::capnp::schema::Field] = &[
-        ::capnp::schema::Field {
-            name: "reply",
-            offset: 0,
-            ty: ::capnp::schema::Type::Struct(&super::hello_reply::HELLO_REPLY_SCHEMA),
-            discriminant: None,
-        },
-    ];
-    }
-    pub mod say_hello_results_list {
-        #[derive(Clone, Copy, Debug)]
-        pub struct Reader<'a> {
-            pub(crate) inner: ::capnp::wire::StructList<'a, 'a>,
-        }
-
-        impl<'a> Reader<'a> {
-            /// Number of elements.
-            #[must_use]
-            #[inline]
-            pub fn len(&self) -> usize {
-                self.inner.len()
-            }
-            /// Whether the list is empty.
-            #[must_use]
-            #[inline]
-            pub fn is_empty(&self) -> bool {
-                self.inner.is_empty()
-            }
-            /// Element `index`.
-            ///
-            /// # Errors
-            /// Out of range, or the element exceeds the traversal budget.
-            #[inline]
-            pub fn get(&self, index: usize, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::say_hello_results::Reader<'a>> {
-                let inner = self.inner.get(index, budget)?;
-                Ok(super::say_hello_results::Reader { reader: inner })
             }
         }
     }

@@ -395,7 +395,51 @@ pub fn call_with_params(
     method: u16,
     params: &[u8],
 ) -> Result<Arc<Vec<u8>>> {
+    call_with_cap_table(
+        question_id,
+        target_export,
+        interface_id,
+        method,
+        params,
+        &[],
+    )
+}
+
+/// Builds a `Call` whose params reference `cap_table`'s entries.
+///
+/// A parameter struct may hold capabilities (a callback, a sub-interface). The wire
+/// carries only *indices* into `Payload.capTable`, so a sender that writes an index
+/// without a matching descriptor hands the peer a number it cannot resolve. Each
+/// entry here becomes one descriptor in the order given, which is the order the
+/// param's indices address.
+///
+/// # Errors
+/// - Propagates parse errors when `params` is not a message.
+/// - [`Error::BuildFailed`] when a referenced index has no descriptor.
+/// - [`Error::LimitExceeded`] when the copy exceeds the traversal budget.
+pub fn call_with_cap_table(
+    question_id: u32,
+    target_export: u32,
+    interface_id: u64,
+    method: u16,
+    params: &[u8],
+    cap_table: &[crate::wire::CapDescriptor],
+) -> Result<Arc<Vec<u8>>> {
     let src = capnp::message::Reader::new(params)?;
+
+    // Every index the content names must have a descriptor, or the peer reads a slot
+    // that is not there. Checking before writing makes the failure a build error
+    // rather than a frame whose meaning depends on the reader.
+    let max_index = max_capability_index(&src)?;
+    if let Some(used) = max_index {
+        let needed = usize::try_from(used).map_err(|_| Error::BuildFailed("index too large"))? + 1;
+        if cap_table.len() < needed {
+            return Err(Error::BuildFailed(
+                "params use a capability the payload does not describe",
+            ));
+        }
+    }
+
     let builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
@@ -419,10 +463,62 @@ pub fn call_with_params(
         let payload = call.init_struct(1, 0, 2)?;
         let mut budget = capnp::message::Budget::default_limits();
         capnp::message::copy::copy_pointer_at(&payload, 0, &src, 0, 0, &mut budget)?;
-        // `capTable` is a `List(CapDescriptor)`; empty because these params hold none.
-        let _ = payload.init_struct_list(1, 0, 1, 1)?;
+        // `capTable` is a `List(CapDescriptor)`, and the reference implementation reads
+        // it as one unconditionally, so an empty table is still a real empty list.
+        let table = payload.init_struct_list(1, cap_table.len(), 1, 1)?;
+        for (index, descriptor) in cap_table.iter().enumerate() {
+            let element = payload.get_struct_element(table, index)?;
+            write_cap_descriptor(&element, *descriptor)?;
+        }
     }
     encode(&builder)
+}
+
+/// A `CapDescriptor`'s content, independent of how the generated bindings shape it.
+///
+/// The direction is part of the value: a descriptor naming an object the *sender* hosts
+/// carries the sender's export id, while one naming an object the *receiver* already
+/// hosts carries the receiver's. Writing the wrong discriminant makes a callback
+/// resolve to an unrelated object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapDescriptor {
+    /// `CapDescriptor.none`: a present table entry naming no capability.
+    None,
+    /// `senderHosted`: an object this side exports, by export id.
+    SenderHosted(u32),
+    /// `senderPromise`: like [`Self::SenderHosted`], resolved later by `Resolve`.
+    SenderPromise(u32),
+    /// `receiverHosted`: an object the peer already exported to this side.
+    ReceiverHosted(u32),
+}
+
+/// Writes `descriptor` into a `CapDescriptor` struct.
+///
+/// `CapDescriptor` declares 1 data word, so the discriminant is u16 slot 0 and the
+/// id is u32 slot 1.
+///
+/// # Errors
+/// Propagates [`capnp::error::Error::OutOfBounds`] if the element is too small.
+fn write_cap_descriptor(
+    element: &capnp::message::StructBuilder<'_>,
+    descriptor: CapDescriptor,
+) -> Result<()> {
+    match descriptor {
+        CapDescriptor::None => element.set_u16(0, 0)?,
+        CapDescriptor::SenderHosted(id) => {
+            element.set_u16(0, 1)?;
+            element.set_u32(1, id)?;
+        }
+        CapDescriptor::SenderPromise(id) => {
+            element.set_u16(0, 2)?;
+            element.set_u32(1, id)?;
+        }
+        CapDescriptor::ReceiverHosted(id) => {
+            element.set_u16(0, 3)?;
+            element.set_u32(1, id)?;
+        }
+    }
+    Ok(())
 }
 
 /// Builds a `Call` whose params are the `HelloWorld.sayHello` arguments.

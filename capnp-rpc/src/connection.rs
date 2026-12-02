@@ -23,6 +23,8 @@
 //! only shared state it holds is the tables and the capability registry, each of which
 //! already synchronizes.
 
+use std::collections::BTreeMap;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use capnp::error::{Error, Result};
@@ -53,6 +55,21 @@ pub struct Connection {
     bootstrap: Option<Arc<dyn Capability>>,
     /// Locally available capabilities, consulted when a `Call` names an export.
     registry: Registry,
+    /// Frames produced by [`Cap`]'s `Capability` implementation, waiting for the
+    /// transport. A `Capability::call` may run anywhere (a server callback, a timer),
+    /// not only while a frame is being handled, so it cannot return frames to a caller
+    /// the way [`Cap::call`] does; it queues them here instead.
+    outbound: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+    /// Questions opened by [`Cap`] that are waiting for their `Return`.
+    pending: Arc<Mutex<BTreeMap<QuestionId, PendingReply>>>,
+}
+
+/// A `Cap` call waiting for the peer's answer.
+struct PendingReply {
+    /// Woken when a `Return` for this question arrives.
+    waker: Option<core::task::Waker>,
+    /// The answer, once it arrived.
+    result: Option<Result<crate::Results>>,
 }
 
 /// A capability the peer exported, addressable through one connection.
@@ -110,8 +127,34 @@ impl Cap {
         method: u16,
         params: &[u8],
     ) -> Result<(u32, Vec<Arc<Vec<u8>>>)> {
+        self.call_with_question_and_caps(interface_id, method, params, &[])
+    }
+
+    /// Sends a call whose params reference `cap_table`, reporting the question id.
+    ///
+    /// A parameter struct may hold capabilities: a callback, a sub-interface. The wire
+    /// carries indices into `Payload.capTable`, so each index needs a descriptor here.
+    /// The descriptor says which side hosts the entry — see
+    /// [`crate::Capability::describe`] for why that is not a detail.
+    ///
+    /// # Errors
+    /// Propagates frame-build errors and table violations.
+    pub fn call_with_question_and_caps(
+        &self,
+        interface_id: u64,
+        method: u16,
+        params: &[u8],
+        cap_table: &[wire::CapDescriptor],
+    ) -> Result<(u32, Vec<Arc<Vec<u8>>>)> {
         let question = self.connection.questions().allocate(true)?;
-        let frame = wire::call_with_params(question, self.export_id, interface_id, method, params)?;
+        let frame = wire::call_with_cap_table(
+            question,
+            self.export_id,
+            interface_id,
+            method,
+            params,
+            cap_table,
+        )?;
         Ok((question, vec![frame]))
     }
 
@@ -159,6 +202,147 @@ impl Cap {
     }
 }
 
+impl Capability for Cap {
+    fn id(&self) -> u64 {
+        u64::from(self.export_id)
+    }
+
+    /// A `Cap` is an import, so it describes itself as the peer's own object.
+    ///
+    /// Returning it to the same peer as `receiverHosted` keeps it one hop away: the
+    /// peer recognises its export id and calls its own object. Exporting it as
+    /// `senderHosted` instead would make every call travel here and back.
+    fn describe(&self) -> Option<wire::CapDescriptor> {
+        Some(wire::CapDescriptor::ReceiverHosted(self.export_id))
+    }
+
+    /// Calls the peer's export, waiting for its `Return`.
+    ///
+    /// ## Why this exists
+    ///
+    /// A capability the peer sends inside a payload — a callback, a sub-interface — is
+    /// an *import*: calling it means putting a `Call` on the wire. [`Cap`] is the only
+    /// handle that knows how, so this implementation is what makes received
+    /// capabilities callable. Without it a server could hold a callback in its params
+    /// and have no way to invoke it.
+    ///
+    /// ## How the frame gets out
+    ///
+    /// This can run from any task — a server method, a timer, a worker thread — not only
+    /// while [`Connection::handle`] is running, so it cannot return frames to a caller
+    /// the way [`Cap::call`] does. It queues them in
+    /// [`Connection::take_outbound`], which the transport drains each loop.
+    ///
+    /// ## What this cannot express
+    ///
+    /// Params whose content holds capabilities: [`crate::Params`] carries a
+    /// [`crate::CapTable`], and
+    /// each slot has to become a descriptor naming an export this side owns. That is a
+    /// stateful step against the connection's export table, so it needs
+    /// [`Cap::call_importing`]. A `Params` with a non-empty table is refused here rather
+    /// than sent with indices the peer cannot resolve.
+    fn call(
+        self: Arc<Self>,
+        interface_id: u64,
+        method: u16,
+        params: crate::Params,
+    ) -> Pin<Box<dyn Future<Output = Result<crate::Results>> + Send + 'static>> {
+        Box::pin(async move {
+            if !params.cap_table().is_empty() {
+                return Err(Error::BuildFailed(
+                    "params carrying capabilities need call_importing",
+                ));
+            }
+            self.call_blocking(interface_id, method, params.bytes(), &[])
+                .await
+        })
+    }
+}
+
+impl Cap {
+    /// Sends a call whose params carry capabilities, waiting for the `Return`.
+    ///
+    /// ## What makes this different from `call`
+    ///
+    /// The params' indices address `Payload.capTable`, so each table slot has to become
+    /// a descriptor. Which descriptor depends on who hosts the capability:
+    ///
+    /// * A capability the *consumer* already holds — one this side imported from the
+    ///   peer — goes back as `receiverHosted`. Sending it as `senderHosted` would
+    ///   export a handle to a remote object, turning one hop into two.
+    /// * A locally implemented capability is exported here and named `senderHosted`.
+    ///
+    /// The distinction is not cosmetic: the two id spaces are different, so a
+    /// `receiverHosted` id read as a `senderHosted` one resolves to an unrelated object.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the frame cannot be built, or the peer answers with
+    ///   an exception.
+    /// - Propagates export-table errors.
+    pub async fn call_importing(
+        &self,
+        interface_id: u64,
+        method: u16,
+        params: crate::Params,
+    ) -> Result<crate::Results> {
+        let mut descriptors = Vec::with_capacity(params.cap_table().len());
+        for index in 0..params.cap_table().len() {
+            let index = u32::try_from(index).map_err(|_| Error::BuildFailed("index too large"))?;
+            let Some(capability) = params.cap_table().get(index) else {
+                // A null descriptor is a legal table entry, so it stays in place.
+                descriptors.push(wire::CapDescriptor::None);
+                continue;
+            };
+            // A capability that is already an import from this same peer says so
+            // itself: exporting it would turn one hop into two, and the peer would see
+            // a new object rather than the one it already holds.
+            descriptors.push(capability.describe().unwrap_or_else(|| {
+                // Implemented locally, so it has to be exported here. A failure to
+                // export leaves a `none` slot rather than aborting the whole call:
+                // the callee sees "no capability" instead of a wrong object.
+                match self.connection.exports.export(capability.clone()) {
+                    Ok(id) => wire::CapDescriptor::SenderHosted(id),
+                    Err(_) => wire::CapDescriptor::None,
+                }
+            }));
+        }
+        self.call_blocking(interface_id, method, params.bytes(), &descriptors)
+            .await
+    }
+
+    /// Sends a call and waits for the `Return`, from inside a future.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the frame cannot be built, or the peer answers
+    ///   with an exception.
+    async fn call_blocking(
+        &self,
+        interface_id: u64,
+        method: u16,
+        params: &[u8],
+        cap_table: &[wire::CapDescriptor],
+    ) -> Result<crate::Results> {
+        let question = self.connection.questions.allocate(true)?;
+        let frame = wire::call_with_cap_table(
+            question,
+            self.export_id,
+            interface_id,
+            method,
+            params,
+            cap_table,
+        )?;
+        // Register before queueing: a peer that answers on another thread would
+        // otherwise find no waiter for its return.
+        self.connection.wait_for(question)?;
+        self.connection.queue_outbound(frame)?;
+        WaitForReply {
+            connection: self.connection.clone(),
+            question,
+        }
+        .await
+    }
+}
+
 /// The result of starting a call.
 enum Dispatched {
     /// The call completed. The reply is ready, and the answer table has been updated.
@@ -186,6 +370,49 @@ impl core::fmt::Debug for Connection {
     }
 }
 
+/// Awaits a [`Cap`] call's answer.
+///
+/// It holds only the question id and the connection, so it stays small and `Send`. The
+/// answer arrives through [`Connection::deliver_reply`], which is called from whichever
+/// thread handles the peer's frame — hence the waker indirection rather than a channel.
+struct WaitForReply {
+    connection: Connection,
+    question: QuestionId,
+}
+
+impl core::future::Future for WaitForReply {
+    type Output = Result<crate::Results>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut core::task::Context<'_>,
+    ) -> core::task::Poll<Self::Output> {
+        use core::task::Poll;
+
+        // A poisoned lock is a failure this future can report; returning `Pending`
+        // forever would hang the caller instead.
+        let Ok(mut pending) = self.connection.pending.lock() else {
+            return Poll::Ready(Err(Error::BuildFailed("pending replies are poisoned")));
+        };
+        let Some(entry) = pending.get_mut(&self.question) else {
+            return Poll::Ready(Err(Error::BuildFailed(
+                "the question was finished before an answer arrived",
+            )));
+        };
+        if let Some(result) = entry.result.take() {
+            // The waiter is done, so the slot goes: keeping it would leak one entry per
+            // call for the life of the connection.
+            pending.remove(&self.question);
+            return Poll::Ready(result);
+        }
+        // Not answered yet. Registering the waker under the same lock that checked the
+        // result closes the window in which a return could arrive between the check and
+        // the registration.
+        entry.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
 impl Connection {
     /// A connection that answers `Bootstrap` with `bootstrap`.
     #[must_use]
@@ -199,6 +426,8 @@ impl Connection {
             done: Arc::new(Mutex::new(Vec::new())),
             bootstrap,
             registry: Registry::new(),
+            outbound: Arc::new(Mutex::new(Vec::new())),
+            pending: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -307,10 +536,16 @@ impl Connection {
             }
             Inbound::Return(ret) => {
                 loop_::apply_return(&self.questions, &ret)?;
+                // A `Cap` call asks through `questions` too, so its waiter gets the
+                // answer here — before the `Finish`, which frees the question id.
+                self.deliver_reply(&ret)?;
                 // The question is finished now: a bootstrap's result is a capability
                 // the callee exported, and the protocol expects a `Finish` so it can
-                // drop that export.
-                out.push(self.finish_reply(&ret)?);
+                // drop that export. A question opened with `onlyPromisePipeline` owes
+                // none, which `finish_reply` reports as `None`.
+                if let Some(finish) = self.finish_reply(&ret)? {
+                    out.push(finish);
+                }
             }
             Inbound::Finish(finish) => {
                 // A finish for an answer this side already dropped is legal: the peer
@@ -457,9 +692,17 @@ impl Connection {
     /// - Propagates frame-build errors from the parked call's encoding.
     fn dispatch(&self, call: &crate::loop_::Call) -> Result<Dispatched> {
         let capability = self.resolve_target(call)?;
-        let params = crate::Params::new(Arc::new(call.params.bytes.to_vec()))?;
+        // The params' capability table is the half of a call that a message cannot carry:
+        // the wire holds indices, and this is what turns each into a callable object. A
+        // dispatcher that skipped it would hand the callee params whose indices name
+        // nothing — which is exactly what happened before this existed.
+        let slots = self.resolve_cap_slots(&call.params.cap_slots)?;
+        let params = crate::Params::with_cap_table(
+            Arc::new(call.params.bytes.to_vec()),
+            crate::CapTable::from_slots(slots),
+        )?;
         let question = call.question_id;
-        let future = capability.call(call.method, params);
+        let future = capability.call(call.interface_id, call.method, params);
 
         // The task owns everything it needs: the question, the capability's future and
         // the connection's tables. Cloning the connection is cheap (every field is a
@@ -577,6 +820,12 @@ impl Connection {
         if let Ok(mut queued) = self.done.lock() {
             out.append(&mut queued);
         }
+        // Frames that `Capability::call` on a [`Cap`] produced: a callback the peer
+        // handed to a server here is a call *out*, so its `Call` frame belongs on the
+        // wire exactly like one an application sent.
+        if let Ok(mut queued) = self.outbound.lock() {
+            out.append(&mut queued);
+        }
         for outcome in self.tasks.poll()? {
             // The answer was opened when the call was dispatched, so recording here is
             // the same step a synchronous reply takes.
@@ -585,6 +834,179 @@ impl Connection {
             out.push(outcome.reply);
             // The call's answer may have unblocked deferred calls.
             out.extend(self.drain_deferred(outcome.question)?);
+        }
+        Ok(out)
+    }
+
+    /// Takes the frames `Capability::call` queued, without advancing any task.
+    ///
+    /// A transport calls this every loop: an application's callback may have run in
+    /// its own task, so its `Call` is not attached to any inbound frame.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the queue's lock is poisoned.
+    pub fn take_outbound(&self) -> Result<Vec<Arc<Vec<u8>>>> {
+        let mut queued = self
+            .outbound
+            .lock()
+            .map_err(|_| Error::BuildFailed("outbound queue is poisoned"))?;
+        Ok(core::mem::take(&mut *queued))
+    }
+
+    /// Registers a waiter for `question`, so a `Return` can reach it.
+    ///
+    /// Registers a waiter for `question`, so a `Return` can reach it.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the pending table's lock is poisoned.
+    fn wait_for(&self, question: QuestionId) -> Result<()> {
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| Error::BuildFailed("pending replies are poisoned"))?;
+        pending.insert(
+            question,
+            PendingReply {
+                waker: None,
+                result: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Queues a frame for the transport.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the queue's lock is poisoned.
+    fn queue_outbound(&self, frame: Arc<Vec<u8>>) -> Result<()> {
+        self.outbound
+            .lock()
+            .map_err(|_| Error::BuildFailed("outbound queue is poisoned"))?
+            .push(frame);
+        Ok(())
+    }
+
+    /// Records a `Return` for a question a [`Cap`] asked, waking its waiter.
+    ///
+    /// The payload is resolved into a [`crate::Results`] here rather than at the waiter,
+    /// because that needs this connection's export and answer tables.
+    ///
+    /// # Errors
+    /// - Propagates payload decoding errors.
+    fn deliver_reply(&self, ret: &Return) -> Result<()> {
+        let question_id = match ret {
+            Return::Results { question_id, .. }
+            | Return::Exception { question_id, .. }
+            | Return::Canceled { question_id }
+            | Return::ResultsSentElsewhere { question_id }
+            | Return::TakeFromOtherQuestion { question_id, .. }
+            | Return::AwaitFromThirdParty { question_id } => *question_id,
+        };
+        let result = match ret {
+            Return::Results { payload, .. } => {
+                let slots = self.resolve_cap_slots(&payload.cap_slots)?;
+                crate::Results::with_cap_table(
+                    Arc::new(payload.bytes.to_vec()),
+                    crate::CapTable::from_slots(slots),
+                )
+            }
+            Return::Exception { reason, .. } => {
+                // `Error` is `Copy` and shared with the no-heap build, so it cannot
+                // carry the peer's text. Printing it keeps the one thing that says
+                // which call failed, at the cost of it not travelling with the error;
+                // `take_return` has made the same tradeoff since it was written.
+                eprintln!("remote exception: {reason}");
+                Err(Error::BuildFailed("the peer reported an exception"))
+            }
+            _ => Err(Error::BuildFailed("the return variant is not supported")),
+        };
+        let waker = {
+            let mut pending = self
+                .pending
+                .lock()
+                .map_err(|_| Error::BuildFailed("pending replies are poisoned"))?;
+            let Some(entry) = pending.get_mut(&question_id) else {
+                // The caller may have dropped its future; the answer is simply
+                // discarded, which is what dropping a call means.
+                return Ok(());
+            };
+            entry.result = Some(result);
+            entry.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        Ok(())
+    }
+
+    /// Turns a payload's wire slots into callable objects.
+    ///
+    /// Each direction resolves against a different table, which is why the slot keeps
+    /// it: `senderHosted` is an import (a [`Cap`] on the peer's export), while
+    /// `receiverHosted` names one of **this** side's exports and resolves locally. A
+    /// `receiverAnswer` is looked up in this side's answer table.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when a slot names an export this side does not hold.
+    fn resolve_cap_slots(
+        &self,
+        slots: &[crate::loop_::CapSlot],
+    ) -> Result<Vec<Option<Arc<dyn Capability>>>> {
+        use crate::loop_::CapSlot;
+
+        let mut out = Vec::with_capacity(slots.len());
+        for slot in slots {
+            out.push(match slot {
+                // A null descriptor and a form this level does not implement
+                // (`thirdPartyHosted`) both mean "no capability in this slot". The
+                // entry stays, because every later index depends on its position.
+                CapSlot::None | CapSlot::Unsupported => None,
+                // The peer hosts it, so calling it means sending a frame: that is
+                // exactly what `Cap` is.
+                CapSlot::PeerHosted(id) => {
+                    Some(Arc::new(self.capability(*id)) as Arc<dyn Capability>)
+                }
+                // This side hosts it. `receiverHosted` is how the peer hands back a
+                // capability it received from us, so the export table is authoritative.
+                CapSlot::LocalHosted { id, .. } => Some(self.exports.get(*id)?),
+                // A capability inside an answer this side holds: the same resolution a
+                // pipelined call uses, including the transform.
+                CapSlot::PeerAnswer {
+                    question_id,
+                    transform,
+                } => {
+                    self.pipeline.note(*question_id)?;
+                    match self
+                        .pipeline
+                        .resolve(&self.answers, *question_id, transform)?
+                    {
+                        PromiseResult::Capability(export_id) => Some(self.exports.get(export_id)?),
+                        PromiseResult::Retained(result) => {
+                            let index = crate::walk::capability_at(&result, transform)?;
+                            let slot = usize::try_from(index)
+                                .map_err(|_| Error::BuildFailed("capability index too large"))?;
+                            let export_id = result.caps.get(slot).copied().ok_or(
+                                Error::BuildFailed("result names an undescribed capability"),
+                            )?;
+                            Some(self.exports.get(export_id)?)
+                        }
+                        // A promised capability that has not resolved yet cannot be
+                        // handed to a callee: it would need a broken-capability
+                        // placeholder, and refusing is more honest than a call that
+                        // silently goes nowhere.
+                        PromiseResult::NoResult | PromiseResult::Pending => {
+                            return Err(Error::BuildFailed(
+                                "promised capability inside params has not resolved",
+                            ));
+                        }
+                        PromiseResult::UnknownAnswer => {
+                            return Err(Error::BuildFailed(
+                                "params name an unknown promised answer",
+                            ));
+                        }
+                    }
+                }
+            });
         }
         Ok(out)
     }
@@ -713,7 +1135,12 @@ impl Connection {
     }
 
     /// Encodes the `Finish` that completes a question.
-    fn finish_reply(&self, ret: &Return) -> Result<Arc<Vec<u8>>> {
+    /// Encodes the `Finish` that completes a question, or `None` when none is owed.
+    ///
+    /// `None` is not a failure: a caller that set `onlyPromisePipeline` told this side
+    /// it will not wait for a `Return`, so no `Finish` is expected either. This used to
+    /// be an `unreachable!()` inside a `map`, which panicked on exactly that case.
+    fn finish_reply(&self, ret: &Return) -> Result<Option<Arc<Vec<u8>>>> {
         let question_id = match ret {
             Return::Results { question_id, .. }
             | Return::Exception { question_id, .. }
@@ -726,7 +1153,7 @@ impl Connection {
         // answer may already be gone; either way the id is free to reuse now.
         let entry = self.questions.finish(question_id)?;
         if !entry.send_finish() {
-            return wire::encode_kind(MessageKind::Finish, 0).map(|_| unreachable!());
+            return Ok(None);
         }
         // `releaseResultCaps` says the **caller** is done with the capabilities the
         // result carried, so the callee may drop its exports.
@@ -737,7 +1164,7 @@ impl Connection {
         // `value XOR default`, so writing the logical `false` as a zero bit told the
         // peer to release — and the next call was answered with "Message target is not
         // a current export ID". The bit is now masked, so `false` means false.
-        wire::finish_with(question_id, false)
+        Ok(Some(wire::finish_with(question_id, false)?))
     }
 
     /// Echoes an unsupported message back as `unimplemented`.
@@ -776,6 +1203,7 @@ mod tests {
 
         fn call(
             self: Arc<Self>,
+            _interface_id: u64,
             _method: u16,
             _params: crate::Params,
         ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
@@ -978,6 +1406,7 @@ mod tests {
 
         fn call(
             self: Arc<Self>,
+            _interface_id: u64,
             method: u16,
             _params: crate::Params,
         ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
@@ -1212,6 +1641,7 @@ mod tests {
 
         fn call(
             self: Arc<Self>,
+            _interface_id: u64,
             method: u16,
             _params: crate::Params,
         ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
@@ -1399,6 +1829,7 @@ mod tests {
 
         fn call(
             self: Arc<Self>,
+            _interface_id: u64,
             method: u16,
             _params: crate::Params,
         ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
@@ -1515,6 +1946,7 @@ mod tests {
 
         fn call(
             self: Arc<Self>,
+            _interface_id: u64,
             _method: u16,
             _params: crate::Params,
         ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
@@ -1612,5 +2044,134 @@ mod tests {
         assert!(connection.handle(&[0u8; 3]).is_err());
         assert!(connection.answers.is_empty().unwrap());
         assert!(connection.exports.is_empty().unwrap());
+    }
+
+    /// A capability in the *params* reaches the callee as a callable handle.
+    ///
+    /// This is the half of bidirectional RPC that the params table is for: the caller
+    /// puts a capability in its arguments, and the callee must be able to invoke it.
+    /// Before this existed `dispatch` rebuilt `Params` from the bytes alone, so the
+    /// table arrived empty and every index read as "no capability" — a callback could
+    /// be sent but never called.
+    ///
+    /// The assertion on `describe()` is the direction check: the callee's handle must
+    /// be an import naming the *caller's* export, so calling it sends a `Call` back
+    /// rather than looking for an object in the callee's own table.
+    #[test]
+    fn a_capability_in_the_params_reaches_the_callee() {
+        /// Records how the capability described itself.
+        ///
+        /// It deliberately does **not** keep the `Arc<dyn Capability>`: that handle owns
+        /// a `Connection`, and the `Connection` owns the bootstrap capability, so
+        /// storing it would close the cycle `connection -> bootstrap -> seen ->
+        /// connection` and leak both. The description is all this test needs.
+        struct Collector {
+            seen: Arc<Mutex<Option<(Option<wire::CapDescriptor>, u64)>>>,
+        }
+
+        impl Capability for Collector {
+            fn id(&self) -> u64 {
+                2
+            }
+
+            fn call(
+                self: Arc<Self>,
+                _interface_id: u64,
+                _method: u16,
+                params: crate::Params,
+            ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
+                Box::pin(async move {
+                    // The callee's view of the params: index 0 must resolve to a
+                    // capability, or the params arrived without their table.
+                    let capability = params
+                        .cap_table()
+                        .get(0)
+                        .ok_or(Error::BuildFailed("the params carried no capability"))?;
+                    *self.seen.lock().unwrap() = Some((capability.describe(), capability.id()));
+                    Results::new(Arc::new(Vec::new()))
+                })
+            }
+        }
+
+        let seen = Arc::new(Mutex::new(None));
+        let server = Connection::new(Some(Arc::new(Collector { seen: seen.clone() })));
+        let client = Connection::new(None);
+
+        // The server has to export its capability before the client may call it; the
+        // `importedCap` in the call names a slot in the *server's* export table.
+        let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
+        let replies = server.handle(&request).unwrap();
+        // The client's `Finish` closes the answer on the server, freeing question id 0
+        // for the call below. Without this the ids collide, which the answer table
+        // reports as a reused id.
+        let finishes = client.handle(&replies[0]).unwrap();
+        for finish in &finishes {
+            server.handle(finish).unwrap();
+        }
+
+        // The client implements the callback locally, so it exports it.
+        let callback_export = client.exports.export(Arc::new(Refuser)).unwrap();
+
+        // Params whose pointer slot 0 holds capability index 0.
+        let builder = capnp::message::Builder::new_default();
+        let root = builder.init_root_struct(0, 1).unwrap();
+        root.set_capability(0, 0).unwrap();
+        let params_bytes = builder.to_bytes().unwrap();
+
+        // `senderHosted` is the correct descriptor: this side hosts the callable
+        // object, and the export id is what the peer will call back on.
+        let (_, frames) = client
+            .capability(0)
+            .call_with_question_and_caps(
+                0,
+                0,
+                &params_bytes,
+                &[wire::CapDescriptor::SenderHosted(callback_export)],
+            )
+            .unwrap();
+        assert_eq!(frames.len(), 1, "one call frame");
+
+        server.handle(&frames[0]).unwrap();
+
+        let (description, id) = seen
+            .lock()
+            .unwrap()
+            .expect("the callee received a capability from the params");
+        assert_eq!(
+            description,
+            Some(wire::CapDescriptor::ReceiverHosted(callback_export)),
+            "the callee holds an import of the caller's export, so a call on it \
+             travels back to the caller"
+        );
+        assert_eq!(id, u64::from(callback_export));
+    }
+
+    /// `Cap` describes itself as the peer's own object, keeping a returned callback
+    /// one hop away instead of two.
+    #[test]
+    fn an_imported_capability_describes_itself_as_receiver_hosted() {
+        let connection = Connection::new(None);
+        let cap = connection.capability(7);
+        assert_eq!(
+            Capability::describe(&cap),
+            Some(wire::CapDescriptor::ReceiverHosted(7))
+        );
+    }
+
+    /// A `Params` whose table has a null slot keeps that slot's position.
+    ///
+    /// `CapDescriptor.none` is a legal table entry, not an absent one: dropping it
+    /// would shift every later index onto the wrong capability.
+    #[test]
+    fn a_null_descriptor_keeps_its_position() {
+        let connection = Connection::new(None);
+        let slots = connection
+            .resolve_cap_slots(&[
+                crate::loop_::CapSlot::None,
+                crate::loop_::CapSlot::PeerHosted(3),
+            ])
+            .unwrap();
+        assert!(slots[0].is_none(), "the null entry stays null");
+        assert_eq!(slots[1].as_ref().unwrap().id(), 3, "slot 1 is unchanged");
     }
 }
