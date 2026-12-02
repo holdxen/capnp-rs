@@ -219,8 +219,13 @@ fn main() {
     println!("  the optimizer can remove, not the cost of an access — a safe read cannot");
     println!("  become a constant the way a raw pointer read can, and that is the price of");
     println!("  `unsafe_code = forbid` rather than a defect to fix.");
-    println!("- absolute numbers are ~1.4 ns upstream vs ~2.1 ns here per scalar field;");
-    println!("  this is the honest price of `unsafe_code = forbid`");
+    println!("- absolute numbers are ~0.5 ns upstream vs ~1.05 ns here per scalar field.");
+    println!("  A read here is: a saturating multiply, a checked add, one bounds");
+    println!("  comparison against the data section, one slice, and a `try_into`; upstream");
+    println!("  is `ptr.add` + `read_unaligned`. Caching the data-section slice in the");
+    println!("  handle removed a whole second bounds check and the segment-table lookup,");
+    println!("  which took the ratio from 4.8x to 3.9x; what remains is instruction count,");
+    println!("  and that is the honest price of `unsafe_code = forbid`.");
     println!();
     println!("notes:");
     println!("- the two read cases perform identical accesses on identical bytes");

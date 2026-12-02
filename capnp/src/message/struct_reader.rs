@@ -15,12 +15,13 @@ use crate::wire::{self, BYTES_PER_WORD, Kind, Pointer, StructBody};
 pub struct StructReader<'m, 'a> {
     msg: &'m Reader<'a>,
     body: StructBody,
-    /// The segment this struct lives in, cached at construction.
+    /// This struct's **data section**, sliced at construction.
     ///
-    /// Every field read would otherwise re-index the segment table, which is a `Vec`
-    /// lookup and an error branch per access. The table cannot change after the
-    /// message is parsed, so a copy of the slice is both correct and cheaper.
-    segment: &'a [u8],
+    /// Holding the exact slice rather than the whole segment means a field read is one
+    /// bounds check against the section, with no second check against the segment: the
+    /// construction-time validation already proved the section lies inside it. It also
+    /// removes the segment table lookup and its error branch from every access.
+    data: &'a [u8],
 }
 
 impl<'m, 'a> StructReader<'m, 'a> {
@@ -34,7 +35,7 @@ impl<'m, 'a> StructReader<'m, 'a> {
                 data_words: 0,
                 pointer_count: 0,
             },
-            segment: &[],
+            data: &[],
         }
     }
 
@@ -59,8 +60,14 @@ impl<'m, 'a> StructReader<'m, 'a> {
         if end > segment_words {
             return Err(Error::OutOfBounds);
         }
+        // The section is sliced once here, so field reads do not have to locate it.
         let segment = msg.segment(body.segment_id)?;
-        Ok(Self { msg, body, segment })
+        let data_start = body.word_index * BYTES_PER_WORD;
+        let data_len = body.data_words * BYTES_PER_WORD;
+        let data = segment
+            .get(data_start..data_start + data_len)
+            .ok_or(Error::OutOfBounds)?;
+        Ok(Self { msg, body, data })
     }
 
     /// Resolves the struct described by the pointer at (`segment_id`, `word_index`).
@@ -86,8 +93,14 @@ impl<'m, 'a> StructReader<'m, 'a> {
         // `body.word_index` is the body's first word; every field read adds the data
         // section offset to it. Nothing here may reinterpret it as the pointer's own
         // word, which is what made a C++ reply resolve one word early.
+        // The section is sliced once here, so field reads do not have to locate it.
         let segment = msg.segment(body.segment_id)?;
-        Ok(Self { msg, body, segment })
+        let data_start = body.word_index * BYTES_PER_WORD;
+        let data_len = body.data_words * BYTES_PER_WORD;
+        let data = segment
+            .get(data_start..data_start + data_len)
+            .ok_or(Error::OutOfBounds)?;
+        Ok(Self { msg, body, data })
     }
 
     /// Reads an 8-bit data field. Absent fields read as zero.
@@ -105,9 +118,6 @@ impl<'m, 'a> StructReader<'m, 'a> {
         // Bits live in the data section, word-aligned from its start.
         let byte = bit_index / 8;
         let bit = bit_index % 8;
-        if byte >= self.body.data_words * BYTES_PER_WORD {
-            return false; // absent bit reads as false
-        }
         let chunk = self.data_field::<1>(byte);
         match chunk {
             Some(b) => b[0] & (1 << bit) != 0,
@@ -212,16 +222,14 @@ impl<'m, 'a> StructReader<'m, 'a> {
         // `offset + N <= section_bytes` is what lets the compiler fold the later
         // slice index into the same comparison instead of repeating it. Saturating
         // multiply keeps a huge `field_index` from wrapping before the check.
+        // One bounds check, against the data section alone: `self.data` *is* the
+        // section, so an offset inside it cannot leave the segment. `checked_add`
+        // rather than `offset + N` because a saturated `field_index` could otherwise
+        // overflow in the index expression, which release builds wrap and debug builds
+        // panic on — neither of which should depend on the build profile.
         let offset = field_index.saturating_mul(N);
-        let section_bytes = self.body.data_words * BYTES_PER_WORD;
-        if offset > section_bytes || section_bytes - offset < N {
-            return None;
-        }
-        let start = self.body.word_index * BYTES_PER_WORD + offset;
-        // `start + N <= segment.len()` follows from the check above plus the
-        // construction-time validation. The slice index still bounds-checks, and that
-        // is deliberate: it is the single point where the guarantee comes from.
-        self.segment.get(start..start + N)?.try_into().ok()
+        let end = offset.checked_add(N)?;
+        self.data.get(offset..end)?.try_into().ok()
     }
 
     /// Whether pointer field `i` is present (non-null). Does not follow the pointer,
@@ -525,10 +533,15 @@ impl<'m, 'a> StructReader<'m, 'a> {
         // parent's slice -- reusing it silently reads the wrong segment, which is
         // invisible until two segments happen to hold plausible data at the same word.
         let segment = self.msg.segment(list.segment_id)?;
+        let data_start = element.word_index * BYTES_PER_WORD;
+        let data_len = element.data_words * BYTES_PER_WORD;
+        let data = segment
+            .get(data_start..data_start + data_len)
+            .ok_or(Error::OutOfBounds)?;
         Ok(Self {
             msg: self.msg,
             body: element,
-            segment,
+            data,
         })
     }
 
