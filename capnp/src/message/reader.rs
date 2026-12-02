@@ -231,3 +231,104 @@ impl<'a> Reader<'a> {
         StructReader::root(self, budget)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Bounds checks on the raw word accessor, tested here because they are the
+    //! *second* line of defense.
+    //!
+    //! `follow()` validates a pointer's reach with `ensure_words` before any word is
+    //! read, so the integration tests in `tests/malicious.rs` never reach `word()` with
+    //! an out-of-range index — mutating `word()`'s guards left every one of them green.
+    //! That makes these guards redundant for the paths the tests exercise, which is
+    //! exactly why they need their own tests: a redundant guard that nobody exercises
+    //! is one refactor away from being dropped as dead code.
+    use super::*;
+
+    /// A one-segment message of `words` words, every word zero.
+    fn message(words: usize) -> Vec<u8> {
+        let mut bytes = vec![0u8; 8 * (words + 1)];
+        bytes[0..4].copy_from_slice(&0u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&u32::try_from(words).unwrap().to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn word_index_at_the_end_is_out_of_bounds() {
+        let bytes = message(2);
+        let reader = Reader::new(&bytes).unwrap();
+        assert_eq!(reader.word(0, 0).unwrap(), 0, "word 0 exists");
+        assert_eq!(reader.word(0, 1).unwrap(), 0, "word 1 exists");
+        assert_eq!(reader.word(0, 2), Err(Error::OutOfBounds), "word 2 does not");
+        assert_eq!(
+            reader.word(0, usize::MAX),
+            Err(Error::OutOfBounds),
+            "a huge index must not wrap"
+        );
+    }
+
+    #[test]
+    fn word_index_multiplication_is_checked() {
+        let bytes = message(2);
+        let reader = Reader::new(&bytes).unwrap();
+        // `index * 8` must not wrap. `MAX / 8 + 1` is the first index that overflows.
+        assert_eq!(
+            reader.word(0, usize::MAX / 8 + 1),
+            Err(Error::OutOfBounds),
+            "the byte offset must not overflow"
+        );
+    }
+
+    /// The exact index that passes the multiply and overflows the addition.
+    ///
+    /// `MAX / 8 * 8` is `MAX - 7`, a valid byte offset, so `index * 8` succeeds; adding
+    /// one word then wraps to a *small* number. Without a checked add, `get(0..8)` would
+    /// succeed and `word` would return the message's first word for an index near
+    /// `usize::MAX` — a silent misread rather than an error. This case is why the add is
+    /// checked even though the multiply already guards the common overflow.
+    #[test]
+    fn word_index_addition_is_checked() {
+        let bytes = message(2);
+        let reader = Reader::new(&bytes).unwrap();
+        assert_eq!(
+            reader.word(0, usize::MAX / 8),
+            Err(Error::OutOfBounds),
+            "an offset that wraps on the add must be rejected, not wrapped"
+        );
+    }
+
+    #[test]
+    fn segment_lookup_is_checked() {
+        let bytes = message(1);
+        let reader = Reader::new(&bytes).unwrap();
+        assert!(reader.word(0, 0).is_ok());
+        assert_eq!(
+            reader.word(1, 0),
+            Err(Error::BadSegment(1)),
+            "a missing segment is named"
+        );
+        assert_eq!(
+            reader.word(usize::MAX, 0),
+            Err(Error::BadSegment(u32::MAX)),
+            "an unrepresentable id reports the saturation"
+        );
+    }
+
+    #[test]
+    fn segment_count_limits_are_enforced() {
+        // Zero segments is not a message.
+        let mut bytes = vec![0u8; 8];
+        bytes[0..4].copy_from_slice(&u32::MAX.to_le_bytes()); // count-1 = 0xffffffff
+        bytes[4..8].copy_from_slice(&0u32.to_le_bytes());
+        assert!(Reader::new(&bytes).is_err(), "a zero-segment header is rejected");
+
+        // The declared count is a hint; the real bound comes from the available data.
+        let mut bytes = vec![0u8; 16];
+        bytes[0..4].copy_from_slice(&2u32.to_le_bytes()); // 3 segments declared
+        bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert!(
+            Reader::new(&bytes).is_err(),
+            "a table longer than the data must be truncated, not trusted"
+        );
+    }
+}

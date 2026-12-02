@@ -645,6 +645,42 @@ mod tests {
         assert_eq!(primitive.get(1), 2u32);
     }
 
+    /// A union member that is a *list of structs*: the struct-element branch of the
+    /// list initializer emits its own selection, separate from the primitive branch.
+    /// Without a test here, dropping one of the two emissions goes unnoticed.
+    #[test]
+    fn initializing_a_union_struct_list_member_selects_it() {
+        use super::shapes_capnp::shapes::list_choice::ListChoiceWhich;
+
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(6, 15).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+        let choice = shapes.reborrow_list_choice();
+
+        let children = choice.init_list_children(2).unwrap();
+        assert_eq!(
+            choice.which(),
+            Some(ListChoiceWhich::ListChildren),
+            "the struct-list branch must select its member too"
+        );
+        children[0].set_id(100).unwrap();
+        children[0].set_name("first").unwrap();
+        children[1].set_id(200).unwrap();
+
+        let bytes = builder.to_bytes().unwrap();
+        let (reader, mut budget) = read(&bytes);
+        let root = reader.root(&mut budget).unwrap();
+        let shapes = super::shapes_capnp::shapes::Reader { reader: root };
+        let choice = shapes.get_list_choice();
+        assert_eq!(choice.which(), Some(ListChoiceWhich::ListChildren));
+        let list = choice.get_list_children(&mut budget).unwrap();
+        assert_eq!(list.len(), 2);
+        // The generated struct-list view hands back the element's own `Reader`.
+        let child = list.get(0, &mut budget).unwrap();
+        assert_eq!(child.get_id(), 100);
+        assert_eq!(child.get_name(&mut budget).unwrap(), b"first");
+    }
+
     /// `List(List(Struct))`: the outer list holds pointer elements, and each has to be
     /// initialized as an inline-composite body. Before `init_struct_list_element` existed
     /// the outer list could be allocated and then never filled, which is the shape of a

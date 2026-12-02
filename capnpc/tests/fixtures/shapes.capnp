@@ -66,6 +66,9 @@ struct Shapes {
     listNames @29 :List(Text);
     listCounts @30 :List(UInt32);
     listChild @31 :Child;
+    # A *list of structs* member: the struct-element branch of the list initializer
+    # emits its own selection, so it needs its own test.
+    listChildren @32 :List(Child);
   }
 
   # A list of lists of structs. The inner list is inline-composite, which

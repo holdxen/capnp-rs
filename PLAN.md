@@ -20,7 +20,7 @@
 | 读侧 `Send + Sync` | 编译期断言覆盖全部公开读句柄；多线程共享读有测试 |
 | 零拷贝读取 | text / data / u8 list 直接返回 segment 切片，不分配 |
 | wire 格式互通 | **与 C++ 官方向两个方向都跑通** `Hello, Rust!`；8 个 C++ 布局字节级对照测试 |
-| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 85 个测试） |
+| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 90 个测试） |
 | RPC | level 1 完整，含 `Resolve`/`senderPromise`、pipelining、双向 capability、参数回调、tail call |
 | 代码生成 | reader / builder / client / server + `capnp` 插件 + `generated_code!` 宏，真实 schema 全绿 |
 | `no_std` | `no_std + alloc` 与纯 `no_alloc` 读侧两条轨道都通过 |
@@ -1244,6 +1244,40 @@ word 的低 `u16`，同时把列表指针放进 pointer 段。两者缺一，字
 
 **方法结论**：往返测试对「两端可能一致写错」的错误完全无效（位序、tag 两半、宽度归类）。
 字节级断言与变异测试各补一半——前者针对已知的编码契约，后者针对「测试能否区分对错」。
+
+### 11.6.9 反向检查（第二轮）：边界检查与恶意输入
+
+第一轮反向检查针对编码正确性。这轮针对**安全性边界**——`malicious.rs` 的 15 个用例
+覆盖了越界、far 指针、段表、限额，但把边界检查本身逐个还原后，四条漏抓：
+
+| 还原 | 结果 |
+|---|---|
+| `word()` 的 `checked_mul` | PANIC（补测试后） |
+| `word()` 的 `checked_add` | PANIC（补测试后） |
+| `word()` 的 `get(range)` → 切片索引 | PANIC（补测试后） |
+| `segment()` 的 `get(id)` → 索引 | PANIC（补测试后） |
+
+**为什么全漏**：`follow()` 用 `ensure_words()` 在**读取之前**就验证了整个范围。所有恶意
+测试都经由 `follow()`，所以 `word()` 永远只收到已验证的索引——它的守卫是**第二道防线**，
+从未被任何测试执行过。
+
+这不是「守卫多余」，而是「守卫没测」。区别很重要：冗余守卫在某次重构中会被当作死代码
+删掉，而一旦删掉，任何绕过 `follow()` 的新调用路径都是直接可触发 panic 的。
+
+修法是给 `word()` / `segment()` **加自己的单元测试**（它们是 `pub(crate)`，外部测试拿不
+到）。五个用例覆盖：末尾索引、乘法溢出、加法溢出、缺失段、段表长度。
+
+其中**加法溢出**的边界值得一提：`index = usize::MAX / 8` 时 `index * 8 = MAX - 7`
+是合法字节偏移，乘法通过；再加一个 word 就回绕到**很小**的数。没有 `checked_add`，
+`get(0..8)` 会成功，`word()` 会对一个接近 `usize::MAX` 的索引返回消息的第一个 word——
+**静默错读**而不是报错。我起初用 `MAX / 4` 测并断言「冗余」，算错后才找到这个精确值。
+
+**另一处漏抓**：union 的 `List(Struct)` 成员。`shapes.capnp` 有 `listChild :Child`
+（单个 struct），我误以为它覆盖了 struct 列表分支。加 `listChildren @32 :List(Child)`
+后，两处 `{select}` 发射各有对应测试——删任一处都会失败。
+
+**D8 复核**：`capnp` 全部 398 个测试通过，`grep` 确认 `capnp/src` 无 `Mutex` /
+`RwLock` / `Atomic` / `unsafe`（`unsafe_code = "forbid"` 在 workspace 级）。
 
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
