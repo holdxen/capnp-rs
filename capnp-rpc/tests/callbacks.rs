@@ -30,8 +30,8 @@ fn params_with_callback() -> Vec<u8> {
 /// `senderHosted` is the correct form here: the caller implements the callback, so it
 /// exports it and names that export. Writing `receiverHosted` instead would tell the
 /// callee to look in *its own* export table for an object it never made.
-#[test]
-fn the_call_frame_names_the_params_capability_as_sender_hosted() {
+#[tokio::test]
+async fn the_call_frame_names_the_params_capability_as_sender_hosted() {
     let params = params_with_callback();
     let frame = wire::call_with_cap_table(
         1, // question
@@ -55,8 +55,8 @@ fn the_call_frame_names_the_params_capability_as_sender_hosted() {
 /// The alternative is a frame whose callee reads a table slot that is not there. That
 /// is not a decode failure it could report — the index reads as a plausible number — so
 /// the check has to happen on the sending side.
-#[test]
-fn params_referencing_an_undescribed_capability_are_rejected() {
+#[tokio::test]
+async fn params_referencing_an_undescribed_capability_are_rejected() {
     let builder = Builder::new_default();
     let root = builder.init_root_struct(0, 1).expect("params root");
     root.set_capability(0, 1)
@@ -75,8 +75,8 @@ fn params_referencing_an_undescribed_capability_are_rejected() {
 /// `CapDescriptor.none` is a present entry, not an absent one. Dropping it would shift
 /// every later index onto the wrong capability, which is why the slot is carried rather
 /// than skipped.
-#[test]
-fn a_null_descriptor_is_written_as_a_present_none_entry() {
+#[tokio::test]
+async fn a_null_descriptor_is_written_as_a_present_none_entry() {
     let builder = Builder::new_default();
     let root = builder.init_root_struct(0, 2).expect("params root");
     root.set_capability(0, 0).expect("slot 0");
@@ -112,8 +112,8 @@ fn a_null_descriptor_is_written_as_a_present_none_entry() {
 /// export table, `receiverHosted` in the receiver's. A `Cap` is an import, so returning
 /// it to the peer that owns it must use the second form — otherwise the peer receives a
 /// descriptor pointing at an unrelated object, and a callback becomes two round trips.
-#[test]
-fn a_returned_import_describes_itself_as_receiver_hosted() {
+#[tokio::test]
+async fn a_returned_import_describes_itself_as_receiver_hosted() {
     let connection = Connection::new(None);
     let cap = connection.capability(9);
     assert_eq!(
@@ -127,8 +127,8 @@ fn a_returned_import_describes_itself_as_receiver_hosted() {
 /// The default `describe` returning `None` is what routes a server's own object through
 /// the export table; a capability that answered `Some` here would be claiming an export
 /// id it does not have.
-#[test]
-fn a_local_capability_has_no_self_description() {
+#[tokio::test]
+async fn a_local_capability_has_no_self_description() {
     /// Answers every method with a fixed exception.
     struct Local;
 
@@ -162,8 +162,8 @@ fn a_local_capability_has_no_self_description() {
 /// method, a timer — not only while `Connection::handle` is running. The queue is the
 /// only path such a call has to the wire, so a transport that forgot to drain it would
 /// leave the callback unanswered.
-#[test]
-fn a_capability_call_queues_its_frame() {
+#[tokio::test]
+async fn a_capability_call_queues_its_frame() {
     let connection = Connection::new(None);
     let cap = Arc::new(connection.capability(3));
 
@@ -173,21 +173,19 @@ fn a_capability_call_queues_its_frame() {
     let params = capnp_rpc::Params::new(Arc::new(builder.to_bytes().expect("serialize")))
         .expect("valid params");
 
-    let mut future = capnp_rpc::Capability::call(cap, 0, 0, params);
-    // The answer never arrives in this test, so the first poll parks the future. That
-    // poll is what queues the frame, which is the observable effect.
-    let waker = std::task::Waker::noop().clone();
-    let mut cx = std::task::Context::from_waker(&waker);
-    let polled = std::future::Future::poll(std::pin::Pin::new(&mut future), &mut cx);
-    assert!(
-        matches!(polled, std::task::Poll::Pending),
-        "the call waits for a return that never comes"
-    );
+    // The call waits forever for a return nobody sends, so it is spawned rather than
+    // awaited: what this test observes is that its frame reaches the queue anyway.
+    let call = capnp_rpc::Capability::call(cap, 0, 0, params);
+    tokio::spawn(async move {
+        let _ = call.await;
+    });
 
-    let queued = connection.take_outbound().expect("queue");
-    assert_eq!(queued.len(), 1, "the call frame reached the queue");
+    let queued = connection
+        .next_outbound()
+        .await
+        .expect("the call frame reached the queue");
     assert_eq!(
-        wire::Frame::parse(queued[0].clone()).expect("frame").kind(),
+        wire::Frame::parse(queued).expect("frame").kind(),
         wire::MessageKind::Call,
         "the queued frame is a Call"
     );

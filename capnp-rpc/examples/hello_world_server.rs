@@ -83,21 +83,18 @@ fn read_name(
     Ok(String::from_utf8_lossy(bytes).into_owned())
 }
 
-fn main() -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
     let address = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "127.0.0.1:7000".to_string());
 
-    let listener = std::net::TcpListener::bind(&address)
-        .map_err(|_| Error::BuildFailed("cannot bind the listening address"))?;
+    let (listener, bound) = capnp_rpc::tcp::listen(&address).await?;
     // The chosen port matters when the caller asked for 0.
-    let bound = listener
-        .local_addr()
-        .map_err(|_| Error::BuildFailed("cannot read the bound address"))?;
     println!("listening on {bound}");
 
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
             continue;
         };
         let hello = Arc::new(hello_world_capnp::hello_world::ServerDispatch::new(
@@ -106,12 +103,12 @@ fn main() -> Result<()> {
         ));
         let connection = Connection::new(Some(hello));
         let mut transport = TcpTransport::new(connection, stream);
-        // One connection per thread: the blocking transport's natural unit of work.
-        std::thread::spawn(move || {
-            if let Err(error) = transport.run() {
+        // One task per connection: the async transport's natural unit of work. A
+        // connection whose peer goes away ends its own loop and task.
+        tokio::spawn(async move {
+            if let Err(error) = transport.run().await {
                 eprintln!("connection ended: {error}");
             }
         });
     }
-    Ok(())
 }

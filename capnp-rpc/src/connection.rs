@@ -48,7 +48,7 @@ pub struct Connection {
     /// Promises the peer has taken on answers, resolved through [`Self::answers`].
     pipeline: PipelineTable,
     /// Calls whose futures are still running.
-    tasks: crate::tasks::TaskSet,
+    tasks: crate::tasks::TaskTable,
     /// Replies that became ready while another frame was being handled.
     done: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
     /// The capability a `Bootstrap` returns.
@@ -62,6 +62,10 @@ pub struct Connection {
     outbound: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
     /// Questions opened by [`Cap`] that are waiting for their `Return`.
     pending: Arc<Mutex<BTreeMap<QuestionId, PendingReply>>>,
+    /// Fires whenever a frame becomes available, so a transport can await one instead
+    /// of polling. A call that finishes in its own task has no caller to report to, and
+    /// the transport has no reason to wake up otherwise.
+    wake: Arc<tokio::sync::Notify>,
 }
 
 /// A `Cap` call waiting for the peer's answer.
@@ -356,17 +360,13 @@ impl Cap {
 }
 
 /// The result of starting a call.
+///
+/// Only one variant now: a call always runs in its own task, so dispatching it never
+/// produces a reply synchronously. The remaining variant is kept because `handle` still
+/// has to distinguish "started" from "could not start", and a `bool` would lose which
+/// case the `?` already covers.
 enum Dispatched {
-    /// The call completed. The reply is ready, and the answer table has been updated.
-    Reply {
-        /// The encoded `Return`.
-        reply: Arc<Vec<u8>>,
-        /// The export naming the result's root capability, if it had one.
-        export: Option<u32>,
-        /// The result, retained until `Finish`.
-        retained: Option<crate::tables::AnswerResult>,
-    },
-    /// The call is parked; its reply will come from [`Connection::poll_tasks`].
+    /// The call is running; its reply comes from the task, not from the dispatcher.
     Suspended,
 }
 
@@ -434,12 +434,13 @@ impl Connection {
             answers: AnswerTable::new(),
             exports: ExportTable::new(),
             pipeline: PipelineTable::new(),
-            tasks: crate::tasks::TaskSet::new(),
+            tasks: crate::tasks::TaskTable::new(),
             done: Arc::new(Mutex::new(Vec::new())),
             bootstrap,
             registry: Registry::new(),
             outbound: Arc::new(Mutex::new(Vec::new())),
             pending: Arc::new(Mutex::new(BTreeMap::new())),
+            wake: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -541,7 +542,7 @@ impl Connection {
     /// - [`Error::BuildFailed`] when the frame violates the protocol: a return for an
     ///   unknown question, a call on an open answer id, a release of an unknown
     ///   export, or a dispatch that cannot be answered.
-    pub fn handle(&self, bytes: &[u8]) -> Result<Vec<Arc<Vec<u8>>>> {
+    pub async fn handle(&self, bytes: &[u8]) -> Result<Vec<Arc<Vec<u8>>>> {
         let frame = wire::Frame::parse(Arc::new(bytes.to_vec()))?;
         let inbound = loop_::receive(&frame, bytes)?;
         let mut out = Vec::new();
@@ -554,7 +555,7 @@ impl Connection {
                 // makes a pipelined call on this answer resolvable.
                 self.answers.send_return_with(question_id, Some(export))?;
                 out.push(reply);
-                out.extend(self.drain_deferred(question_id)?);
+                self.drain_deferred(question_id)?;
             }
             Inbound::Call(call) => {
                 // A call addressed to a promised answer that has not returned is
@@ -567,23 +568,9 @@ impl Connection {
                     return Ok(out);
                 }
                 loop_::open_answer(&self.answers, &call)?;
-                match self.dispatch(&call)? {
-                    Dispatched::Reply {
-                        reply,
-                        export,
-                        retained,
-                    } => {
-                        // The result is retained because a pipelined call may address a
-                        // capability inside it, which needs the bytes to still exist.
-                        self.answers
-                            .send_return_full(call.question_id, export, retained)?;
-                        out.push(reply);
-                        // A capability may have been returned, which could unblock
-                        // calls the peer deferred on this answer.
-                        out.extend(self.drain_deferred(call.question_id)?);
-                    }
-                    Dispatched::Suspended => {}
-                }
+                // The call runs in its own task and answers from there, so this frame
+                // produces nothing for the peer directly.
+                self.dispatch(&call)?;
             }
             Inbound::Return(ret) => {
                 loop_::apply_return(&self.questions, &ret)?;
@@ -648,6 +635,12 @@ impl Connection {
                 out.push(Self::unimplemented_reply(bytes)?);
             }
         }
+        // A capability that answers without waiting completes on its own task during
+        // this yield, so a same-process peer still sees the reply on this call. A
+        // capability that waits leaves nothing here, and its reply arrives through
+        // `next_outbound` when it finishes.
+        tokio::task::yield_now().await;
+        out.extend(self.poll_tasks()?);
         Ok(out)
     }
 
@@ -700,32 +693,17 @@ impl Connection {
     /// # Errors
     /// Propagates dispatch and table errors. A deferred call that fails is reported as
     /// *its* exception return, which is a reply the peer can match to its own question.
-    fn drain_deferred(&self, question_id: QuestionId) -> Result<Vec<Arc<Vec<u8>>>> {
+    fn drain_deferred(&self, question_id: QuestionId) -> Result<()> {
         let deferred = self.answers.take_deferred(question_id)?;
-        let mut out = Vec::with_capacity(deferred.len());
         for call in deferred {
             // A deferred call never had its answer slot opened: `handle` defers before
             // `open_answer`, and the slot is created here, when the call is finally
             // dispatched. Opening it twice would report the id as reused.
             loop_::open_answer(&self.answers, &call)?;
-            match self.dispatch(&call)? {
-                Dispatched::Reply {
-                    reply,
-                    export,
-                    retained,
-                } => {
-                    self.answers
-                        .send_return_full(call.question_id, export, retained)?;
-                    out.push(reply);
-                    // A nested promise on the answer just produced could unblock more.
-                    out.extend(self.drain_deferred(call.question_id)?);
-                }
-                // A deferred call whose capability waits is parked like any other; its
-                // reply arrives from `poll_tasks`, not from this call.
-                Dispatched::Suspended => {}
-            }
+            // The call runs in its own task, like any other.
+            self.dispatch(&call)?;
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Starts a call, parking its future and polling once.
@@ -758,24 +736,47 @@ impl Connection {
         // The task owns everything it needs: the question, the capability's future and
         // the connection's tables. Cloning the connection is cheap (every field is a
         // reference-counted handle) and is what lets the task encode its own reply.
+        //
+        // The reply is always produced from inside the task rather than from this
+        // frame. One path, not two: a capability that answers immediately still does so
+        // before `poll_tasks` is next called, and one that waits is already where it
+        // needs to be.
         let this = self.clone();
         self.tasks.spawn(question, async move {
-            this.complete_call(question, future.await)
-        })?;
-
-        // One immediate advance so a synchronous capability replies on this frame, as a
-        // same-process peer expects.
-        for outcome in self.tasks.poll()? {
-            if outcome.question == question {
-                // The call finished during the immediate poll: report it the same way a
-                // deferred drain would.
-                return Ok(Self::ready(outcome));
+            let outcome = this.complete_call(question, future.await);
+            // The task owns its own bookkeeping: nothing polls the table, so it clears
+            // itself. Doing it before recording keeps `has_question` honest for a
+            // `Finish` that arrives during the encoding.
+            let _ = this.tasks.finished(question);
+            if let Err(error) = this.record_outcome(outcome) {
+                eprintln!("call {question} could not be answered: {error}");
             }
-            // A different task finished first. Its reply belongs to an earlier call, so
-            // it is queued for delivery rather than dropped with this frame.
-            self.queue_done(outcome)?;
-        }
+        })?;
         Ok(Dispatched::Suspended)
+    }
+
+    /// Records a finished call's answer and queues its reply.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the answer id is no longer open, which means a
+    ///   `Finish` arrived first and the peer stopped caring.
+    fn record_outcome(&self, outcome: crate::tasks::CallOutcome) -> Result<()> {
+        if self.answers.get(outcome.question)?.is_none() {
+            return Err(Error::BuildFailed("the answer was finished already"));
+        }
+        self.answers
+            .send_return_full(outcome.question, outcome.export, outcome.retained)?;
+        // A capability may have been returned, which could unblock calls the peer
+        // deferred on this answer.
+        self.drain_deferred(outcome.question)?;
+        self.done
+            .lock()
+            .map_err(|_| Error::BuildFailed("outgoing queue is poisoned"))?
+            .push(outcome.reply);
+        // The transport may be waiting on `next_outbound`; nothing else would wake it,
+        // because this reply was produced by a task, not by an inbound frame.
+        self.wake.notify_waiters();
+        Ok(())
     }
 
     /// Encodes a finished call's outcome and records it in the answer table.
@@ -827,35 +828,6 @@ impl Connection {
         })
     }
 
-    /// Wraps a finished call as a ready reply.
-    ///
-    /// Registration in the answer table is deliberately *not* done here: the same
-    /// finished call is reached by three paths (an immediate poll, a deferred drain,
-    /// and a background wake), and each of them registers exactly once. Doing it here
-    /// as well would report the answer id as reused on the second write.
-    fn ready(outcome: crate::tasks::CallOutcome) -> Dispatched {
-        Dispatched::Reply {
-            reply: outcome.reply,
-            export: outcome.export,
-            retained: outcome.retained,
-        }
-    }
-
-    /// Records a finished call and queues its reply for the next delivery.
-    ///
-    /// A background task finishing while another call is being dispatched belongs to
-    /// that call's sender, not this frame, so its reply waits in `done` until the
-    /// caller asks for pending replies.
-    fn queue_done(&self, outcome: crate::tasks::CallOutcome) -> Result<()> {
-        self.answers
-            .send_return_full(outcome.question, outcome.export, outcome.retained)?;
-        self.done
-            .lock()
-            .map_err(|_| Error::BuildFailed("outgoing queue is poisoned"))?
-            .push(outcome.reply);
-        Ok(())
-    }
-
     /// The descriptors that send `table`'s entries to the peer.
     ///
     /// A `Capability::describe` answer is used verbatim — an import returned to its own
@@ -894,24 +866,17 @@ impl Connection {
     /// - [`Error::BuildFailed`] when a lock is poisoned, or when a finished call's
     ///   answer id is no longer open.
     pub fn poll_tasks(&self) -> Result<Vec<Arc<Vec<u8>>>> {
+        // Calls now run in their own tokio tasks, so there is nothing to advance here.
+        // What they produced is already queued; the transport takes it.
         let mut out = Vec::new();
         if let Ok(mut queued) = self.done.lock() {
             out.append(&mut queued);
         }
-        // Frames that `Capability::call` on a [`Cap`] produced: a callback the peer
-        // handed to a server here is a call *out*, so its `Call` frame belongs on the
-        // wire exactly like one an application sent.
         if let Ok(mut queued) = self.outbound.lock() {
             out.append(&mut queued);
         }
-        for outcome in self.tasks.poll()? {
-            // The answer was opened when the call was dispatched, so recording here is
-            // the same step a synchronous reply takes.
-            self.answers
-                .send_return_full(outcome.question, outcome.export, outcome.retained)?;
-            out.push(outcome.reply);
-            // The call's answer may have unblocked deferred calls.
-            out.extend(self.drain_deferred(outcome.question)?);
+        if !out.is_empty() {
+            self.wake.notify_waiters();
         }
         Ok(out)
     }
@@ -931,8 +896,27 @@ impl Connection {
         Ok(core::mem::take(&mut *queued))
     }
 
-    /// Registers a waiter for `question`, so a `Return` can reach it.
+    /// Awaits the next frame the connection wants sent.
     ///
+    /// A transport races this against reading the socket. A call that finished in its
+    /// own task, or a capability invoked from a server method, produces its frame
+    /// without any inbound frame to attach it to, so there is nothing to return it from.
+    ///
+    /// Returns `None` when the wake notification is closed, which only happens when the
+    /// connection is dropped.
+    pub async fn next_outbound(&self) -> Option<Arc<Vec<u8>>> {
+        loop {
+            // Registering before checking is what makes this race-free: a frame queued
+            // between the check and the await would otherwise be waited on forever.
+            let notified = self.wake.notified();
+            let queued = self.poll_tasks().ok()?;
+            if let Some(frame) = queued.into_iter().next() {
+                return Some(frame);
+            }
+            notified.await;
+        }
+    }
+
     /// Registers a waiter for `question`, so a `Return` can reach it.
     ///
     /// # Errors
@@ -961,6 +945,9 @@ impl Connection {
             .lock()
             .map_err(|_| Error::BuildFailed("outbound queue is poisoned"))?
             .push(frame);
+        // The transport may be waiting on `next_outbound`, which has no other reason
+        // to wake: this frame was not produced by an inbound one.
+        self.wake.notify_waiters();
         Ok(())
     }
 
@@ -1266,7 +1253,6 @@ mod tests {
     use core::future::Future;
     use core::pin::Pin;
     use core::task::{Context, Poll};
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn assert_send_sync<T: Send + Sync>() {}
 
@@ -1289,15 +1275,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn connection_is_send_and_sync() {
+    #[tokio::test]
+    async fn connection_is_send_and_sync() {
         assert_send_sync::<Connection>();
     }
 
     /// A bootstrap question is allocated before its frame is sent, so the return has
     /// somewhere to land.
-    #[test]
-    fn start_bootstrap_allocates_a_question() {
+    #[tokio::test]
+    async fn start_bootstrap_allocates_a_question() {
         let connection = Connection::new(Some(Arc::new(Refuser)));
         let (id, bytes) = connection.start_bootstrap().unwrap();
         assert_eq!(id, 0, "lowest free id");
@@ -1312,15 +1298,15 @@ mod tests {
     ///
     /// The responder exports its bootstrap capability and answers with a `Return`
     /// naming that export; the requester records the return and sends a `Finish`.
-    #[test]
-    fn bootstrap_round_trip_between_two_connections() {
+    #[tokio::test]
+    async fn bootstrap_round_trip_between_two_connections() {
         let server = Connection::new(Some(Arc::new(Refuser)));
         let client = Connection::new(None);
 
         // Client asks.
         let (question_id, request) = client.start_bootstrap().unwrap();
         // Server answers: this opens an answer and exports the capability.
-        let replies = server.handle(&request).unwrap();
+        let replies = server.handle(&request).await.unwrap();
         assert_eq!(replies.len(), 1, "one return");
         assert_eq!(
             server.exports.len().unwrap(),
@@ -1329,7 +1315,7 @@ mod tests {
         );
 
         // Client receives the return.
-        let replies = client.handle(&replies[0]).unwrap();
+        let replies = client.handle(&replies[0]).await.unwrap();
         assert_eq!(replies.len(), 1, "one finish");
         assert_eq!(
             wire::Frame::parse(replies[0].clone()).unwrap().kind(),
@@ -1342,20 +1328,20 @@ mod tests {
 
         // Server receives the finish, which drops its answer and the export.
         assert_eq!(
-            server.handle(&replies[0]).unwrap(),
+            server.handle(&replies[0]).await.unwrap(),
             Vec::<Arc<Vec<u8>>>::new()
         );
         assert!(server.answers.is_empty().unwrap(), "answer released");
     }
 
     /// The bootstrap return names a capability the peer can then call.
-    #[test]
-    fn bootstrap_return_names_the_export() {
+    #[tokio::test]
+    async fn bootstrap_return_names_the_export() {
         let server = Connection::new(Some(Arc::new(Refuser)));
         let client = Connection::new(None);
         let (_id, request) = client.start_bootstrap().unwrap();
 
-        let replies = server.handle(&request).unwrap();
+        let replies = server.handle(&request).await.unwrap();
         let ret = wire::Frame::parse(replies[0].clone()).unwrap();
         assert_eq!(ret.kind(), MessageKind::Return);
 
@@ -1376,30 +1362,33 @@ mod tests {
     }
 
     /// A release drops the export, and releasing past the refcount is rejected.
-    #[test]
-    fn release_drops_the_export() {
+    #[tokio::test]
+    async fn release_drops_the_export() {
         let server = Connection::new(Some(Arc::new(Refuser)));
         let client = Connection::new(None);
         let (_id, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).unwrap();
-        let _ = client.handle(&replies[0]).unwrap();
+        let replies = server.handle(&request).await.unwrap();
+        let _ = client.handle(&replies[0]).await.unwrap();
 
         assert_eq!(server.exports.len().unwrap(), 1);
         let release = wire::release_frame(0, 1).unwrap();
-        assert_eq!(server.handle(&release).unwrap(), Vec::<Arc<Vec<u8>>>::new());
+        assert_eq!(
+            server.handle(&release).await.unwrap(),
+            Vec::<Arc<Vec<u8>>>::new()
+        );
         assert!(server.exports.is_empty().unwrap(), "export is gone");
         // Releasing again is a violation, not a silent no-op.
-        assert!(server.handle(&release).is_err());
+        assert!(server.handle(&release).await.is_err());
     }
 
     /// A `Finish` for an unknown answer is ignorable: the peer may not have seen the
     /// return, or the two messages crossed.
-    #[test]
-    fn finish_for_unknown_answer_is_ignored() {
+    #[tokio::test]
+    async fn finish_for_unknown_answer_is_ignored() {
         let connection = Connection::new(None);
         let finish = wire::finish_frame(42).unwrap();
         assert_eq!(
-            connection.handle(&finish).unwrap(),
+            connection.handle(&finish).await.unwrap(),
             Vec::<Arc<Vec<u8>>>::new()
         );
     }
@@ -1412,11 +1401,11 @@ mod tests {
     /// be in flight when the embargo arrives. The test pins that the reply goes out at
     /// all and that it matches what was asked, since a peer waiting for the echo of a
     /// different (target, id) would wait forever.
-    #[test]
-    fn a_disembargo_is_answered_with_a_matching_receiver_loopback() {
+    #[tokio::test]
+    async fn a_disembargo_is_answered_with_a_matching_receiver_loopback() {
         let connection = Connection::new(None);
         let request = wire::disembargo_sender_frame(Some(4), None, 21).unwrap();
-        let replies = connection.handle(&request).unwrap();
+        let replies = connection.handle(&request).await.unwrap();
         assert_eq!(replies.len(), 1, "the echo is the only thing to send");
 
         let reader = capnp::message::Reader::new(&replies[0]).unwrap();
@@ -1438,17 +1427,17 @@ mod tests {
 
     /// A call to an export is dispatched, and a capability that fails produces an
     /// exception return rather than silence.
-    #[test]
-    fn failing_call_returns_an_exception() {
+    #[tokio::test]
+    async fn failing_call_returns_an_exception() {
         let server = Connection::new(Some(Arc::new(Refuser)));
         let client = Connection::new(None);
         let (_id, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).unwrap();
-        let _ = client.handle(&replies[0]).unwrap();
+        let replies = server.handle(&request).await.unwrap();
+        let _ = client.handle(&replies[0]).await.unwrap();
 
         // A call addressed to export 0.
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        let replies = server.handle(&call).unwrap();
+        let replies = server.handle(&call).await.unwrap();
         assert_eq!(replies.len(), 1);
 
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
@@ -1503,17 +1492,17 @@ mod tests {
 
     /// A call's result value must arrive at the caller: the whole point of the
     /// cross-message copy this layer now performs.
-    #[test]
-    fn call_results_carry_their_values() {
+    #[tokio::test]
+    async fn call_results_carry_their_values() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0xfeed })));
         let client = Connection::new(None);
 
         let (_id, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).unwrap();
-        let _ = client.handle(&replies[0]).unwrap();
+        let replies = server.handle(&request).await.unwrap();
+        let _ = client.handle(&replies[0]).await.unwrap();
 
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        let replies = server.handle(&call).unwrap();
+        let replies = server.handle(&call).await.unwrap();
         assert_eq!(replies.len(), 1);
 
         // The return must carry the capability's value, not an empty shell.
@@ -1544,14 +1533,14 @@ mod tests {
     /// The server answers a bootstrap question and exports its capability. The client
     /// then addresses a call to *that answer* — before it has even read the return —
     /// and the call reaches the same capability.
-    #[test]
-    fn pipelined_call_reaches_the_bootstrap_capability() {
+    #[tokio::test]
+    async fn pipelined_call_reaches_the_bootstrap_capability() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0xcafe })));
         let client = Connection::new(None);
 
         // The bootstrap question: the server answers and records the export.
         let (bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let _ = server.handle(&request).unwrap();
+        let _ = server.handle(&request).await.unwrap();
         assert_eq!(
             server
                 .answers
@@ -1565,7 +1554,7 @@ mod tests {
 
         // A call addressed to the bootstrap answer, empty transform: the level-0 form.
         let call = wire::promised_answer_call_frame(1, bootstrap_question, 0).unwrap();
-        let replies = server.handle(&call).unwrap();
+        let replies = server.handle(&call).await.unwrap();
         assert_eq!(replies.len(), 1);
 
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
@@ -1595,8 +1584,8 @@ mod tests {
     /// This is the round trip pipelining exists to save: the peer addresses a
     /// capability it has not received, the call waits, and it runs as soon as the
     /// result exists — with no further message from the peer.
-    #[test]
-    fn pipelined_call_before_the_return_is_queued_then_dispatched() {
+    #[tokio::test]
+    async fn pipelined_call_before_the_return_is_queued_then_dispatched() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0xabcd })));
         // An answer that is open but has not returned: the window a pipelined call
         // is allowed to arrive in.
@@ -1604,7 +1593,10 @@ mod tests {
 
         let call = wire::promised_answer_call_frame(1, 8, 0).unwrap();
         // Nothing is sent: the call waits for the answer.
-        assert_eq!(server.handle(&call).unwrap(), Vec::<Arc<Vec<u8>>>::new());
+        assert_eq!(
+            server.handle(&call).await.unwrap(),
+            Vec::<Arc<Vec<u8>>>::new()
+        );
         assert_eq!(
             server.answers.get(8).unwrap().unwrap().deferred().len(),
             1,
@@ -1618,10 +1610,13 @@ mod tests {
             .export(Arc::new(Answerer { value: 0xabcd }))
             .unwrap();
 
-        // The queued call runs, and its reply arrives in the same batch.
-        let replies = server.drain_deferred(8).unwrap();
-        assert_eq!(replies.len(), 1, "the queued call produced its return");
-        let frame = wire::Frame::parse(replies[0].clone()).unwrap();
+        // The queued call runs in its own task; its reply arrives through the queue.
+        server.drain_deferred(8).unwrap();
+        let reply = server
+            .next_outbound()
+            .await
+            .expect("the queued call answered");
+        let frame = wire::Frame::parse(reply).unwrap();
         let reader = frame.reader().unwrap();
         let mut budget = capnp::message::Budget::new(256);
         let root = reader.root(&mut budget).unwrap();
@@ -1642,21 +1637,24 @@ mod tests {
     ///
     /// This is the sequence a real pipelining client produces: it sends `Bootstrap`
     /// and, without waiting, a call addressed to the answer.
-    #[test]
-    fn pipelined_call_is_unblocked_by_the_bootstrap_return() {
+    #[tokio::test]
+    async fn pipelined_call_is_unblocked_by_the_bootstrap_return() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0x5a5a })));
         let client = Connection::new(None);
 
         // Send the bootstrap request but do not process the return yet.
         let (bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).unwrap();
+        let replies = server.handle(&request).await.unwrap();
         assert_eq!(replies.len(), 1);
 
         // Separate scenario: a call addressed to a question the server has opened but
         // not answered. `handle` queues it and sends nothing.
         server.answers.open(20).unwrap();
         let call = wire::promised_answer_call_frame(21, 20, 0).unwrap();
-        assert_eq!(server.handle(&call).unwrap(), Vec::<Arc<Vec<u8>>>::new());
+        assert_eq!(
+            server.handle(&call).await.unwrap(),
+            Vec::<Arc<Vec<u8>>>::new()
+        );
 
         // The answer returns, and the queued call is dispatched.
         server.answers.send_return_with(20, Some(0)).unwrap();
@@ -1664,9 +1662,12 @@ mod tests {
             .exports
             .export(Arc::new(Answerer { value: 0x5a5a }))
             .unwrap();
-        let replies = server.drain_deferred(20).unwrap();
-        assert_eq!(replies.len(), 1);
-        let frame = wire::Frame::parse(replies[0].clone()).unwrap();
+        server.drain_deferred(20).unwrap();
+        let reply = server
+            .next_outbound()
+            .await
+            .expect("the queued call answered");
+        let frame = wire::Frame::parse(reply).unwrap();
         let reader = frame.reader().unwrap();
         let mut budget = capnp::message::Budget::new(256);
         let root = reader.root(&mut budget).unwrap();
@@ -1680,13 +1681,16 @@ mod tests {
     }
 
     /// Calls on one reference must run in the order they were made.
-    #[test]
-    fn deferred_calls_run_in_arrival_order() {
+    #[tokio::test]
+    async fn deferred_calls_run_in_arrival_order() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 1 })));
         server.answers.open(3).unwrap();
         for question in [10, 11] {
             let call = wire::promised_answer_call_frame(question, 3, 0).unwrap();
-            assert_eq!(server.handle(&call).unwrap(), Vec::<Arc<Vec<u8>>>::new());
+            assert_eq!(
+                server.handle(&call).await.unwrap(),
+                Vec::<Arc<Vec<u8>>>::new()
+            );
         }
         let ids = server.answers.get(3).unwrap().unwrap().deferred().len();
         assert_eq!(ids, 2);
@@ -1696,10 +1700,14 @@ mod tests {
             .exports
             .export(Arc::new(Answerer { value: 1 }))
             .unwrap();
-        let replies = server.drain_deferred(3).unwrap();
-        assert_eq!(replies.len(), 2);
-        // The first reply belongs to the first call.
-        let first = wire::Frame::parse(replies[0].clone()).unwrap();
+        server.drain_deferred(3).unwrap();
+        // The first reply out belongs to the first call: the two queued calls still run
+        // in arrival order, even though each now runs in its own task.
+        let reply = server
+            .next_outbound()
+            .await
+            .expect("the first call answered");
+        let first = wire::Frame::parse(reply).unwrap();
         let reader = first.reader().unwrap();
         let mut budget = capnp::message::Budget::new(128);
         let root = reader.root(&mut budget).unwrap();
@@ -1748,26 +1756,26 @@ mod tests {
     /// a result it has not received, by naming pointer fields to follow. The result
     /// has to be retained past the return for this to resolve, which is why the answer
     /// table keeps it.
-    #[test]
-    fn transform_selects_a_capability_inside_a_result_struct() {
+    #[tokio::test]
+    async fn transform_selects_a_capability_inside_a_result_struct() {
         let server = Connection::new(Some(Arc::new(Nester)));
         let client = Connection::new(None);
 
         // Obtain the capability that returns a struct.
         let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).unwrap();
-        let _ = client.handle(&replies[0]).unwrap();
+        let replies = server.handle(&request).await.unwrap();
+        let _ = client.handle(&replies[0]).await.unwrap();
 
         // Call it: the result is a struct whose slot 0 is a capability. The return is
         // *not* fed to the client: the client never asked this question (the frame was
         // built directly), and the server must retain the result regardless -- which
         // is exactly the window a pipelined call arrives in.
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        let _ = server.handle(&call).unwrap();
+        let _ = server.handle(&call).await.unwrap();
 
         // Now address the nested capability directly, by transform.
         let call = wire::promised_call_frame(2, 1, 0, 0).unwrap();
-        let replies = server.handle(&call).unwrap();
+        let replies = server.handle(&call).await.unwrap();
         assert_eq!(replies.len(), 1);
 
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
@@ -1788,8 +1796,8 @@ mod tests {
 
     /// A transform that runs past the result's pointer slots addresses nothing, so the
     /// call is refused rather than dispatched to some other capability.
-    #[test]
-    fn transform_past_the_result_is_refused() {
+    #[tokio::test]
+    async fn transform_past_the_result_is_refused() {
         let server = Connection::new(Some(Arc::new(Nester)));
         server.answers.open(9).unwrap();
         // A result whose root has no capability at slot 0.
@@ -1808,7 +1816,7 @@ mod tests {
             )
             .unwrap();
         let call = wire::promised_call_frame(1, 9, 0, 0).unwrap();
-        let error = server.handle(&call).unwrap_err();
+        let error = server.handle(&call).await.unwrap_err();
         assert!(
             error.to_string().contains("no capability") || error.to_string().contains("capability"),
             "expected a refusal, got {error}"
@@ -1820,18 +1828,18 @@ mod tests {
     /// This is where an export leak would show up: a server that hand out one
     /// capability per call would accumulate one export per call forever if the finish
     /// were ignored.
-    #[test]
-    fn finish_releases_the_capabilities_a_result_carried() {
+    #[tokio::test]
+    async fn finish_releases_the_capabilities_a_result_carried() {
         let server = Connection::new(Some(Arc::new(Nester)));
         let client = Connection::new(None);
         let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).unwrap();
-        let _ = client.handle(&replies[0]).unwrap();
+        let replies = server.handle(&request).await.unwrap();
+        let _ = client.handle(&replies[0]).await.unwrap();
         // bootstrap export + the one the result carries
         assert_eq!(server.exports.len().unwrap(), 1, "bootstrap only so far");
 
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        let _ = server.handle(&call).unwrap();
+        let _ = server.handle(&call).await.unwrap();
         assert_eq!(
             server.exports.len().unwrap(),
             2,
@@ -1839,7 +1847,7 @@ mod tests {
         );
 
         let finish = wire::finish_frame(1).unwrap();
-        let _ = server.handle(&finish).unwrap();
+        let _ = server.handle(&finish).await.unwrap();
         assert_eq!(
             server.exports.len().unwrap(),
             1,
@@ -1849,8 +1857,8 @@ mod tests {
 
     /// A `Finish` with `releaseResultCaps` cleared leaves the export alive, because the
     /// peer said it may still call it.
-    #[test]
-    fn finish_without_release_keeps_the_capability() {
+    #[tokio::test]
+    async fn finish_without_release_keeps_the_capability() {
         let server = Connection::new(Some(Arc::new(Nester)));
         server.answers.open(2).unwrap();
         server
@@ -1865,7 +1873,7 @@ mod tests {
             )
             .unwrap();
         let finish = wire::finish_with(2, false).unwrap();
-        let _ = server.handle(&finish).unwrap();
+        let _ = server.handle(&finish).await.unwrap();
         assert_eq!(
             server.exports.len().unwrap(),
             0,
@@ -1874,22 +1882,22 @@ mod tests {
     }
 
     /// A `Finish` clears the promise record for that answer.
-    #[test]
-    fn finish_releases_the_pipeline_record() {
+    #[tokio::test]
+    async fn finish_releases_the_pipeline_record() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 1 })));
         let client = Connection::new(None);
         let (bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).unwrap();
+        let replies = server.handle(&request).await.unwrap();
 
         // Take a promise on the answer.
         let call = wire::promised_answer_call_frame(1, bootstrap_question, 0).unwrap();
-        let _ = server.handle(&call).unwrap();
+        let _ = server.handle(&call).await.unwrap();
         assert_eq!(server.pipeline.len().unwrap(), 1);
 
         // The client finishes the bootstrap question.
-        let _ = client.handle(&replies[0]).unwrap();
+        let _ = client.handle(&replies[0]).await.unwrap();
         let finish = wire::finish_frame(bootstrap_question).unwrap();
-        let _ = server.handle(&finish).unwrap();
+        let _ = server.handle(&finish).await.unwrap();
         assert!(
             server.pipeline.is_empty().unwrap(),
             "the finish cleared the promise record"
@@ -1932,18 +1940,18 @@ mod tests {
     /// A method that returns a capability: the caller learns an export it can then
     /// call. This is the case the capability table makes possible -- without it the
     /// result's index would name a slot the peer has no way to resolve.
-    #[test]
-    fn capability_result_is_exported_and_callable() {
+    #[tokio::test]
+    async fn capability_result_is_exported_and_callable() {
         let server = Connection::new(Some(Arc::new(Parent)));
         let client = Connection::new(None);
 
         // Ask the bootstrap capability for its sub-capability.
         let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).unwrap();
-        let _ = client.handle(&replies[0]).unwrap();
+        let replies = server.handle(&request).await.unwrap();
+        let _ = client.handle(&replies[0]).await.unwrap();
 
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        let replies = server.handle(&call).unwrap();
+        let replies = server.handle(&call).await.unwrap();
         assert_eq!(
             server.exports.len().unwrap(),
             2,
@@ -1975,7 +1983,7 @@ mod tests {
 
         // And the caller can call it.
         let call = wire::call_frame(2, export_id, 0, 0).unwrap();
-        let replies = server.handle(&call).unwrap();
+        let replies = server.handle(&call).await.unwrap();
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
         let reader = frame.reader().unwrap();
         let mut budget = capnp::message::Budget::new(256);
@@ -1991,29 +1999,31 @@ mod tests {
         );
     }
 
-    /// A capability whose call genuinely waits: it returns `Pending` once and is only
-    /// completed by an explicit wake, which is what real I/O does.
+    /// A capability whose call genuinely waits, woken by the test.
+    ///
+    /// This is the shape real I/O takes: the future registers a waker and returns
+    /// `Pending`, and something else wakes it later. Under tokio the wake is the
+    /// task's own, so the test holds the waker the future handed it.
     struct Slow {
         waker: Arc<Mutex<Option<std::task::Waker>>>,
-        workflow: Arc<AtomicBool>,
     }
 
     struct WaitOnce {
         waker: Arc<Mutex<Option<std::task::Waker>>>,
-        workflow: Arc<AtomicBool>,
     }
 
     impl Future for WaitOnce {
         type Output = ();
 
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-            if self.workflow.load(Ordering::Acquire) {
-                return Poll::Ready(());
+            let mut stored = self.waker.lock().unwrap();
+            if stored.is_none() {
+                // First poll: remember how to wake, then wait.
+                *stored = Some(cx.waker().clone());
+                return Poll::Pending;
             }
-            // Remember how to wake, then report pending. The test flips the flag and
-            // calls the waker, which is exactly what an event source does.
-            *self.waker.lock().unwrap() = Some(cx.waker().clone());
-            Poll::Pending
+            // A second poll only happens after a wake, so the call may proceed.
+            Poll::Ready(())
         }
     }
 
@@ -2029,9 +2039,8 @@ mod tests {
             _params: crate::Params,
         ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
             let waker = self.waker.clone();
-            let workflow = self.workflow.clone();
             Box::pin(async move {
-                WaitOnce { waker, workflow }.await;
+                WaitOnce { waker }.await;
                 let builder = capnp::message::Builder::new_default();
                 let root = builder.init_root_struct(1, 0)?;
                 root.set_u32(0, 0x600d)?;
@@ -2046,40 +2055,39 @@ mod tests {
     /// This is the case the task set exists for: before it, a capability that returned
     /// `Pending` could not be used at all, because the connection drove every call
     /// exactly once.
-    #[test]
-    fn a_waiting_call_is_parked_and_replied_to_later() {
+    #[tokio::test]
+    async fn a_waiting_call_is_parked_and_replied_to_later() {
         let waker: Arc<Mutex<Option<std::task::Waker>>> = Arc::new(Mutex::new(None));
-        let workflow = Arc::new(AtomicBool::new(false));
         let server = Connection::new(Some(Arc::new(Slow {
             waker: waker.clone(),
-            workflow: workflow.clone(),
         })));
         let client = Connection::new(None);
 
         let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).unwrap();
-        let _ = client.handle(&replies[0]).unwrap();
+        let replies = server.handle(&request).await.unwrap();
+        let _ = client.handle(&replies[0]).await.unwrap();
 
         // The call cannot answer immediately, so nothing is sent.
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
         assert_eq!(
-            server.handle(&call).unwrap(),
+            server.handle(&call).await.unwrap(),
             Vec::<Arc<Vec<u8>>>::new(),
             "a waiting call produces no reply yet"
         );
         assert!(!server.tasks.is_empty(), "the call is parked, not lost");
 
-        // The event source completes: flip the flag and wake the task.
-        workflow.store(true, Ordering::Release);
+        // The event source completes: waking the task is all an I/O readiness event
+        // does, and the runtime schedules it from there.
         let w = waker.lock().unwrap().clone();
         if let Some(w) = w {
             w.wake();
         }
 
-        // The next poll produces the reply.
-        let replies = server.poll_tasks().unwrap();
-        assert_eq!(replies.len(), 1, "the parked call replied");
-        let frame = wire::Frame::parse(replies[0].clone()).unwrap();
+        let reply = server
+            .next_outbound()
+            .await
+            .expect("the parked call replied once woken");
+        let frame = wire::Frame::parse(reply).unwrap();
         let reader = frame.reader().unwrap();
         let mut budget = capnp::message::Budget::new(256);
         let root = reader.root(&mut budget).unwrap();
@@ -2093,20 +2101,20 @@ mod tests {
     }
 
     /// An abort ends the connection with the peer's reason.
-    #[test]
-    fn abort_is_an_error() {
+    #[tokio::test]
+    async fn abort_is_an_error() {
         let connection = Connection::new(None);
         let abort = wire::abort_frame("peer is going away").unwrap();
-        assert!(connection.handle(&abort).is_err());
+        assert!(connection.handle(&abort).await.is_err());
     }
 
     /// An unsupported message is echoed, so the peer can unblock its question instead
     /// of waiting forever.
-    #[test]
-    fn unsupported_message_is_echoed() {
+    #[tokio::test]
+    async fn unsupported_message_is_echoed() {
         let connection = Connection::new(None);
         let resolve = wire::encode_kind(MessageKind::Resolve, 1).unwrap();
-        let replies = connection.handle(&resolve).unwrap();
+        let replies = connection.handle(&resolve).await.unwrap();
         assert_eq!(replies.len(), 1);
         assert_eq!(
             wire::Frame::parse(replies[0].clone()).unwrap().kind(),
@@ -2116,10 +2124,10 @@ mod tests {
 
     /// The tables are untouched when a frame does not parse, so a hostile peer cannot
     /// allocate answers by sending garbage.
-    #[test]
-    fn malformed_frame_touches_no_table() {
+    #[tokio::test]
+    async fn malformed_frame_touches_no_table() {
         let connection = Connection::new(Some(Arc::new(Refuser)));
-        assert!(connection.handle(&[0u8; 3]).is_err());
+        assert!(connection.handle(&[0u8; 3]).await.is_err());
         assert!(connection.answers.is_empty().unwrap());
         assert!(connection.exports.is_empty().unwrap());
     }
@@ -2135,8 +2143,8 @@ mod tests {
     /// The assertion on `describe()` is the direction check: the callee's handle must
     /// be an import naming the *caller's* export, so calling it sends a `Call` back
     /// rather than looking for an object in the callee's own table.
-    #[test]
-    fn a_capability_in_the_params_reaches_the_callee() {
+    #[tokio::test]
+    async fn a_capability_in_the_params_reaches_the_callee() {
         /// Records how the capability described itself.
         ///
         /// It deliberately does **not** keep the `Arc<dyn Capability>`: that handle owns
@@ -2178,13 +2186,13 @@ mod tests {
         // The server has to export its capability before the client may call it; the
         // `importedCap` in the call names a slot in the *server's* export table.
         let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).unwrap();
+        let replies = server.handle(&request).await.unwrap();
         // The client's `Finish` closes the answer on the server, freeing question id 0
         // for the call below. Without this the ids collide, which the answer table
         // reports as a reused id.
-        let finishes = client.handle(&replies[0]).unwrap();
+        let finishes = client.handle(&replies[0]).await.unwrap();
         for finish in &finishes {
-            server.handle(finish).unwrap();
+            server.handle(finish).await.unwrap();
         }
 
         // The client implements the callback locally, so it exports it.
@@ -2209,7 +2217,7 @@ mod tests {
             .unwrap();
         assert_eq!(frames.len(), 1, "one call frame");
 
-        server.handle(&frames[0]).unwrap();
+        server.handle(&frames[0]).await.unwrap();
 
         let (description, id) = seen
             .lock()
@@ -2226,8 +2234,8 @@ mod tests {
 
     /// `Cap` describes itself as the peer's own object, keeping a returned callback
     /// one hop away instead of two.
-    #[test]
-    fn an_imported_capability_describes_itself_as_receiver_hosted() {
+    #[tokio::test]
+    async fn an_imported_capability_describes_itself_as_receiver_hosted() {
         let connection = Connection::new(None);
         let cap = connection.capability(7);
         assert_eq!(
@@ -2240,8 +2248,8 @@ mod tests {
     ///
     /// `CapDescriptor.none` is a legal table entry, not an absent one: dropping it
     /// would shift every later index onto the wrong capability.
-    #[test]
-    fn a_null_descriptor_keeps_its_position() {
+    #[tokio::test]
+    async fn a_null_descriptor_keeps_its_position() {
         let connection = Connection::new(None);
         let slots = connection
             .resolve_cap_slots(&[

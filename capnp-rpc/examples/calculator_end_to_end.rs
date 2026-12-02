@@ -119,36 +119,35 @@ impl calculator_capnp::calculator::Server for Calculator {
     }
 }
 
-fn main() -> Result<()> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|_| Error::BuildFailed("cannot bind a loopback listener"))?;
-    let address = listener
-        .local_addr()
-        .map_err(|_| Error::BuildFailed("cannot read the bound address"))?;
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let (listener, address) = capnp_rpc::tcp::listen("127.0.0.1:0").await?;
 
-    // The server side.
+    // The server side. A spawned task rather than a thread: the two sides take turns on
+    // one runtime, which is exactly what an RPC connection does.
     let calculator = Arc::new(calculator_capnp::calculator::ServerDispatch::new(
         Arc::new(Calculator),
         1,
     ));
-    let server_thread = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("one connection");
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("one connection");
         let mut transport = TcpTransport::new(Connection::new(Some(calculator)), stream);
         // `run` serves until the peer closes, so an error here is a real failure.
-        transport.run().expect("server serves the connection");
+        transport.run().await.expect("server serves the connection");
     });
 
     // The client side.
-    let stream =
-        std::net::TcpStream::connect(address).map_err(|_| Error::BuildFailed("cannot connect"))?;
+    let stream = tokio::net::TcpStream::connect(address)
+        .await
+        .map_err(|_| Error::BuildFailed("cannot connect"))?;
     let mut client = TcpTransport::new(Connection::new(None), stream);
 
     // Bootstrap: the calculator capability.
     let (_question, request) = client.connection().start_bootstrap()?;
-    client.write_frame(&request)?;
-    let reply = client.read_frame()?.ok_or(Error::Truncated)?;
-    for finish in client.connection().handle(&reply)? {
-        client.write_frame(&finish)?;
+    client.write_frame(&request).await?;
+    let reply = client.read_frame().await?.ok_or(Error::Truncated)?;
+    for finish in client.connection().handle(&reply).await? {
+        client.write_frame(&finish).await?;
     }
     let calculator_export = export_of(&reply)?;
     let calculator = calculator_capnp::calculator::Client::new(
@@ -170,7 +169,7 @@ fn main() -> Result<()> {
     // `Value` this call will return.
     let (evaluate_question, frames) = calculator.evaluate_with_question(&params)?;
     for frame in &frames {
-        client.write_frame(frame)?;
+        client.write_frame(frame).await?;
     }
 
     // **Pipelining**: call `read` on the `Value` before `evaluate` has returned.
@@ -184,14 +183,14 @@ fn main() -> Result<()> {
         evaluate_question,
         0, // `Value.read`
     )?;
-    client.write_frame(&pipelined)?;
+    client.write_frame(&pipelined).await?;
 
     // Two replies now arrive: the `evaluate` return, then the pipelined `read` reply.
     // The server dispatched the second call only after the result existed, which is
     // what this example checks.
-    let reply = client.read_frame()?.ok_or(Error::Truncated)?;
-    for finish in client.connection().handle(&reply)? {
-        client.write_frame(&finish)?;
+    let reply = client.read_frame().await?.ok_or(Error::Truncated)?;
+    for finish in client.connection().handle(&reply).await? {
+        client.write_frame(&finish).await?;
     }
     // The results are decoded through the generated shape, and the capability the
     // caller would call is named by the return's table rather than by content.
@@ -203,9 +202,9 @@ fn main() -> Result<()> {
     assert!(evaluate.has_value(), "evaluate returned a Value capability");
     let value_export = index_from_table(&reply)?;
 
-    let read_reply = client.read_frame()?.ok_or(Error::Truncated)?;
-    for finish in client.connection().handle(&read_reply)? {
-        client.write_frame(&finish)?;
+    let read_reply = client.read_frame().await?.ok_or(Error::Truncated)?;
+    for finish in client.connection().handle(&read_reply).await? {
+        client.write_frame(&finish).await?;
     }
     // The reader borrows the closure's own `ret`, so the value is extracted inside it:
     // handing the handle out would borrow a local that has already ended.
@@ -217,9 +216,9 @@ fn main() -> Result<()> {
     println!("{value} (value capability export {value_export})");
 
     drop(client);
-    server_thread
-        .join()
-        .map_err(|_| Error::BuildFailed("server thread died"))?;
+    server
+        .await
+        .map_err(|_| Error::BuildFailed("server task died"))?;
     Ok(())
 }
 

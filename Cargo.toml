@@ -19,6 +19,9 @@ authors = ["holdxen"]
 
 [workspace.dependencies]
 capnp = { version = "0.29.0", path = "capnp" }
+# The RPC layer is asynchronous end to end: one socket carries reads and writes at the
+# same time, and a call's answer arrives on a frame the same task may be waiting for.
+tokio = { version = "1", default-features = false, features = ["sync", "rt", "macros", "net", "io-util", "time"] }
 
 # Deny the things this rewrite exists to avoid: raw unsafe everywhere except
 # the single, documented FFI/allocation boundary you decide to keep.

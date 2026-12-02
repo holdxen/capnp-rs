@@ -24,24 +24,26 @@ mod hello_world_capnp {
     include!("schema/hello_world_capnp.rs");
 }
 
-fn main() -> Result<()> {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
     let address = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "127.0.0.1:7000".to_string());
 
-    let stream = std::net::TcpStream::connect(&address)
+    let stream = tokio::net::TcpStream::connect(&address)
+        .await
         .map_err(|_| Error::BuildFailed("cannot connect to the server"))?;
     let connection = Connection::new(None);
     let mut transport = TcpTransport::new(connection, stream);
 
     // Ask for the server's bootstrap capability.
     let (_bootstrap_question, request) = transport.connection().start_bootstrap()?;
-    transport.write_frame(&request)?;
+    transport.write_frame(&request).await?;
 
-    let reply = transport.read_frame()?.ok_or(Error::Truncated)?;
+    let reply = transport.read_frame().await?.ok_or(Error::Truncated)?;
     // The connection records the return and produces the `Finish` the server expects.
-    for finish in transport.connection().handle(&reply)? {
-        transport.write_frame(&finish)?;
+    for finish in transport.connection().handle(&reply).await? {
+        transport.write_frame(&finish).await?;
     }
     let export_id = bootstrap_export(&reply)?;
 
@@ -63,12 +65,12 @@ fn main() -> Result<()> {
     let params = params_builder.to_bytes()?;
 
     for frame in client.say_hello(&params)? {
-        transport.write_frame(&frame)?;
+        transport.write_frame(&frame).await?;
     }
 
-    let reply = transport.read_frame()?.ok_or(Error::Truncated)?;
-    for finish in transport.connection().handle(&reply)? {
-        transport.write_frame(&finish)?;
+    let reply = transport.read_frame().await?.ok_or(Error::Truncated)?;
+    for finish in transport.connection().handle(&reply).await? {
+        transport.write_frame(&finish).await?;
     }
 
     let results = client.take_say_hello(&reply)?;

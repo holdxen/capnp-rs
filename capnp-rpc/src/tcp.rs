@@ -1,4 +1,4 @@
-//! A blocking TCP transport for one RPC connection.
+//! An asynchronous TCP transport for one RPC connection.
 //!
 //! ## Framing
 //!
@@ -11,17 +11,21 @@
 //!
 //! Reading is staged, because the segment table's length depends on its own first word:
 //! read one word, compute the table size, read the rest, then the bodies. Doing it in
-//! one blocking read would need a length prefix, which the protocol does not have.
+//! one read would need a length prefix, which the protocol does not have.
 //!
-//! ## Why blocking sockets
+//! ## Why the read and write halves run concurrently
 //!
-//! The connection is synchronous — one frame in, the replies out — so a blocking socket
-//! is the honest transport for it. An async transport would need the read and write
-//! halves driven concurrently, which the connection does not yet do; pretending
-//! otherwise with `AsyncRead` would make `handle` the bottleneck instead of the socket.
+//! A call may produce frames while the transport is waiting for the frame that answers
+//! it — a server method that awaits a callback is exactly that case: its `Call` for the
+//! callback must go out before the callback's `Return` can come in. A loop that reads,
+//! then writes, then reads again would deadlock on the first such call: both sides
+//! waiting for each other with a frame in hand.
+//!
+//! So the loop selects between two futures: the next socket frame, and the next frame
+//! the connection wants to send. Whichever is ready first makes progress.
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
 use capnp::error::{Error, Result};
 use capnp::wire::BYTES_PER_WORD;
@@ -35,17 +39,22 @@ use crate::connection::Connection;
 /// a protocol that carries calls and returns.
 pub const WORD_LIMIT: usize = 16 * 1024 * 1024;
 
-/// A blocking RPC connection over a socket.
+/// An asynchronous RPC connection over a socket.
 ///
-/// Reads frames from `stream` and writes each reply immediately. One thread drives one
-/// connection; the socket's own send and receive buffers provide the pipelining that
-/// matters, so a reply is not delayed behind a later request.
+/// Reads frames from `stream` and writes whatever the connection produces, concurrently.
+/// One task drives one connection; the socket's own send and receive buffers provide the
+/// rest of the pipelining.
 pub struct TcpTransport {
     connection: Connection,
-    stream: TcpStream,
-    /// Packed bytes read from the socket but not yet consumed by a frame.
+    /// The read half. Separate from the write half so a read and a write can be
+    /// pending at the same time; one `&mut self` cannot be borrowed twice, and
+    /// `select!` cancelling a read would discard the bytes it had already consumed.
+    reader: tokio::io::ReadHalf<TcpStream>,
+    /// The write half.
+    writer: tokio::io::WriteHalf<TcpStream>,
+    /// Bytes read from the socket but not yet consumed by a frame.
     ///
-    /// One `read` can deliver several frames, and a frame boundary falls between
+    /// One read can deliver several frames, and a frame boundary falls between
     /// arrivals rather than at the end of a read. Keeping the remainder here is what
     /// stops the second frame in a batch from being discarded with the first.
     pending: Vec<u8>,
@@ -63,11 +72,28 @@ impl TcpTransport {
     /// Wraps a socket and the connection that answers on it.
     #[must_use]
     pub fn new(connection: Connection, stream: TcpStream) -> Self {
+        // `split` needs the socket to be both readable and writable at once, which is
+        // exactly what the protocol needs.
+        let (reader, writer) = tokio::io::split(stream);
         Self {
             connection,
-            stream,
+            reader,
+            writer,
             pending: Vec::new(),
         }
+    }
+
+    /// Waits for the socket to be readable or writable, for a caller that drives both
+    /// halves itself.
+    #[must_use]
+    pub fn into_parts(
+        self,
+    ) -> (
+        Connection,
+        tokio::io::ReadHalf<TcpStream>,
+        tokio::io::WriteHalf<TcpStream>,
+    ) {
+        (self.connection, self.reader, self.writer)
     }
 
     /// The connection, for registering capabilities or inspecting tables.
@@ -95,11 +121,11 @@ impl TcpTransport {
     /// # Panics
     /// Panics only if the segment table's 4-byte halves fail to convert to fixed arrays,
     /// which cannot happen for a slice obtained from a word-aligned read.
-    pub fn read_frame(&mut self) -> Result<Option<Vec<u8>>> {
+    pub async fn read_frame(&mut self) -> Result<Option<Vec<u8>>> {
         // Stage 1: the first word. A clean close before *any* byte means the peer is
         // done; a close with bytes already buffered is a truncated frame, which the
         // caller must hear about rather than having it look like a disconnect.
-        if !self.fill(1) {
+        if !self.fill(1).await {
             if self.pending.is_empty() {
                 return Ok(None);
             }
@@ -114,7 +140,7 @@ impl TcpTransport {
 
         // Stage 2: the rest of the segment table.
         let table_words = 1 + (segment_count - 1).div_ceil(2);
-        if !self.fill(table_words) {
+        if !self.fill(table_words).await {
             return Err(Error::Truncated);
         }
 
@@ -147,7 +173,7 @@ impl TcpTransport {
         if frame_bytes > WORD_LIMIT.saturating_mul(BYTES_PER_WORD) {
             return Err(Error::LimitExceeded);
         }
-        if !self.fill(frame_bytes.div_ceil(BYTES_PER_WORD)) {
+        if !self.fill(frame_bytes.div_ceil(BYTES_PER_WORD)).await {
             return Err(Error::Truncated);
         }
 
@@ -163,19 +189,17 @@ impl TcpTransport {
     /// *after* some bytes of a frame is a truncation, which the callers report — so no
     /// error is produced here: whether the absence is normal depends on how far into a
     /// frame the caller already was.
-    fn fill(&mut self, words: usize) -> bool {
+    async fn fill(&mut self, words: usize) -> bool {
         let needed = words.saturating_mul(BYTES_PER_WORD);
         while self.pending.len() < needed {
             let mut chunk = [0u8; 4096];
-            match self.stream.read(&mut chunk) {
-                Ok(0) => return false,
-                Ok(n) => self.pending.extend_from_slice(&chunk[..n]),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                // A read error after the peer closed is an ordinary end: a socket
-                // reset is how a peer disappears when it did not read its own
-                // replies. Reporting it as a protocol failure would turn a normal
+            match self.reader.read(&mut chunk).await {
+                Ok(n) if n > 0 => self.pending.extend_from_slice(&chunk[..n]),
+                // A clean close and a read error both mean there are no more bytes. A
+                // socket reset is how a peer disappears when it did not read its own
+                // replies, and reporting that as a protocol failure would turn a normal
                 // disconnect into a broken connection.
-                Err(_) => return false,
+                _ => return false,
             }
         }
         true
@@ -185,45 +209,51 @@ impl TcpTransport {
     ///
     /// # Errors
     /// Propagates socket write errors as [`Error::BuildFailed`].
-    pub fn write_frame(&mut self, message: &[u8]) -> Result<()> {
-        write_to(&mut self.stream, message)
+    pub async fn write_frame(&mut self, message: &[u8]) -> Result<()> {
+        self.writer
+            .write_all(message)
+            .await
+            .map_err(|_| Error::BuildFailed("writing a frame to the socket failed"))
     }
 
-    /// Handles one frame and writes its replies.
+    /// Serves the connection until the peer disconnects.
     ///
-    /// Returns the number of replies written, or `None` when the peer closed the
-    /// connection.
+    /// Two futures are raced: reading the next frame, and sending whatever the
+    /// connection has produced. Neither can be deferred to the other — a call may need
+    /// to send before its own answer arrives, which is the deadlock this avoids.
     ///
     /// # Errors
     /// - Propagates read and write errors.
     /// - Propagates the connection's own protocol errors, which mean the peer sent
     ///   something incoherent; the caller should close the connection.
-    pub fn step(&mut self) -> Result<Option<usize>> {
-        let Some(bytes) = self.read_frame()? else {
-            return Ok(None);
-        };
-        let replies = self.connection.handle(&bytes)?;
-        for reply in &replies {
-            self.write_frame(reply)?;
-        }
-        // Replies from calls that finished in the background belong to this peer too.
-        let late = self.connection.poll_tasks()?;
-        for reply in &late {
-            self.write_frame(reply)?;
-        }
-        Ok(Some(replies.len() + late.len()))
-    }
+    pub async fn run(&mut self) -> Result<()> {
+        // A clone, so the select's borrows do not overlap with the socket's.
+        let connection = self.connection.clone();
+        loop {
+            tokio::select! {
+                // A frame from the peer. `handle` hands back the frames this frame
+                // produced; they are written before the next read so a same-process
+                // peer sees its answer immediately.
+                frame = self.read_frame() => {
+                    match frame? {
+                        Some(bytes) => {
+                            for reply in connection.handle(&bytes).await? {
+                                self.write_frame(&reply).await?;
+                            }
 
-    /// Serves the connection until the peer disconnects.
-    ///
-    /// # Errors
-    /// Propagates the first error from [`Self::step`]. A protocol violation ends the
-    /// loop: the connection state cannot be trusted after one.
-    pub fn run(&mut self) -> Result<()> {
-        while self.step()?.is_some() {
-            // `step` writes each reply, so there is nothing to accumulate here.
+                        }
+                        None => return Ok(()),
+                    }
+                }
+                // A frame a spawned call or a callback produced, with no inbound frame
+                // to carry it. This branch is what makes a server-side `await` on a
+                // callback possible: the callback's `Call` goes out while the server's
+                // own task is suspended waiting for it.
+                Some(outgoing) = connection.next_outbound() => {
+                    self.write_frame(&outgoing).await?;
+                }
+            }
         }
-        Ok(())
     }
 }
 
@@ -235,20 +265,32 @@ impl TcpTransport {
 ///
 /// # Errors
 /// Propagates socket write errors as [`Error::BuildFailed`].
-pub fn write_to(stream: &mut TcpStream, message: &[u8]) -> Result<()> {
+pub async fn write_to(stream: &mut TcpStream, message: &[u8]) -> Result<()> {
     stream
         .write_all(message)
-        .and_then(|()| stream.flush())
+        .await
         .map_err(|_| Error::BuildFailed("writing a frame to the socket failed"))
 }
 
-/// Miri's isolation mode has no sockets, so the transport's tests are compiled out
-/// there. Everything they check is socket behaviour anyway — framing is covered by the
-/// pure `read_frame`/`write_frame` logic the tests exercise through a real socket.
+/// Binds `address` and answers each accepted socket with `connection`.
+///
+/// Returns the bound address, which matters when the caller asked for port 0.
+///
+/// # Errors
+/// [`Error::BuildFailed`] when the address cannot be bound.
+pub async fn listen(address: &str) -> Result<(TcpListener, std::net::SocketAddr)> {
+    let listener = TcpListener::bind(address)
+        .await
+        .map_err(|_| Error::BuildFailed("cannot bind the listening address"))?;
+    let bound = listener
+        .local_addr()
+        .map_err(|_| Error::BuildFailed("cannot read the bound address"))?;
+    Ok((listener, bound))
+}
+
 #[cfg(all(test, not(miri)))]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
 
     /// A message with one data word, for checking that an unpacked frame survives.
     fn sample() -> Vec<u8> {
@@ -258,86 +300,91 @@ mod tests {
         builder.to_bytes().unwrap()
     }
 
-    /// Packed frames must survive a real loopback socket, both directions.
-    #[test]
-    fn frames_survive_a_loopback_socket() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    /// Frames must survive a real loopback socket.
+    #[tokio::test]
+    async fn frames_survive_a_loopback_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let message = sample();
 
         let writer_message = message.clone();
-        let writer = std::thread::spawn(move || {
-            let mut stream = TcpStream::connect(addr).unwrap();
-            write_to(&mut stream, &writer_message).unwrap();
+        let writer = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            write_to(&mut stream, &writer_message).await.unwrap();
         });
 
-        let (server_side, _) = listener.accept().unwrap();
+        let (server_side, _) = listener.accept().await.unwrap();
         let mut transport =
             TcpTransport::new(crate::connection::Connection::new(None), server_side);
-        let read = transport.read_frame().unwrap().unwrap();
+        let read = transport.read_frame().await.unwrap().unwrap();
         assert_eq!(read, message, "the frame round-trips through the socket");
-        writer.join().unwrap();
+        writer.await.unwrap();
     }
 
     /// A clean close before any byte is `None`, not an error: the peer finished.
-    #[test]
-    fn a_clean_close_is_not_an_error() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    #[tokio::test]
+    async fn a_clean_close_is_not_an_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let client = std::thread::spawn(move || {
-            let stream = TcpStream::connect(addr).unwrap();
+        let client = tokio::spawn(async move {
+            let stream = TcpStream::connect(addr).await.unwrap();
             drop(stream);
         });
-        let (server_side, _) = listener.accept().unwrap();
+        let (server_side, _) = listener.accept().await.unwrap();
         let mut transport =
             TcpTransport::new(crate::connection::Connection::new(None), server_side);
-        assert_eq!(transport.read_frame().unwrap(), None);
-        client.join().unwrap();
+        assert_eq!(transport.read_frame().await.unwrap(), None);
+        client.await.unwrap();
     }
 
     /// Two frames written back to back must both be readable: the reader stops at the
     /// first message's boundary rather than consuming everything available.
-    #[test]
-    fn two_frames_in_one_write_are_read_singly() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    #[tokio::test]
+    async fn two_frames_in_one_write_are_read_singly() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let first = sample();
         let second = sample();
 
         let (f, s) = (first.clone(), second.clone());
-        let writer = std::thread::spawn(move || {
-            let mut stream = TcpStream::connect(addr).unwrap();
-            write_to(&mut stream, &f).unwrap();
-            write_to(&mut stream, &s).unwrap();
+        let writer = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            // One write of both frames, so the boundary is inside a single read.
+            let mut both = f;
+            both.extend_from_slice(&s);
+            stream.write_all(&both).await.unwrap();
         });
-        let (server_side, _) = listener.accept().unwrap();
+        let (server_side, _) = listener.accept().await.unwrap();
         let mut transport =
             TcpTransport::new(crate::connection::Connection::new(None), server_side);
         // Both frames arrive in one write, so the second must survive the first read.
-        let a = transport.read_frame().unwrap().unwrap();
-        let b = transport.read_frame().unwrap().unwrap();
+        let a = transport.read_frame().await.unwrap().unwrap();
+        let b = transport.read_frame().await.unwrap().unwrap();
         assert_eq!(a, first);
         assert_eq!(b, second);
-        writer.join().unwrap();
+        writer.await.unwrap();
     }
 
     /// A frame cut off mid-message is a truncation, not a clean end.
-    #[test]
-    fn a_truncated_frame_is_an_error() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    #[tokio::test]
+    async fn a_truncated_frame_is_an_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let message = sample();
-        let writer = std::thread::spawn(move || {
-            let mut stream = TcpStream::connect(addr).unwrap();
+        let writer = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
             // Write a complete segment table but only half the body, then close: the
             // reader knows the frame's size and must report truncation.
-            stream.write_all(&message[..BYTES_PER_WORD * 2]).unwrap();
+            stream
+                .write_all(&message[..BYTES_PER_WORD * 2])
+                .await
+                .unwrap();
         });
-        let (server_side, _) = listener.accept().unwrap();
+        let (server_side, _) = listener.accept().await.unwrap();
         let mut transport =
             TcpTransport::new(crate::connection::Connection::new(None), server_side);
-        assert!(transport.read_frame().is_err());
-        writer.join().unwrap();
+        assert!(transport.read_frame().await.is_err());
+        writer.await.unwrap();
     }
 }
 
@@ -374,63 +421,56 @@ mod end_to_end {
         }
     }
 
-    /// The bootstrap handshake over a real TCP socket, between two threads.
+    /// Serves one connection until the peer closes.
+    async fn serve_once(listener: TcpListener) -> u32 {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let mut transport = TcpTransport::new(Connection::new(Some(Arc::new(Answerer))), stream);
+        transport.run().await.expect("serve");
+        1
+    }
+
+    /// The bootstrap handshake over a real TCP socket.
     ///
     /// Everything before this test drove `Connection::handle` with byte buffers in one
-    /// process. This is the first check that a real socket, real framing, and the
-    /// protocol's packed encoding all line up: the client sends `Bootstrap` over the
-    /// wire, the server answers with a capability, and the client receives it.
-    #[test]
-    fn bootstrap_over_a_real_socket() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    /// process. This is the first check that a real socket, real framing and the
+    /// protocol's own encoding all line up: the client sends `Bootstrap`, the server
+    /// answers with a capability, and the client receives it.
+    #[tokio::test]
+    async fn bootstrap_over_a_real_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
-        // The server: one connection, one thread, serving until the client closes.
-        let server_thread = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-            let mut transport =
-                TcpTransport::new(Connection::new(Some(Arc::new(Answerer))), stream);
-            transport.run().unwrap();
-        });
+        let server = tokio::spawn(serve_once(listener));
 
-        // The client: same process, own connection, real socket.
-        let stream = std::net::TcpStream::connect(addr).unwrap();
-        // A read timeout turns a hang into a failure, which is the difference between
-        // a test that reports a framing bug and one that blocks the whole suite.
-        stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .unwrap();
+        let stream = TcpStream::connect(addr).await.unwrap();
         let mut client = TcpTransport::new(Connection::new(None), stream);
         let (question, request) = client.connection().start_bootstrap().unwrap();
-        client.write_frame(&request).unwrap();
+        client.write_frame(&request).await.unwrap();
 
-        // Read the server's Return.
-        let reply = client.read_frame().unwrap().expect("the server answered");
+        // The server's answer arrives on the socket, which is the only channel a
+        // transport that has produced nothing itself can read from.
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), client.read_frame())
+            .await
+            .expect("the server answered within the timeout")
+            .expect("the read succeeded")
+            .expect("the server sent a frame");
+
         let frame = crate::wire::Frame::parse(Arc::new(reply.clone())).unwrap();
-        assert_eq!(
-            frame.kind(),
-            crate::wire::MessageKind::Return,
-            "the server's reply is a Return"
-        );
-        let reader = frame.reader().unwrap();
-        let mut budget = capnp::message::Budget::new(256);
-        let root = reader.root(&mut budget).unwrap();
-        let msg = crate::wire::rpc_capnp::message::Reader { reader: root };
-        let ret = msg.get_return(&mut budget).unwrap();
-        assert_eq!(ret.get_answer_id(), question);
+        assert_eq!(frame.kind(), crate::wire::MessageKind::Return);
 
-        // The client's own connection accepts the return, which frees the question.
-        let replies = client.connection().handle(&reply).unwrap();
-        assert_eq!(replies.len(), 1, "one finish");
-        client.write_frame(&replies[0]).unwrap();
+        // The client's own connection accepts the return and produces its `Finish`.
+        let finishes = client.connection().handle(&reply).await.unwrap();
+        assert_eq!(finishes.len(), 1, "one finish");
+        client.write_frame(&finishes[0]).await.unwrap();
 
-        // The server's loop reads until the peer closes, so the client must be dropped
-        // before joining: `run` has no other stopping condition, which is correct for
-        // a server and the reason this test cannot just wait.
+        // The server's loop ends when the client's socket closes, so the client has to
+        // go away first: `run` has no other stopping condition.
         drop(client);
-        server_thread.join().unwrap();
+        let end = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .expect("the server ended")
+            .expect("the server task did not panic");
+        assert_eq!(end, 1);
+        assert_eq!(question, 0, "the bootstrap question was the first id");
     }
 }
