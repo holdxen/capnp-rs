@@ -134,6 +134,13 @@ pub struct Answer {
     /// Sending them to the caller instead would deliver them twice and leave the
     /// forwarding `Return` with nothing to take.
     redirect_results: bool,
+    /// Questions that have already asked to take these results.
+    ///
+    /// The protocol does not require the take to arrive after the result exists, so a
+    /// take that comes first is remembered here and answered when the result lands.
+    /// Dropping it would leave the forwarder waiting forever for a return this side
+    /// never sends.
+    pending_takes: Vec<QuestionId>,
 }
 
 impl Answer {
@@ -487,9 +494,47 @@ impl AnswerTable {
                 result: None,
                 deferred: Vec::new(),
                 redirect_results,
+                pending_takes: Vec::new(),
             },
         );
         Ok(())
+    }
+
+    /// Remembers that `take` wants the result for `id`, returning whether one already
+    /// exists.
+    ///
+    /// A take that arrives before the result is recorded rather than dropped: the
+    /// forwarder is waiting for a return, and only this answer can supply it.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the answer table's lock is poisoned.
+    pub fn note_take(&self, id: QuestionId, take: QuestionId) -> Result<bool> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("answer table is poisoned"))?;
+        let Some(answer) = map.get_mut(&id) else {
+            return Ok(false);
+        };
+        if answer.result.is_none() {
+            answer.pending_takes.push(take);
+        }
+        Ok(answer.result.is_some())
+    }
+
+    /// The takes that were waiting for `id`'s result, cleared from the entry.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the answer table's lock is poisoned.
+    pub fn take_pending_takes(&self, id: QuestionId) -> Result<Vec<QuestionId>> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("answer table is poisoned"))?;
+        Ok(match map.get_mut(&id) {
+            Some(entry) => std::mem::take(&mut entry.pending_takes),
+            None => Vec::new(),
+        })
     }
 
     /// Takes the retained result for `id`, leaving the answer without one.

@@ -252,6 +252,14 @@ impl Cap {
                     eprintln!("remote exception: {}", String::from_utf8_lossy(reason));
                     Err(Error::BuildFailed("the peer reported an exception"))
                 }
+                // The call finished without producing results here, because
+                // `sendResultsTo.yourself` sent them elsewhere. An empty message says
+                // "finished" without inventing values a caller might read.
+                Some(ReturnWhich::ResultsSentElsewhere) => {
+                    let builder = capnp::message::Builder::new_default();
+                    builder.init_root_struct(0, 0)?;
+                    Ok(Arc::new(builder.to_bytes()?))
+                }
                 _ => Err(Error::BuildFailed("the return variant is not supported")),
             }
         })
@@ -801,9 +809,13 @@ impl Connection {
             .is_some_and(|answer| answer.redirects_results());
         if redirects {
             // `sendResultsTo.yourself` asked for the results to stay here. The caller
-            // will collect them with a `takeFromOtherQuestion`, so nothing goes out
-            // now — sending the reply anyway would deliver results it then has to
-            // discard.
+            // will collect them with a `takeFromOtherQuestion`, so the reply is not
+            // sent — but a take that arrived first is owed one now.
+            for take in self.answers.take_pending_takes(outcome.question)? {
+                if let Some(frame) = self.forward_taken(take, outcome.question)? {
+                    self.queue_outbound(frame)?;
+                }
+            }
             return Ok(());
         }
         self.done
@@ -1051,6 +1063,8 @@ impl Connection {
     /// never left, which is why this costs no round trip.
     ///
     /// Returns the frame to send, or `None` when the other answer has no result yet.
+    /// The caller decides where it goes: a take arriving on its own frame belongs in
+    /// that frame's reply, while one recorded earlier is queued for the transport.
     /// The protocol allows that order, though a sender that already saw its own return
     /// leaves nothing to wait for.
     ///
@@ -1062,14 +1076,21 @@ impl Connection {
         question_id: QuestionId,
         other: QuestionId,
     ) -> Result<Option<Arc<Vec<u8>>>> {
+        if !self.answers.note_take(other, question_id)? {
+            // The result has not landed. `note_take` recorded the request, so it will
+            // be answered when it does; sending nothing now is the whole response.
+            return Ok(None);
+        }
         let result = self.answers.take_result(other)?;
         Ok(match result {
             Some(result) => {
                 // The frame carries the *other* answer's exports as its capability
                 // table: those are the objects the result's indices name.
-                let reply = wire::results_return(question_id, &result.bytes, &result.caps)?;
-                self.queue_outbound(reply.clone())?;
-                Some(reply)
+                Some(wire::results_return(
+                    question_id,
+                    &result.bytes,
+                    &result.caps,
+                )?)
             }
             None => None,
         })
@@ -1106,6 +1127,18 @@ impl Connection {
                 // `take_return` has made the same tradeoff since it was written.
                 eprintln!("remote exception: {reason}");
                 Err(Error::BuildFailed("the peer reported an exception"))
+            }
+            // `resultsSentElsewhere` is a **success** with no payload: this question
+            // was forwarded with `sendResultsTo.yourself`, so the results went to
+            // whoever collects them, not here. Reporting it as an error would turn a
+            // completed tail call into a failure.
+            Return::ResultsSentElsewhere { .. } => {
+                // An empty message, since `Results` requires parseable bytes and there
+                // are no bytes to carry: the point is that the call *finished*, and a
+                // caller that needs the values already sent them somewhere it can read.
+                let builder = capnp::message::Builder::new_default();
+                builder.init_root_struct(0, 0)?;
+                crate::Results::new(Arc::new(builder.to_bytes()?))
             }
             _ => Err(Error::BuildFailed("the return variant is not supported")),
         };
@@ -2506,6 +2539,63 @@ mod tests {
             content.get_u32(0),
             0xbeef,
             "the value the held answer produced arrived through the redirect"
+        );
+    }
+
+    /// A take that arrives before the result exists is answered when it lands.
+    ///
+    /// The protocol does not order these: a forwarder may send its
+    /// `takeFromOtherQuestion` while the held call is still running. Dropping the take
+    /// would leave it waiting for a return this side never sends, so it is recorded and
+    /// paid when the result arrives.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_take_that_arrives_first_is_answered_later() {
+        let waker: Arc<Mutex<Option<std::task::Waker>>> = Arc::new(Mutex::new(None));
+        let server = Connection::new(Some(Arc::new(Slow {
+            waker: waker.clone(),
+        })));
+        let request = wire::encode_kind(MessageKind::Bootstrap, 1).unwrap();
+        let _ = server.handle(&request).await.expect("bootstrap");
+
+        // The forwarded call parks on the slow capability; no result exists yet.
+        let call = wire::call_frame_holding_results(1, 0, 0, 0).unwrap();
+        server
+            .handle(&call)
+            .await
+            .expect("the forwarded call dispatches");
+        assert!(
+            server.answers.get(1).unwrap().unwrap().result().is_none(),
+            "the result has not landed"
+        );
+
+        // The take arrives first.
+        let moved = server.forward_taken(2, 1).expect("the take is recorded");
+        assert!(
+            moved.is_none(),
+            "nothing can be sent until the result exists"
+        );
+
+        // Let the call finish: the recorded take is paid at that point.
+        let w = waker
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the call registered a waker");
+        w.wake();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), server.next_outbound())
+            .await
+            .expect("the take was answered once the result landed")
+            .expect("the take was answered");
+
+        let reader = capnp::message::Reader::new(&reply).unwrap();
+        let mut budget = Budget::new(256);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        assert_eq!(
+            ret.get_answer_id(),
+            2,
+            "the answer belongs to the question that asked to take"
         );
     }
 }
