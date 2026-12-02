@@ -1,0 +1,18 @@
+[package]
+name = "serialize-example"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Its own workspace root, like `capnp/examples/addressbook`: this example runs a
+# `build.rs` that invokes the `capnp` compiler, which a CI image may not have. Keeping
+# it out of the parent workspace means `cargo test --workspace` does not depend on it.
+[workspace]
+
+[dependencies]
+capnp = { path = "../../../capnp" }
+capnp-futures = { path = "../.." }
+futures-util = { version = "0.3", features = ["io"] }
+
+[build-dependencies]
+capnpc = { path = "../../../capnpc" }

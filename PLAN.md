@@ -1606,6 +1606,37 @@ MSRV 是 1.87，而 `Waker::noop` 在 1.85 稳定。`cargo +1.87 check` 通过�
 **审计结论**：异步测试的每一处「等外来事件」现在都有截止时间，且都在能推进 timer 的
 runtime 上。剩下的是 `capnp-futures` 的同步执行器，已有 poll 上限。
 
+### 11.6.19 换维度：`capnp-futures` 没有 example
+
+十轮变异测试后，这轮换方向，检查「用户会怎么用」。结果是 `capnp-futures` **没有任何
+example**——它有 `read_message_bytes`、`read_message_bytes_future`、
+`OwnedMessage`、`PackedRead`/`PackedWrite`，每个都有单测，但没有任何一处演示它们分别
+用在哪一层。
+
+这正是新用户最需要知道的事：`capnp` 有**三个**读取入口，选错不报错，只是行为不符预期。
+
+| 层 | 入口 | 何时用 |
+|---|---|---|
+| 平坦切片 | `capnp::message::Reader::new` | 字节已在内存 |
+| 异步分帧 | `capnp_futures::read::read_message_bytes` | 消息可能分多次到达 |
+| 异步打包 | `PackedRead` / `PackedWrite` | 传输层发的是 packed 字节 |
+
+新增 `capnp-futures/examples/serialize/`（独立 workspace，与 `addressbook` 同策略：
+`build.rs` 要跑 `capnp` 编译器，不能让主 workspace 依赖它）。示例做三件事：
+
+1. 用生成代码写一个 `Record`，再用生成代码读回，逐字段断言。
+2. 同一份字节走**异步分帧层**再读回，断言两次读到的内容相同——这证明两条路径对同一
+   消息的理解一致，而不只是各自自洽。
+3. **与 C++ 逐字节对照**：`capnp convert json:binary` 对同一记录产出 56 字节，示例里
+   内嵌这份段并断言我们写出的字节与之一致，再用它读回。
+
+第三点是最强的证明。前两条只能证明「写侧与读侧互相同意」；若两者都把某字段放在错误的
+偏移，所有断言照旧通过，而任何对端都会不同意。有了参考段才排除了这种可能。
+
+**又一次手抄字节出错**：`capnp convert` 的根指针 word 是 `0x00010002`（data words 在低
+16 位），我抄成了 `0x00020001`。这次是 example 里的断言直接指出了差异（左右各 56 字节
+逐字打印），比我之前几次“读回来的值不对”的诊断成本低得多——因为断言比的是原始字节。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是
