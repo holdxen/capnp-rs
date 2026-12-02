@@ -79,6 +79,12 @@ impl ElementSize {
 /// Bits per Cap'n Proto word.
 pub const BITS_PER_WORD: usize = 64;
 
+/// Bits per word, widened, for arithmetic that must not overflow `usize`.
+pub const BITS_PER_WORD_U64: u64 = 64;
+
+/// Bits per word as `u32`, for bit-width arithmetic on element sizes.
+pub const BITS_PER_WORD_U32: u32 = 64;
+
 /// Bytes per Cap'n Proto word.
 pub const BYTES_PER_WORD: usize = 8;
 

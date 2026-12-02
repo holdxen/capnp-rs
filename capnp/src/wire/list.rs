@@ -1,0 +1,429 @@
+//! List resolution: turning a list pointer into a list body description.
+//!
+//! Cap'n Proto lists come in two wire shapes:
+//!
+//! * **Primitive / pointer lists** — a run of equally-sized elements. `Void`
+//!   elements occupy no space at all, and `Bit` elements are bit-packed.
+//! * **Inline-composite lists** — the body starts with a *tag* word that is itself
+//!   a struct pointer describing the element layout (`data` words and `pointers`),
+//!   followed by tightly packed element bodies.
+//!
+//! Both can describe structs, which is what makes schema evolution work: a primitive
+//! list may later be reinterpreted as a list of structs whose first field is that
+//! primitive.
+//!
+//! ## Amplification guard
+//!
+//! `Void` lists and lists of zero-sized structs can claim billions of elements while
+//! occupying no bytes, so ordinary byte bounds checks do not bound the work a
+//! traversal performs. Upstream charges the *declared* element count against the
+//! read limiter (`amplified_read`). The equivalent here is a
+//! [`crate::message::Budget`] charge, applied by the caller.
+
+use super::element::{
+    BITS_PER_WORD, BITS_PER_WORD_U32, BITS_PER_WORD_U64, BYTES_PER_WORD, ElementSize,
+    round_bits_up_to_words,
+};
+use super::pointer::{Kind, Pointer};
+use super::resolve;
+use crate::error::{Error, Result};
+use crate::message::Reader;
+
+/// A resolved list body, described in wire terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListBody {
+    /// Segment containing the first element.
+    pub segment_id: usize,
+    /// Word index of the first element. For inline-composite lists this is the word
+    /// *after* the tag.
+    pub word_index: usize,
+    /// Number of elements as declared by the list pointer.
+    pub element_count: usize,
+    /// Element size code.
+    pub element_size: ElementSize,
+    /// Bit stride between elements. For inline-composite lists this is the stride
+    /// taken from the tag; for primitive lists it is the element width.
+    pub step_bits: u32,
+    /// Data-section size of each element, in bits (struct view).
+    pub struct_data_bits: u32,
+    /// Pointer-section size of each element, in pointers (struct view).
+    pub struct_pointer_count: usize,
+}
+
+impl ListBody {
+    /// Whether the list declares zero elements.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.element_count == 0
+    }
+
+    /// Elements this list can be viewed as structs of the given shape, and the
+    /// starting word of element `index`.
+    ///
+    /// Returns `None` when `index` is out of range or when the stride is not a
+    /// whole number of words, which only happens for `Bit` lists (not struct-addressable).
+    #[must_use]
+    pub fn struct_element_start(self, index: usize) -> Option<usize> {
+        if index >= self.element_count {
+            return None;
+        }
+        // Struct elements are always word-aligned: inline composite strides are
+        // whole words, and primitive struts of 1..8 bytes divide their word.
+        let bits = u64::try_from(index)
+            .ok()?
+            .checked_mul(u64::from(self.step_bits))?;
+        if bits % BITS_PER_WORD_U64 != 0 {
+            return None;
+        }
+        let words = usize::try_from(bits / BITS_PER_WORD_U64).ok()?;
+        self.word_index.checked_add(words)
+    }
+
+    /// Whether elements of this list can be read as structs at all.
+    #[must_use]
+    pub fn is_struct_addressable(self) -> bool {
+        let bits = u32::try_from(BITS_PER_WORD).unwrap_or(u32::MAX);
+        self.step_bits.is_multiple_of(bits)
+    }
+
+    /// Words occupied by the elements themselves (excluding any tag word).
+    #[must_use]
+    pub fn body_words(self) -> u64 {
+        let elements = u64::try_from(self.element_count).unwrap_or(u64::MAX);
+        let bits = u64::from(self.step_bits).saturating_mul(elements);
+        round_bits_up_to_words(bits)
+    }
+
+    /// [`Self::body_words`] as a `usize`, saturating on targets where the value
+    /// cannot be represented. Used for budget charges, where saturating towards a
+    /// huge number is the safe direction (it will fail the budget check).
+    #[must_use]
+    pub fn body_words_usize(self) -> usize {
+        usize::try_from(self.body_words()).unwrap_or(usize::MAX)
+    }
+
+    /// Whether the element count needs amplification charging because elements
+    /// occupy no space (or no *inspectable* space).
+    #[must_use]
+    pub fn needs_amplification_charge(self) -> bool {
+        self.step_bits == 0
+    }
+}
+
+/// Resolves a list pointer located at (`segment_id`, `word_index`).
+///
+/// # Errors
+/// - [`Error::NotAList`] if the pointer does not describe a list.
+/// - [`Error::OutOfBounds`] if the body, including the tag, does not fit in its
+///   segment, or if the tag claims more element words than the list provides.
+/// - [`Error::NestingLimitExceeded`] if `nesting_limit` has been exhausted.
+pub fn as_list(
+    msg: &Reader<'_>,
+    segment_id: usize,
+    word_index: usize,
+    nesting_limit: i32,
+) -> Result<ListBody> {
+    if nesting_limit <= 0 {
+        return Err(Error::NestingLimitExceeded);
+    }
+
+    let target = resolve::follow(msg, segment_id, word_index)?;
+    let describing = Pointer::decode(msg.word(target.tag_segment_id, target.tag_word_index)?);
+    if describing.kind() != Kind::List {
+        return Err(Error::NotAList);
+    }
+
+    let element_size = describing.list_element_size();
+    let element_count_u64 = describing.list_element_count();
+    let element_count = usize::try_from(element_count_u64).map_err(|_| Error::OutOfBounds)?;
+
+    if element_size == ElementSize::InlineComposite {
+        // The declared count is a *word* count covering the element bodies, and the
+        // tag is one extra word at the body start.
+        let words_total = element_count.checked_add(1).ok_or(Error::OutOfBounds)?;
+        ensure_words(msg, target.segment_id, target.word_index, words_total)?;
+
+        let tag = Pointer::decode(msg.word(target.segment_id, target.word_index)?);
+        if tag.kind() != Kind::Struct {
+            return Err(Error::NotAList);
+        }
+        let stride_words = tag.struct_word_size();
+        let stride_u64 = u64::try_from(stride_words)
+            .ok()
+            .and_then(|w| w.checked_mul(BITS_PER_WORD_U64))
+            .ok_or(Error::OutOfBounds)?;
+        let stride = u32::try_from(stride_u64).map_err(|_| Error::OutOfBounds)?;
+        let declared_elements = element_count_u64;
+        // The tag's element count times the stride must not exceed the word count
+        // the list pointer declared. This is what rejects the 2^29-word attack.
+        let used_bits = stride_words
+            .saturating_mul(usize::try_from(declared_elements).map_err(|_| Error::OutOfBounds)?);
+        if used_bits > element_count {
+            return Err(Error::OutOfBounds);
+        }
+        let element_count = usize::try_from(declared_elements).map_err(|_| Error::OutOfBounds)?;
+
+        Ok(ListBody {
+            segment_id: target.segment_id,
+            word_index: target.word_index + 1, // past the tag
+            element_count,
+            element_size,
+            step_bits: stride,
+            struct_data_bits: u32::try_from(tag.struct_data_words())
+                .map_err(|_| Error::OutOfBounds)?
+                .saturating_mul(BITS_PER_WORD_U32),
+            struct_pointer_count: tag.struct_pointer_count(),
+        })
+    } else {
+        let words = resolve::list_body_words(describing)?;
+        ensure_words(msg, target.segment_id, target.word_index, words)?;
+        let step = element_size.data_bits();
+        Ok(ListBody {
+            segment_id: target.segment_id,
+            word_index: target.word_index,
+            element_count,
+            element_size,
+            step_bits: step,
+            // A primitive list viewed as structs puts all its data first, no pointers.
+            struct_data_bits: step,
+            struct_pointer_count: 0,
+        })
+    }
+}
+
+fn ensure_words(msg: &Reader<'_>, segment_id: usize, start: usize, words: usize) -> Result<()> {
+    let total = msg.segment(segment_id)?.len() / BYTES_PER_WORD;
+    let end = start.checked_add(words).ok_or(Error::OutOfBounds)?;
+    if end > total {
+        return Err(Error::OutOfBounds);
+    }
+    Ok(())
+}
+
+/// Reads element `index` of a byte-sized list as a byte.
+///
+/// # Errors
+/// - [`Error::NotAList`] when the element size is not `Byte`.
+/// - [`Error::OutOfBounds`] when the index is out of range or the byte falls outside
+///   its segment.
+pub fn get_u8(list: ListBody, index: usize, msg: &Reader<'_>) -> Result<u8> {
+    if list.element_size != ElementSize::Byte {
+        return Err(Error::NotAList);
+    }
+    if index >= list.element_count {
+        return Err(Error::OutOfBounds);
+    }
+    let start = list
+        .word_index
+        .checked_mul(BYTES_PER_WORD)
+        .ok_or(Error::OutOfBounds)?;
+    msg.segment(list.segment_id)?
+        .get(start.checked_add(index).ok_or(Error::OutOfBounds)?)
+        .copied()
+        .ok_or(Error::OutOfBounds)
+}
+
+/// Returns the whole byte tail of a byte-sized list, for text/data access.
+///
+/// The returned slice borrows the *segment bytes*, not the `Reader`, so it lives as
+/// long as the message data itself (upstream's `ListReader::into_raw_bytes` has the
+/// same lifetime behaviour).
+///
+/// # Errors
+/// - [`Error::NotAList`] when the element size is not `Byte`.
+/// - [`Error::OutOfBounds`] when the bytes fall outside their segment.
+pub fn as_byte_slice<'a>(list: ListBody, msg: &Reader<'a>) -> Result<&'a [u8]> {
+    if list.element_size != ElementSize::Byte {
+        return Err(Error::NotAList);
+    }
+    let start = list
+        .word_index
+        .checked_mul(BYTES_PER_WORD)
+        .ok_or(Error::OutOfBounds)?;
+    let end = start
+        .checked_add(list.element_count)
+        .ok_or(Error::OutOfBounds)?;
+    msg.segment(list.segment_id)?
+        .get(start..end)
+        .ok_or(Error::OutOfBounds)
+}
+
+/// Element size expected by a caller, used to reject incompatible reinterpretation.
+///
+/// Mirrors upstream's `expected_element_size` matching in `read_list_pointer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Expected {
+    /// Any element size is acceptable.
+    Any,
+    /// Exactly this element size is required.
+    Exact(ElementSize),
+}
+
+/// Checks that a resolved list can be viewed with the expected element size.
+///
+/// Primitive lists may be *upgraded* to struct lists, so the check is asymmetric:
+/// a struct list is accepted when it has enough data/pointer words to hold the
+/// expected primitive, while a primitive list cannot satisfy a struct expectation
+/// with more fields than it has.
+///
+/// # Errors
+/// Returns [`Error::NotAList`] when the layout is incompatible.
+pub fn check_expected(list: ListBody, expected: Expected) -> Result<()> {
+    let Expected::Exact(expected_size) = expected else {
+        return Ok(());
+    };
+    if list.element_size == expected_size {
+        return Ok(());
+    }
+
+    // Inline composite lists are struct lists: a primitive expectation is satisfied
+    // when the struct has at least that much data (upstream makes the same allowance).
+    if list.element_size == ElementSize::InlineComposite {
+        return match expected_size {
+            ElementSize::Void => Ok(()),
+            ElementSize::Bit => Err(Error::NotAList),
+            ElementSize::Pointer => {
+                if list.struct_pointer_count == 0 {
+                    Err(Error::NotAList)
+                } else {
+                    Ok(())
+                }
+            }
+            other => {
+                if list.struct_data_bits < other.data_bits() {
+                    Err(Error::NotAList)
+                } else {
+                    Ok(())
+                }
+            }
+        };
+    }
+
+    // A primitive list satisfies a struct expectation only if it carries enough
+    // bits/pointers to hold the requested field.
+    if expected_size == ElementSize::InlineComposite {
+        return Ok(());
+    }
+
+    if expected_size.data_bits() > list.step_bits {
+        return Err(Error::NotAList);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one_segment(words: &[u64], seg_words: u32) -> Vec<u8> {
+        let mut bytes = vec![0u8; (1 + seg_words as usize) * 8];
+        bytes[0..4].copy_from_slice(&0u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&seg_words.to_le_bytes());
+        for (i, w) in words.iter().enumerate() {
+            let start = 8 + i * 8;
+            bytes[start..start + 8].copy_from_slice(&w.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn primitive_byte_list() {
+        // root: list, offset 0, byte elements, 5 elements -> body at word 1
+        let bytes = one_segment(&[Pointer::encode(1, 2 | (5 << 3)), 0], 2);
+        let msg = Reader::new(&bytes).unwrap();
+        let list = as_list(&msg, 0, 0, 64).unwrap();
+        assert_eq!(list.element_size, ElementSize::Byte);
+        assert_eq!(list.element_count, 5);
+        assert_eq!(list.word_index, 1);
+        assert_eq!(list.step_bits, 8);
+    }
+
+    #[test]
+    fn inline_composite_list_uses_tag_stride() {
+        // root: inline composite, word count 2 (two 1-word elements) -> body at word 1
+        // word 1: tag: 2 elements, data 1 word, 0 pointers
+        // word 2-3: element bodies
+        let bytes = one_segment(
+            &[
+                Pointer::encode(1, 7 | (2 << 3)), // inline composite, 2 words
+                Pointer::encode(8, 1),            // tag: count 2, data 1
+                0,
+                0,
+            ],
+            4,
+        );
+        let msg = Reader::new(&bytes).unwrap();
+        let list = as_list(&msg, 0, 0, 64).unwrap();
+        assert_eq!(list.element_size, ElementSize::InlineComposite);
+        assert_eq!(list.element_count, 2);
+        assert_eq!(list.word_index, 2, "elements begin after the tag");
+        assert_eq!(list.step_bits, 64, "stride comes from the tag");
+        assert_eq!(list.struct_data_bits, 64);
+        assert_eq!(list.struct_pointer_count, 0);
+    }
+
+    #[test]
+    fn inline_composite_rejects_stride_overrun() {
+        // List claims 1 word of elements, but the tag says 5 elements of 2 words.
+        let bytes = one_segment(
+            &[
+                Pointer::encode(1, 7 | (1 << 3)),
+                Pointer::encode(5 << 2, 2), // 5 elements, 2 data words
+            ],
+            2,
+        );
+        let msg = Reader::new(&bytes).unwrap();
+        assert_eq!(as_list(&msg, 0, 0, 64).unwrap_err(), Error::OutOfBounds);
+    }
+
+    #[test]
+    fn void_list_is_flagged_for_amplification() {
+        // Root: void list. Element size code 0 lives in the low 3 bits, and the
+        // element count occupies bits 3..32, so a maximal count is (2^29 - 1).
+        let huge_count: u32 = (1 << 29) - 1;
+        let upper = huge_count << 3; // size code is 0 (Void) in the low three bits
+        let bytes = one_segment(&[Pointer::encode(1, upper), 0], 2);
+        let msg = Reader::new(&bytes).unwrap();
+        let list = as_list(&msg, 0, 0, 64).unwrap();
+        assert_eq!(list.element_size, ElementSize::Void);
+        assert_eq!(list.element_count, huge_count as usize);
+        assert_eq!(list.step_bits, 0);
+        assert!(list.needs_amplification_charge());
+    }
+
+    #[test]
+    fn nesting_limit_is_enforced() {
+        let bytes = one_segment(&[Pointer::encode(1, 2 | (5 << 3)), 0], 2);
+        let msg = Reader::new(&bytes).unwrap();
+        assert_eq!(
+            as_list(&msg, 0, 0, 0).unwrap_err(),
+            Error::NestingLimitExceeded
+        );
+    }
+
+    #[test]
+    fn rejects_non_list_pointer() {
+        let bytes = one_segment(&[Pointer::encode(0, 1)], 2);
+        let msg = Reader::new(&bytes).unwrap();
+        assert_eq!(as_list(&msg, 0, 0, 64).unwrap_err(), Error::NotAList);
+    }
+
+    #[test]
+    fn struct_elements_are_word_addressable() {
+        let bytes = one_segment(
+            &[
+                Pointer::encode(1, 7 | (2 << 3)),
+                Pointer::encode(8, 1),
+                0,
+                0,
+            ],
+            4,
+        );
+        let msg = Reader::new(&bytes).unwrap();
+        let list = as_list(&msg, 0, 0, 64).unwrap();
+        assert_eq!(list.struct_element_start(0), Some(2));
+        assert_eq!(list.struct_element_start(1), Some(3));
+        assert_eq!(list.struct_element_start(2), None);
+        assert!(list.is_struct_addressable());
+    }
+}

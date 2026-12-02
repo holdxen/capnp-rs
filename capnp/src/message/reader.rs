@@ -11,7 +11,8 @@ use crate::error::{Error, Result};
 /// segments are allowed.
 pub const SEGMENTS_COUNT_LIMIT: usize = 512;
 
-use super::struct_reader::{Budget, StructReader};
+use super::budget::Budget;
+use super::struct_reader::StructReader;
 
 /// A parsed message: borrowed segment bytes plus the segment table.
 ///

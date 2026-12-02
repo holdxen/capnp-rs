@@ -299,43 +299,57 @@ arithmetic_side_effects = "deny"   # 阶段内先 warn，稳定后转 deny
 
 ## 6. P2 — 列表与文本
 
+> **状态（2026-12-02）：核心部分已完成。**
+
 ### 6.1 范围
 
-| 类型 | 上游 | 新实现要点 |
+| 类型 | 上游 | 状态 |
 |---|---|---|
-| `struct_list` | 331 行 | inline composite 与普通 struct 两种布局都要支持 |
-| `text` / `text_list` | 351 + 287 | UTF-8 惰性校验；NUL 终止符语义 |
-| `data` / `data_list` | `data.rs` 95 + 249 | 直接 `&[u8]` |
-| `primitive_list` | 414 | **见 D4 决策** |
-| `list_list` / `any_pointer_list` | 322 + 214 | 嵌套列表 |
-| `enum_list` | 301 | 紧凑 u16 |
-| `capability_list` | 303 | 依赖 P8 的 capability 抽象 |
+| 列表解析（原始 / inline composite） | `read_list_pointer` | ✅ `wire/list.rs` |
+| `struct_list` | 331 行 | ✅ `wire::as_list` + `StructReader::get_struct_list` / `get_struct_from_list` |
+| `text` | 351 行 | ✅ `StructReader::get_text`（经完整解析路径，支持 far） |
+| `data` | `data.rs` 95 | ✅ `StructReader::get_data`（零拷贝 `&[u8]`） |
+| `primitive_list` | 414 行 | ✅ `wire/primitive_list.rs`，按 D4 分派 |
+| 放大读取防护（void / 零尺寸列表） | `amplified_read` | ✅ `Budget::charge_amplified` |
+| 嵌套深度限制 | `nesting_limit` | ✅ `Budget::descend` / `with_nesting` |
+| `text_list` / `data_list` | 287 + 249 | ⬜ 后续（类型封装层） |
+| `list_list` / `any_pointer_list` | 322 + 214 | ⬜ 后续 |
+| `enum_list` | 301 | ⬜ 后续 |
+| `capability_list` | 303 | ⬜ 依赖 P8 |
 
 ### 6.2 D4 决策：primitive list 的零拷贝
 
-三个选项，**建议选 (c)**：
+> **状态：已定稿，采用 (c) 按元素宽度分类。**
 
-| 方案 | `u8`/`i8` | 多字节 | 说明 |
+| 方案 | `u8`/`i8` | 多字节 | 结论 |
 |---|---|---|---|
-| (a) 全部逐元素解码 | 也失去 | 失去 | 最简单，但 `u8` 列表性能无谓受损 |
-| (b) 全部 `&[u8]` | 零拷贝 | 零拷贝但类型不安全 | API 丑 |
-| (c) 按元素宽度分类 | **零拷贝** | 逐元素 | 需要 const generic 或 trait 分派 |
+| (a) 全部逐元素解码 | 也失去 | 失去 | 否 |
+| (b) 全部 `&[u8]` | 零拷贝 | 零拷贝但类型不安全 | 否 |
+| **(c) 按元素宽度分类** | **零拷贝** | 逐元素解码 | **采纳** |
 
-实现思路：
+实现（`wire/primitive_list.rs`）：
 
 ```rust
-pub struct Reader<'a, T: Primitive> { .. }
+pub struct Reader<'l, 'a, T: Primitive> { list: ListBody, msg: &'l Reader<'a>, .. }
 
-impl<'a> Reader<'a, u8> {
-    pub fn as_slice(&self) -> Option<&'a [u8]> { .. }   // 零拷贝
+impl<'a> Reader<'_, 'a, u8> {
+    pub fn as_bytes(&self) -> Result<&'a [u8]>;        // 零拷贝
 }
-impl<'a, T: Primitive> Reader<'a, T> {
-    pub fn get(&self, i: u32) -> T;                     // 所有类型都有
-    pub fn iter(&self) -> impl Iterator<Item = T> + '_  // 所有类型都有
+impl<'l, 'a> Reader<'l, 'a, i8> {
+    pub fn as_bytes(&self) -> Result<&'a [u8]>;        // 零拷贝（按字节看）
+}
+impl<'l, 'a, T: Primitive> Reader<'l, 'a, T> {
+    pub fn get(&self, i: usize) -> T;                  // 所有类型
+    pub fn try_get(&self, i: usize) -> Option<T>;      // 越界返回 None
+    pub fn iter(&self) -> impl Iterator<Item = T> + '_; // 所有类型
 }
 ```
 
-`bool` 列表是 bit 打包，必须逐位读（上游的 `as_slice` 对 bool 返回 `None`，语义一致）。
+**关键点**：返回的 `&'a [u8]` 借的是 **segment 数据**，不是 `Reader`，所以生命周期等同于消息本身。
+
+`bool` 列表是 bit 打包，逐位读（`check_expected` 对 `Bit` 期望返回 `NotAList`，与上游语义一致）。
+
+**代价确认**：多字节 primitive list 失去 `&[T]` 视图。这是安全的必付成本——`&[u8] -> &[u16]` 需要断言对齐，safe Rust 无法表达。
 
 ### 6.3 段表存储（P0 技术债的正式解决）
 

@@ -116,3 +116,29 @@ pub fn one_segment(segment_words: &[u64]) -> Vec<u8> {
 pub fn ptr(low: u32, high: u32) -> u64 {
     u64::from(low) | (u64::from(high) << 32)
 }
+
+/// A struct pointer, offset `offset` words from just after this pointer word.
+///
+/// `data_words` and `pointer_count` describe the target struct.
+#[must_use]
+pub fn struct_ptr(offset: i32, data_words: u32, pointer_count: u32) -> u64 {
+    let low = (offset << 2) as u32; // kind 0 = struct is implicit in the low two bits
+    let high = data_words | (pointer_count << 16);
+    ptr(low, high)
+}
+
+/// A list pointer, offset `offset` words from just after this pointer word.
+///
+/// `size_code` is the 3-bit element-size code, `count` is the element or word count.
+#[must_use]
+pub fn list_ptr(offset: i32, size_code: u32, count: u32) -> u64 {
+    let low = ((offset << 2) as u32) | 1; // kind 1 = list
+    ptr(low, size_code | (count << 3))
+}
+
+/// A far pointer to `position` in `segment`.
+#[must_use]
+pub fn far_ptr(segment: u32, position: u32, double_far: bool) -> u64 {
+    let low = (position << 3) | (u32::from(double_far) << 2) | 2; // kind 2 = far
+    ptr(low, segment)
+}

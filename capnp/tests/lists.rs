@@ -1,0 +1,174 @@
+//! End-to-end tests for the P2 read surface: primitive lists, struct lists,
+//! text and data, driven through `StructReader` pointer fields.
+//!
+//! Pointers are built with the typed helpers in `support` so the kind bits cannot
+//! be forgotten (a mistake that silently turns a list into a struct).
+
+use capnp::error::Error;
+use capnp::message::{Budget, Reader, StructReader};
+use capnp::wire::{ElementSize, PrimitiveListReader};
+
+mod support;
+use support::{far_ptr, list_ptr, one_segment, struct_ptr};
+
+/// Root struct with 1 data word and 3 pointer slots:
+///   slot 0 -> u16 list
+///   slot 1 -> struct list (inline composite, 2 elements of 1 data word)
+///   slot 2 -> byte list (data blob)
+fn list_message() -> Vec<u8> {
+    // Segment words (indices within segment 0):
+    //   0: root struct pointer -> body at word 1
+    //   1: root data
+    //   2: slot 0 (u16 list)   -> body at word 6
+    //   3: slot 1 (struct list)-> body at word 8
+    //   4: slot 2 (byte list)  -> body at word 12
+    //   5: unused
+    //   6: u16 elements
+    //   7: unused
+    //   8: struct-list tag
+    //   9: element 0
+    //  10: element 1
+    //  11: unused
+    //  12: data bytes
+    let mut words = [0u64; 13];
+    let w = &mut words;
+
+    // Root struct: 1 data word, 3 pointers.
+    w[0] = struct_ptr(0, 1, 3);
+
+    // Slot 0 sits at word 2, so its body starts at 2 + 1 + 3 = word 6.
+    w[2] = list_ptr(3, 3, 2); // TwoBytes, 2 elements
+    w[6] = u64::from_le_bytes([0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x44, 0x44]);
+
+    // Slot 1 sits at word 3, body starts at 3 + 1 + 4 = word 8.
+    w[3] = list_ptr(4, 7, 2); // InlineComposite, 2 words of elements
+    w[8] = struct_ptr(2, 1, 0); // tag: 2 elements, 1 data word each
+    w[9] = 100;
+    w[10] = 200;
+
+    // Slot 2 sits at word 4, body starts at 4 + 1 + 7 = word 12.
+    w[4] = list_ptr(7, 2, 4); // Byte, 4 elements
+    w[12] = u64::from_le_bytes([1, 2, 3, 4, 0, 0, 0, 0]);
+
+    one_segment(w)
+}
+
+#[test]
+fn reads_u16_primitive_list() {
+    let bytes = list_message();
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(1024);
+    let r = reader.root(&mut budget).unwrap();
+
+    let list = r.get_primitive_list(0, &mut budget).unwrap();
+    assert_eq!(list.element_size, ElementSize::TwoBytes);
+    assert_eq!(list.element_count, 2);
+
+    let typed: PrimitiveListReader<'_, '_, u16> = PrimitiveListReader::new(list, &reader).unwrap();
+    assert_eq!(typed.get(0), 0x1111);
+    assert_eq!(typed.get(1), 0x2222);
+}
+
+#[test]
+fn reads_struct_list_elements() {
+    let bytes = list_message();
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(1024);
+    let r = reader.root(&mut budget).unwrap();
+
+    let list = r.get_struct_list(1, &mut budget).unwrap();
+    assert_eq!(list.element_size, ElementSize::InlineComposite);
+    assert_eq!(list.element_count, 2);
+    assert_eq!(list.struct_data_bits, 64);
+
+    let e0 = r.get_struct_from_list(list, 0, &mut budget).unwrap();
+    let e1 = r.get_struct_from_list(list, 1, &mut budget).unwrap();
+    assert_eq!(e0.get_u64(0), 100);
+    assert_eq!(e1.get_u64(0), 200);
+
+    assert_eq!(
+        r.get_struct_from_list(list, 2, &mut budget).unwrap_err(),
+        Error::OutOfBounds
+    );
+}
+
+#[test]
+fn reads_data_blob_zero_copy() {
+    let bytes = list_message();
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(1024);
+    let r = reader.root(&mut budget).unwrap();
+    assert_eq!(r.get_data(2, &mut budget).unwrap(), &[1, 2, 3, 4]);
+}
+
+#[test]
+fn reads_text_through_far_pointer() {
+    // Two segments. Segment 0 holds the root struct plus a far pointer in its
+    // pointer slot; segment 1 holds the text list.
+    //
+    // Segment 0: [root struct ptr, root data, slot 0 = far -> seg 1 word 0]
+    // Segment 1: [text list ptr, "hello\0"]
+    let seg0 = [struct_ptr(0, 1, 1), 0, far_ptr(1, 0, false)];
+    let seg1 = [list_ptr(0, 2, 6), u64::from_le_bytes(*b"hello\0\0\0")];
+
+    let mut bytes = vec![0u8; 8];
+    bytes[0..4].copy_from_slice(&1u32.to_le_bytes()); // 2 segments
+    bytes[4..8].copy_from_slice(&3u32.to_le_bytes()); // segment 0: 3 words
+    bytes.extend_from_slice(&2u32.to_le_bytes()); // segment 1: 2 words
+    bytes.extend_from_slice(&[0u8; 4]); // pad the length table to a word boundary
+    for word in seg0 {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    for word in seg1 {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(256);
+    let r = reader.root(&mut budget).unwrap();
+    assert_eq!(r.get_text(0, &mut budget).unwrap(), b"hello");
+}
+
+#[test]
+fn void_list_charges_amplified_budget() {
+    // A void list claiming 2^29 - 1 elements occupies no bytes, so a byte-based
+    // budget charge would be free. The declared count must be charged instead.
+    //
+    // Layout: word 0 = root struct pointer (1 data, 1 pointer), word 1 = data,
+    // word 2 = pointer slot, word 3 = the (empty) list body.
+    let huge: u32 = (1 << 29) - 1;
+    let mut words = [0u64; 4];
+    let w = &mut words;
+    w[0] = struct_ptr(0, 1, 1);
+    w[2] = list_ptr(0, 0, huge); // size code 0 = Void
+
+    let bytes = one_segment(w);
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(1024);
+    let r = reader.root(&mut budget).unwrap();
+    assert_eq!(
+        r.get_primitive_list(0, &mut budget).unwrap_err(),
+        Error::LimitExceeded
+    );
+}
+
+#[test]
+fn nesting_limit_bounds_pointer_chains() {
+    let bytes = list_message();
+    let reader = Reader::new(&bytes).unwrap();
+    // Only enough nesting for the root itself.
+    let mut budget = Budget::with_nesting(1024, 1);
+    let r = reader.root(&mut budget).unwrap();
+    assert_eq!(
+        r.get_primitive_list(0, &mut budget).unwrap_err(),
+        Error::NestingLimitExceeded
+    );
+}
+
+#[test]
+fn handles_remain_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<StructReader<'static, 'static>>();
+    assert_send_sync::<PrimitiveListReader<'static, 'static, u8>>();
+    assert_send_sync::<PrimitiveListReader<'static, 'static, u64>>();
+}

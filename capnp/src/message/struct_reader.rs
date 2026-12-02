@@ -1,46 +1,12 @@
-//! Per-traversal budget and the struct handle.
+//! The struct handle.
 //!
-//! Both are plain data: no `Cell`, no atomics, no locks. The budget is owned by the
-//! caller and passed as `&mut` on every pointer-following call (decision D2).
+//! A handle is a borrowed message plus a resolved body location: plain data, no
+//! interior mutability, therefore `Send + Sync`. The traversal budget is owned by
+//! the caller and passed as `&mut` on every pointer-following call (decision D2).
 
 use crate::error::{Error, Result};
-use crate::message::Reader;
+use crate::message::{Budget, Reader};
 use crate::wire::{self, BYTES_PER_WORD, Pointer, StructBody};
-
-/// Per-traversal read budget.
-///
-/// The budget lives outside the message on purpose. Keeping it here would require
-/// interior mutability (`Cell`) and make every handle `!Sync`, which is exactly the
-/// limitation this crate exists to remove. See `PLAN.md` §5.2.
-pub struct Budget {
-    remaining: usize,
-}
-
-impl Budget {
-    /// Starts a traversal with the given word budget.
-    #[must_use]
-    pub const fn new(words: usize) -> Self {
-        Self { remaining: words }
-    }
-
-    /// Words still available in this traversal.
-    #[must_use]
-    pub const fn remaining(&self) -> usize {
-        self.remaining
-    }
-
-    /// Charges `words` against the budget.
-    ///
-    /// # Errors
-    /// Returns [`Error::LimitExceeded`] if the charge would drive the budget negative.
-    pub fn charge(&mut self, words: usize) -> Result<()> {
-        self.remaining = self
-            .remaining
-            .checked_sub(words)
-            .ok_or(Error::LimitExceeded)?;
-        Ok(())
-    }
-}
 
 /// A handle to a struct: a borrowed message plus a resolved body location.
 ///
@@ -85,6 +51,9 @@ impl<'m, 'a> StructReader<'m, 'a> {
         if ptr.is_null() {
             return Ok(Self::null(msg));
         }
+        // Following a pointer into a struct body consumes one nesting level, so a
+        // cycle in the segment graph cannot recurse without bound.
+        budget.descend()?;
         let body = wire::as_struct(msg, segment_id, word_index)?;
         budget.charge(body.data_words + body.pointer_count)?;
         Ok(Self { msg, body })
@@ -158,45 +127,158 @@ impl<'m, 'a> StructReader<'m, 'a> {
     /// Follows pointer field `i` as text, returning the bytes without the NUL
     /// terminator.
     ///
+    /// Text is a list of bytes whose last element is a NUL. Going through
+    /// [`wire::as_list`] means far pointers are handled the same way as anywhere else.
+    ///
     /// # Errors
     /// - [`Error::NotAText`] when the pointer is not a byte list, or the list is
     ///   empty, or its final byte is not NUL.
     /// - [`Error::OutOfBounds`] when the text body falls outside its segment.
-    /// - [`Error::LimitExceeded`] when the body does not fit in the budget.
+    /// - [`Error::LimitExceeded`] / [`Error::NestingLimitExceeded`] when limits are hit.
     pub fn get_text(&self, i: usize, budget: &mut Budget) -> Result<&'a [u8]> {
         let Some(ptr_word) = self.body.pointer_word(i) else {
             return Ok(&[]);
         };
-        let ptr = Pointer::decode(self.msg.word(self.body.segment_id, ptr_word)?);
-        if ptr.is_null() {
+        if Pointer::decode(self.msg.word(self.body.segment_id, ptr_word)?).is_null() {
             return Ok(&[]);
         }
-        // Text must arrive as a direct byte list; a far pointer here would need the
-        // full resolution path *and* the landing pad's describing pointer.
-        if ptr.kind() != wire::Kind::List || ptr.list_element_size() != wire::ElementSize::Byte {
+        budget.descend()?;
+        let list = wire::as_list(
+            self.msg,
+            self.body.segment_id,
+            ptr_word,
+            budget.nesting_limit(),
+        )?;
+        if list.element_size != wire::ElementSize::Byte {
             return Err(Error::NotAText);
         }
-
-        let count = usize::try_from(ptr.list_element_count()).map_err(|_| Error::OutOfBounds)?;
-        if count == 0 {
+        if list.element_count == 0 {
             return Err(Error::NotAText); // text always carries a NUL terminator
         }
-        let body =
-            wire::body_word_index(ptr_word, ptr.signed_offset()).ok_or(Error::OutOfBounds)?;
-        let words = usize::try_from(wire::round_bytes_up_to_words(count))
-            .map_err(|_| Error::OutOfBounds)?;
-        budget.charge(words)?;
+        budget.charge(list.body_words_usize())?;
 
-        let start = body.checked_mul(BYTES_PER_WORD).ok_or(Error::OutOfBounds)?;
-        let all = self
-            .msg
-            .segment(self.body.segment_id)?
-            .get(start..start.checked_add(count).ok_or(Error::OutOfBounds)?)
-            .ok_or(Error::OutOfBounds)?;
+        let all = wire::as_byte_slice(list, self.msg)?;
         match all.split_last() {
             Some((0, text)) => Ok(text),
             _ => Err(Error::NotAText),
         }
+    }
+
+    /// Follows pointer field `i` as data (an arbitrary byte blob).
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when the pointer is not a byte list.
+    /// - [`Error::OutOfBounds`] / limit errors, as for [`Self::get_text`].
+    pub fn get_data(&self, i: usize, budget: &mut Budget) -> Result<&'a [u8]> {
+        let Some(ptr_word) = self.body.pointer_word(i) else {
+            return Ok(&[]);
+        };
+        if Pointer::decode(self.msg.word(self.body.segment_id, ptr_word)?).is_null() {
+            return Ok(&[]);
+        }
+        budget.descend()?;
+        let list = wire::as_list(
+            self.msg,
+            self.body.segment_id,
+            ptr_word,
+            budget.nesting_limit(),
+        )?;
+        budget.charge(list.body_words_usize())?;
+        wire::as_byte_slice(list, self.msg)
+    }
+
+    /// Follows pointer field `i` as a primitive list, returning the raw element list.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when the pointer is not a list.
+    /// - [`Error::OutOfBounds`] / limit errors during resolution.
+    pub fn get_primitive_list(&self, i: usize, budget: &mut Budget) -> Result<wire::ListBody> {
+        let Some(ptr_word) = self.body.pointer_word(i) else {
+            return Ok(wire::ListBody {
+                segment_id: 0,
+                word_index: 0,
+                element_count: 0,
+                element_size: wire::ElementSize::Void,
+                step_bits: 0,
+                struct_data_bits: 0,
+                struct_pointer_count: 0,
+            });
+        };
+        budget.descend()?;
+        let list = wire::as_list(
+            self.msg,
+            self.body.segment_id,
+            ptr_word,
+            budget.nesting_limit(),
+        )?;
+        Self::charge_for_list(list, budget)?;
+        Ok(list)
+    }
+
+    /// Follows pointer field `i` as a struct list.
+    ///
+    /// Struct lists are inline-composite lists, so the returned [`wire::ListBody`]
+    /// carries the element stride from the tag.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when the pointer is not a struct list.
+    /// - [`Error::OutOfBounds`] / limit errors during resolution.
+    pub fn get_struct_list(&self, i: usize, budget: &mut Budget) -> Result<wire::ListBody> {
+        let list = self.get_primitive_list(i, budget)?;
+        if list.element_size != wire::ElementSize::InlineComposite {
+            return Err(Error::NotAList);
+        }
+        Ok(list)
+    }
+
+    /// Charges the budget for a list body, including amplification for zero-sized
+    /// elements (void lists and lists of empty structs).
+    pub(crate) fn charge_for_list(list: wire::ListBody, budget: &mut Budget) -> Result<()> {
+        if list.needs_amplification_charge() {
+            // Elements occupy no bytes, so charge their declared count instead;
+            // otherwise a huge claim would cost nothing.
+            budget.charge_amplified(u64::try_from(list.element_count).unwrap_or(u64::MAX))?;
+        } else {
+            budget.charge(list.body_words_usize())?;
+        }
+        Ok(())
+    }
+
+    /// Resolves the struct at element `index` of a struct list.
+    ///
+    /// # Errors
+    /// - [`Error::OutOfBounds`] when the index is out of range.
+    /// - [`Error::LimitExceeded`] when the element does not fit in the budget.
+    pub fn get_struct_from_list(
+        &self,
+        list: wire::ListBody,
+        index: usize,
+        budget: &mut Budget,
+    ) -> Result<Self> {
+        let Some(start) = list.struct_element_start(index) else {
+            return Err(Error::OutOfBounds);
+        };
+        // Struct data sections are word-aligned on the wire. A tag whose data width
+        // is not a whole number of words cannot describe a readable struct element,
+        // so reject rather than silently rounding.
+        let bits_per_word =
+            u32::try_from(wire::BITS_PER_WORD_U64).map_err(|_| Error::OutOfBounds)?;
+        if !list.struct_data_bits.is_multiple_of(bits_per_word) {
+            return Err(Error::NotAStruct);
+        }
+        let data_words = usize::try_from(list.struct_data_bits / bits_per_word)
+            .map_err(|_| Error::OutOfBounds)?;
+        let element = StructBody {
+            segment_id: list.segment_id,
+            word_index: start,
+            data_words,
+            pointer_count: list.struct_pointer_count,
+        };
+        budget.charge(element.data_words + element.pointer_count)?;
+        Ok(Self {
+            msg: self.msg,
+            body: element,
+        })
     }
 
     /// The segment containing this struct's body.

@@ -20,6 +20,8 @@ pub enum Error {
     NotAText,
     /// A pointer was followed expecting a list, but had a different kind.
     NotAList,
+    /// The traversal exceeded the configured nesting limit.
+    NestingLimitExceeded,
     /// The traversal budget was exhausted.
     LimitExceeded,
 }
@@ -34,6 +36,7 @@ impl fmt::Display for Error {
             Self::NotAStruct => f.write_str("expected a struct pointer"),
             Self::NotAText => f.write_str("expected a text pointer"),
             Self::NotAList => f.write_str("expected a list pointer"),
+            Self::NestingLimitExceeded => f.write_str("nesting limit exceeded"),
             Self::LimitExceeded => f.write_str("traversal limit exceeded"),
         }
     }
