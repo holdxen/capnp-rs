@@ -156,10 +156,11 @@ fn generated_code_compiles_against_the_runtime() {
     }
 }
 
+/// An interface field is a capability: the wire carries a table index, never the
+/// object, so the generated accessors expose that index rather than pretending a
+/// callable handle can be conjured from bytes alone.
 #[test]
-fn rejects_unsupported_types_rather_than_emitting_broken_code() {
-    // An interface type cannot be generated yet; the generator must refuse instead of
-    // producing source that does not compile.
+fn interface_fields_are_capability_indices() {
     let builder = Builder::new_default();
     let req = builder.init_root_struct(1, 4).unwrap();
     let nodes = req.init_struct_list(0, 1, 5, 4).unwrap();
@@ -176,6 +177,46 @@ fn rejects_unsupported_types_rather_than_emitting_broken_code() {
     f.set_u32(1, 0).unwrap();
     let t = f.init_struct(2, 2, 1).unwrap();
     t.set_u16(0, 17).unwrap(); // interface
+
+    let bytes = builder.to_bytes().unwrap();
+    let reader = Reader::new(&bytes).unwrap();
+    let request = Request::read(&reader).unwrap();
+    let source = codegen::generate(&request).unwrap();
+
+    assert!(
+        source.contains("pub fn get_iface(self) -> ::capnp::error::Result<u32>"),
+        "an interface getter reads the capability index:\n{source}"
+    );
+    assert!(
+        source.contains("self.reader.get_capability(0)"),
+        "through the capability accessor, not a struct follow:\n{source}"
+    );
+    assert!(
+        source.contains("pub fn set_iface(&self, index: u32)"),
+        "and the setter takes an index, because the sender owns the table:\n{source}"
+    );
+}
+
+/// A field type the generator cannot represent must be refused rather than emitted.
+#[test]
+fn rejects_unsupported_types_rather_than_emitting_broken_code() {
+    let builder = Builder::new_default();
+    let req = builder.init_root_struct(1, 4).unwrap();
+    let nodes = req.init_struct_list(0, 1, 5, 4).unwrap();
+    let node = req.get_struct_element(nodes, 0).unwrap();
+    node.set_u64(0, 1).unwrap();
+    node.set_text(0, "x:Foo").unwrap();
+    node.set_u32(2, 2).unwrap();
+    node.set_u16(7, 0).unwrap();
+    node.set_u16(12, 1).unwrap();
+    node.set_u16(6, 1).unwrap(); // WHICH = struct
+    let fields = node.init_struct_list(3, 1, 3, 3).unwrap();
+    let f = node.get_struct_element(fields, 0).unwrap();
+    f.set_text(0, "weird").unwrap();
+    f.set_u32(1, 0).unwrap();
+    let t = f.init_struct(2, 2, 1).unwrap();
+    // 19 is not a discriminant `Type` declares, so no field type maps to it.
+    t.set_u16(0, 19).unwrap();
 
     let bytes = builder.to_bytes().unwrap();
     let reader = Reader::new(&bytes).unwrap();

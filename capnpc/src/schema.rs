@@ -289,6 +289,9 @@ pub enum Type {
     /// A reference to an enum node. Enums live in the data section as `u16`, so
     /// reading one is an integer read plus a code lookup, not a pointer follow.
     Enum(u64),
+    /// A reference to an interface node. An interface field is a capability pointer:
+    /// the wire carries an index into the message's capability table, never the object.
+    Interface(u64),
     /// Something this generator does not handle.
     Unsupported(u16),
 }
@@ -341,6 +344,35 @@ impl<'m, 'a> Request<'m, 'a> {
     }
 }
 
+/// Reads a struct list from pointer slot `slot`, treating a null pointer as empty.
+///
+/// The schema compiler omits a list entirely when it would be empty: a struct with no
+/// fields has a null `fields` slot, and a method with no parameters has a null
+/// `paramStructType` reaching an empty struct. Calling `get_struct_list` on a null
+/// pointer reports `NotAList`, which would make a perfectly ordinary schema fail to
+/// parse — so absence is handled here rather than at each call site.
+///
+/// # Errors
+/// Propagates traversal errors for a pointer that is present but not a struct list.
+fn struct_list_or_empty(
+    node: &capnp::message::StructReader<'_, '_>,
+    slot: usize,
+    budget: &mut Budget,
+) -> Result<capnp::wire::ListBody> {
+    if !node.is_pointer_non_null(slot) {
+        return Ok(capnp::wire::ListBody {
+            segment_id: 0,
+            word_index: 0,
+            element_count: 0,
+            element_size: capnp::wire::ElementSize::InlineComposite,
+            step_bits: 0,
+            struct_data_bits: 0,
+            struct_pointer_count: 0,
+        });
+    }
+    node.get_struct_list(slot, budget)
+}
+
 /// Reads one `Node`.
 fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> Result<Node> {
     let id = node.get_u64(node_field::ID);
@@ -356,7 +388,7 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
     let pointer_count = node.get_u16(node_field::POINTER_COUNT);
 
     let fields = if kind == NodeKind::Struct {
-        let list = node.get_struct_list(node_field::FIELDS, budget)?;
+        let list = struct_list_or_empty(&node, node_field::FIELDS, budget)?;
         let mut fields = Vec::with_capacity(list.element_count);
         for i in 0..list.element_count {
             let f = node.get_struct_from_list(list, i, budget)?;
@@ -368,7 +400,7 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
     };
 
     let enumerants = if kind == NodeKind::Enum {
-        let list = node.get_struct_list(node_field::ENUMERANTS, budget)?;
+        let list = struct_list_or_empty(&node, node_field::ENUMERANTS, budget)?;
         let mut enumerants = Vec::with_capacity(list.element_count);
         for i in 0..list.element_count {
             let e = node.get_struct_from_list(list, i, budget)?;
@@ -380,7 +412,7 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
     };
 
     let methods = if kind == NodeKind::Interface {
-        let list = node.get_struct_list(node_field::METHODS, budget)?;
+        let list = struct_list_or_empty(&node, node_field::METHODS, budget)?;
         let mut methods = Vec::with_capacity(list.element_count);
         for i in 0..list.element_count {
             let m = node.get_struct_from_list(list, i, budget)?;
@@ -500,6 +532,7 @@ fn read_type_at(
         }
         15 => Type::Enum(ty.get_u64(type_field::TYPE_ID)),
         16 => Type::Struct(ty.get_u64(type_field::TYPE_ID)),
+        17 => Type::Interface(ty.get_u64(type_field::TYPE_ID)),
         _ => Type::Unsupported(which),
     })
 }
@@ -532,9 +565,8 @@ pub fn element_size_of(ty: &Type) -> Option<ElementSize> {
             64 => Some(ElementSize::EightBytes),
             _ => None,
         },
-        Type::Struct(_) | Type::Enum(_) | Type::List(_) | Type::Text | Type::Data => {
-            Some(ElementSize::Pointer)
-        }
+        Type::Struct(_) | Type::Enum(_) | Type::Interface(_) | Type::List(_) | Type::Text
+        | Type::Data => Some(ElementSize::Pointer),
         Type::Unsupported(_) => None,
     }
 }

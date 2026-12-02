@@ -217,7 +217,10 @@ fn write_struct(
     // Fully-qualified paths are used instead.
     let _ = writeln!(out, "    #[derive(Clone, Copy, Debug)]");
     let _ = writeln!(out, "    pub struct Reader<'a> {{");
-    // `pub(crate)` so the sibling list module can build one from a resolved element.
+    // A struct may declare no fields at all — a method with no parameters produces one.
+    // Its reader is still useful (it can be constructed and passed around), so the
+    // handle stays even though no generated accessor reads it.
+    let _ = writeln!(out, "        #[allow(dead_code)]");
     let _ = writeln!(
         out,
         "        pub(crate) reader: ::capnp::message::StructReader<'a, 'a>,"
@@ -678,6 +681,9 @@ fn write_builder(
 ) -> Result<(), Error> {
     let _ = writeln!(out, "    #[derive(Clone, Copy, Debug)]");
     let _ = writeln!(out, "    pub struct Builder<'a> {{");
+    // Same reasoning as the reader: an empty struct's builder is constructed by a
+    // caller even though no generated setter touches it.
+    let _ = writeln!(out, "        #[allow(dead_code)]");
     let _ = writeln!(
         out,
         "        pub(crate) builder: ::capnp::message::StructBuilder<'a>,"
@@ -815,9 +821,31 @@ fn write_mutators(
             );
             let _ = writeln!(out, "        }}");
         }
+        Type::Interface(_) => {
+            // Writing an interface field means writing a capability index, and the
+            // index only means something against a table the *sender* builds. The
+            // generated setter therefore takes the index rather than an object,
+            // leaving export assignment to the connection that owns the table.
+            let _ = writeln!(out, "        /// Sets `{}` to capability table index `index`.", field.name);
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range."
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {setter}(&self, index: u32) -> ::capnp::error::Result<()> {{"
+            );
+            let _ = writeln!(
+                out,
+                "            self.builder.set_capability({offset}, index)"
+            );
+            let _ = writeln!(out, "        }}");
+        }
         // A `Void` field occupies no space — selecting it in the union is the whole
         // write — and an unsupported field type has no representation to write. Both
-        // keep only their read-only accessor.
+            // keep only their read-only accessor.
         Type::Void | Type::Unsupported(_) => {}
         Type::Text => {
             let _ = writeln!(out, "        /// Sets `{}` from UTF-8 text.", field.name);
@@ -1162,7 +1190,9 @@ fn write_list_accessor(
             }
         }
         Type::Enum(_) => typed_list(out, &method, offset, "get_enum_list", "wire::EnumList"),
-        _ => typed_list(out, &method, offset, "get_primitive_list", "wire::ListBody"),
+        // A primitive element has no typed view over the raw body, and `ListBody` is
+        // not a generic wrapper.
+        _ => primitives_list(out, &method, offset),
     }
 }
 
@@ -1225,6 +1255,31 @@ fn list_module_path(from: &[String], to: &[String], suffix: &str) -> Option<Stri
     let (last, parent) = to.split_last()?;
     let base = path_to(from, parent);
     Some(format!("{base}::{last}{suffix}"))
+}
+
+/// Emits a getter that returns the raw list body for primitive elements.
+///
+/// `wire::ListBody` is a plain description, not a view that knows how to index its
+/// elements, so it takes no lifetime parameters and needs no constructor. Routing
+/// primitive elements through `typed_list` produced `wire::ListBody<'a, 'a>` and a
+/// `ListBody::new` that does not exist, which only a schema with a primitive list
+/// field exposed.
+fn primitives_list(out: &mut String, method: &str, offset: u32) {
+    let _ = writeln!(
+        out,
+        "        pub fn {method}(self, budget: &mut ::capnp::message::Budget) \
+         -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+    );
+    let _ = writeln!(
+        out,
+        "            self.reader.get_primitive_list({offset}, budget)"
+    );
+    let _ = writeln!(out, "        }}");
+    let presence = format!("has_{}", method.trim_start_matches("get_"));
+    let _ = writeln!(out, "        #[must_use]");
+    let _ = writeln!(out, "        pub fn {presence}(&self) -> bool {{");
+    let _ = writeln!(out, "            self.reader.is_pointer_non_null({offset})");
+    let _ = writeln!(out, "        }}");
 }
 
 /// Emits a getter that returns one of the runtime's list views.
@@ -1390,6 +1445,34 @@ fn write_accessors(
                     let _ = writeln!(out, "        }}");
                 }
             }
+        }
+        Type::Interface(_id) => {
+            // An interface field is a capability: the wire carries a table index, and
+            // resolving it needs the connection. The generated getter therefore hands
+            // back a `Client` bound to that capability, which requires an export index
+            // this side has not resolved yet — so the accessor exposes the raw index
+            // and leaves binding to the caller.
+            let _ = writeln!(
+                out,
+                "        /// The capability index `{}` names in this message's table.",
+                field.name
+            );
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::NotACapability`] when the slot holds something else."
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {getter}(self) -> ::capnp::error::Result<u32> {{"
+            );
+            let _ = writeln!(out, "            self.reader.get_capability({offset})");
+            let _ = writeln!(out, "        }}");
+            let _ = writeln!(out, "        #[must_use]");
+            let _ = writeln!(out, "        pub fn {presence}(&self) -> bool {{");
+            let _ = writeln!(out, "            self.reader.is_pointer_non_null({offset})");
+            let _ = writeln!(out, "        }}");
         }
         Type::List(element) => {
             write_list_accessor(out, name, offset, element, modules, self_path);
