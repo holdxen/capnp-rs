@@ -41,7 +41,7 @@ mod tests {
     #[test]
     fn scalars_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_u8_field(200).unwrap();
         shapes.set_i32_field(-7).unwrap();
@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn non_zero_defaults_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_u16_default(0).unwrap();
         shapes.set_i64_default(0).unwrap();
@@ -95,7 +95,7 @@ mod tests {
 
         // And an untouched message must report the defaults, not zero.
         let fresh = Builder::new_default();
-        let root = fresh.init_root_struct(5, 14).unwrap();
+        let root = fresh.init_root_struct(6, 15).unwrap();
         let empty = super::shapes_capnp::shapes::Builder { builder: root };
         // Leave everything unset.
         let _ = empty;
@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn a_group_shares_the_parent_storage() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let details = shapes.reborrow_details();
         details.set_count(42).unwrap();
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn struct_and_nested_lists_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
 
         let children = shapes.init_children(3).unwrap();
@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn typed_lists_round_trip() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
 
         // `List(Text)`: each element is a pointer to a byte list.
@@ -329,7 +329,7 @@ mod tests {
             (3, "missing"),
         ] {
             let builder = Builder::new_default();
-            let root = builder.init_root_struct(5, 14).unwrap();
+            let root = builder.init_root_struct(6, 15).unwrap();
             let shapes = super::shapes_capnp::shapes::Builder { builder: root };
             let choice = shapes.reborrow_choice();
 
@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn an_interface_field_round_trips_its_index() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_target(0).unwrap();
         let bytes = builder.to_bytes().unwrap();
@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn an_interface_list_round_trips_its_indices() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let list = shapes.init_targets(3).unwrap();
         shapes.builder.set_pointer_list_capability(list, 0, 5).unwrap();
@@ -434,7 +434,7 @@ mod tests {
     #[test]
     fn an_empty_interface_list_reads_as_no_elements() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let list = shapes.init_targets(0).unwrap();
         assert!(list.is_empty());
@@ -452,7 +452,7 @@ mod tests {
     #[test]
     fn a_pointer_in_a_capability_list_is_reported() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let list = shapes.init_targets(2).unwrap();
         shapes.builder.set_pointer_list_capability(list, 0, 3).unwrap();
@@ -481,7 +481,7 @@ mod tests {
     #[test]
     fn a_bit_list_round_trips_and_does_not_disturb_neighbours() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         // Nine elements: the ninth lands in the *second* word, so the word arithmetic is
         // exercised as well as the bit arithmetic.
@@ -517,7 +517,7 @@ mod tests {
 
         for written in [Kind::First, Kind::Second, Kind::Third] {
             let builder = Builder::new_default();
-            let root = builder.init_root_struct(5, 14).unwrap();
+            let root = builder.init_root_struct(6, 15).unwrap();
             let shapes = super::shapes_capnp::shapes::Builder { builder: root };
             shapes.set_kind_default(written).unwrap();
             let bytes = builder.to_bytes().unwrap();
@@ -542,7 +542,7 @@ mod tests {
         use super::shapes_capnp::shapes::kind::Kind;
 
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_kind_default(Kind::First).unwrap();
         let bytes = builder.to_bytes().unwrap();
@@ -557,6 +557,94 @@ mod tests {
         );
     }
 
+    /// A union member that is a list. Initializing it must *select* it: allocating the
+    /// list without writing the discriminant leaves `which()` reporting the previous
+    /// member, so the list is unreachable through the union and the write is lost.
+    #[test]
+    fn initializing_a_union_list_member_selects_it() {
+        use super::shapes_capnp::shapes::list_choice::ListChoiceWhich;
+
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(6, 15).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+        let choice = shapes.reborrow_list_choice();
+        assert_eq!(choice.which(), Some(ListChoiceWhich::Nothing), "the zero member");
+
+        // A primitive-element list member.
+        let counts = choice.init_list_counts(3).unwrap();
+        assert_eq!(
+            choice.which(),
+            Some(ListChoiceWhich::ListCounts),
+            "initializing the list must select its member"
+        );
+        for (index, value) in [7u32, 8, 9].iter().enumerate() {
+            choice
+                .builder
+                .set_primitive_list_element(counts, index, &value.to_le_bytes())
+                .unwrap();
+        }
+
+        // Write a different member, then come back: the discriminant must follow.
+        choice.init_list_names(0).unwrap();
+        assert_eq!(choice.which(), Some(ListChoiceWhich::ListNames));
+
+        let bytes = builder.to_bytes().unwrap();
+        let (reader, mut budget) = read(&bytes);
+        let root = reader.root(&mut budget).unwrap();
+        let shapes = super::shapes_capnp::shapes::Reader { reader: root };
+        let choice = shapes.get_list_choice();
+        assert_eq!(
+            choice.which(),
+            Some(ListChoiceWhich::ListNames),
+            "the last member written is the one reported"
+        );
+        assert_eq!(
+            choice.get_list_names(&mut budget).unwrap().len(),
+            0,
+            "the empty list survived"
+        );
+    }
+
+    /// The same for a struct-element union member, which already worked: this pins that
+    /// the two paths stay consistent rather than only that one of them is right.
+    #[test]
+    fn a_union_struct_member_and_a_union_list_member_both_select() {
+        use super::shapes_capnp::shapes::list_choice::ListChoiceWhich;
+
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(6, 15).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+        let choice = shapes.reborrow_list_choice();
+
+        // Struct member first: `init_list_child` writes the discriminant.
+        let child = choice.init_list_child().unwrap();
+        child.set_id(42).unwrap();
+        assert_eq!(choice.which(), Some(ListChoiceWhich::ListChild));
+
+        // Then a list member: it must overwrite the discriminant, and the child body
+        // stays in the message harmlessly (a union reuses the slot).
+        let counts = choice.init_list_counts(2).unwrap();
+        assert_eq!(choice.which(), Some(ListChoiceWhich::ListCounts));
+        for (index, value) in [1u32, 2].iter().enumerate() {
+            choice
+                .builder
+                .set_primitive_list_element(counts, index, &value.to_le_bytes())
+                .unwrap();
+        }
+
+        let bytes = builder.to_bytes().unwrap();
+        let (reader, mut budget) = read(&bytes);
+        let root = reader.root(&mut budget).unwrap();
+        let shapes = super::shapes_capnp::shapes::Reader { reader: root };
+        let choice = shapes.get_list_choice();
+        assert_eq!(choice.which(), Some(ListChoiceWhich::ListCounts));
+        let counts = choice.get_list_counts(&mut budget).unwrap();
+        assert_eq!(counts.element_count, 2);
+        let primitive = ::capnp::wire::PrimitiveListReader::<u32>::new(counts, &reader).unwrap();
+        assert_eq!(primitive.get(0), 1u32);
+        assert_eq!(primitive.get(1), 2u32);
+    }
+
     /// `List(List(Struct))`: the outer list holds pointer elements, and each has to be
     /// initialized as an inline-composite body. Before `init_struct_list_element` existed
     /// the outer list could be allocated and then never filled, which is the shape of a
@@ -564,7 +652,7 @@ mod tests {
     #[test]
     fn a_nested_struct_list_round_trips() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let outer = shapes.init_rows(2).unwrap();
         assert_eq!(outer.element_count, 2);
@@ -621,7 +709,7 @@ mod tests {
         use super::shapes_capnp::shapes::kind::Kind;
 
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         shapes.set_kind_plain(Kind::Third).unwrap();
         let bytes = builder.to_bytes().unwrap();
@@ -638,7 +726,7 @@ mod tests {
     #[test]
     fn a_bit_list_clears_a_previously_set_element() {
         let builder = Builder::new_default();
-        let root = builder.init_root_struct(5, 14).unwrap();
+        let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let list = shapes.init_flags(4).unwrap();
         for index in 0..4 {

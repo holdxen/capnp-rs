@@ -417,3 +417,45 @@ fn a_foreign_nested_struct_list_reads_each_row() {
     let second = outer.get(1, &mut budget).expect("the second row");
     assert_eq!(second.element_count, 0, "an empty row");
 }
+
+/// A union whose active member is a list, written by the C++ implementation.
+///
+/// Selecting the member is part of writing it. `capnp convert json:binary` for
+/// `{"item": {"counts": [7, 8, 9]}}` puts the discriminant `2` in the data word's low
+/// `u16` *and* the list pointer in the pointer section. A generated initializer that
+/// only allocated the list would leave the discriminant at 0, and the union would read
+/// back as the `Void` member — the list present in the message but unreachable.
+///
+/// These bytes are the `capnp convert` output, copied verbatim:
+///
+/// ```text
+/// w0  root pointer      -> struct (data 1, ptrs 1) at w1
+/// w1  discriminant = 2 (counts), remaining bits zero
+/// w2  the list pointer  -> UInt32 list at w3, count 3
+/// w3  7, 8
+/// w4  9
+/// ```
+#[test]
+fn a_foreign_union_list_member_carries_its_discriminant() {
+    // 48 bytes: one header word, then a 5-word segment. The last segment word holds
+    // elements 2 and 3 of the list (`9` and padding) — `xxd -g8` shows a line, not a
+    // word, so the rows below are not one-per-word.
+    const REFERENCE: [u8; 48] = [
+        0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, // one segment, 5 words
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, // root: data 1, ptrs 1
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // discriminant = 2
+        0x01, 0x00, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, // list: FourBytes, count 3
+        0x07, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, // elements 0, 1
+        0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // element 2, padding
+    ];
+
+    let reader = Reader::new(&REFERENCE).expect("the reference is a valid message");
+    let mut budget = Budget::new(256);
+    let root = reader.root(&mut budget).expect("a root struct");
+    assert_eq!(root.get_u16(0), 2, "the discriminant names the list member");
+    let counts = root.get_primitive_list(0, &mut budget).expect("the list");
+    assert_eq!(counts.element_count, 3);
+    let values = capnp::wire::PrimitiveListReader::<u32>::new(counts, &reader)
+        .expect("a u32 list");
+    assert_eq!([values.get(0), values.get(1), values.get(2)], [7, 8, 9]);
+}

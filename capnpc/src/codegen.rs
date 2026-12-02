@@ -1441,7 +1441,10 @@ fn write_mutators(
             let _ = writeln!(out, "        }}");
         }
         Type::List(element) => {
-            write_list_mutator(out, name, offset, element, modules, self_path, all);
+            // The selection has to reach this arm too: a union member that is a list
+            // needs its discriminant written, or `init_names(n)` allocates a list the
+            // reader never looks at because `which()` still reports the old member.
+            write_list_mutator(out, name, offset, element, modules, self_path, all, select);
         }
     }
     Ok(())
@@ -1462,6 +1465,7 @@ fn module_of(id: u64, modules: &[(u64, String)], self_path: &[String]) -> String
 }
 
 /// Emits an initializer for a list field.
+#[allow(clippy::too_many_arguments)] // mirrors `write_mutators`, which threads the same context
 fn write_list_mutator(
     out: &mut String,
     name: &str,
@@ -1470,6 +1474,7 @@ fn write_list_mutator(
     modules: &[(u64, String)],
     self_path: &[String],
     all: &[Node],
+    select: &str,
 ) {
     let init = format!("init_{name}");
     let Some(element_size) = crate::schema::element_size_of(element) else {
@@ -1494,6 +1499,7 @@ fn write_list_mutator(
             out,
             "        pub fn {init}(&self, count: usize) -> ::capnp::error::Result<Vec<{target}::Builder<'a>>> {{"
         );
+        let _ = writeln!(out, "{select}");
         let _ = writeln!(
             out,
             "            let list = self.builder.init_struct_list({offset}, count, {data_words}, {pointer_count})?;"
@@ -1524,6 +1530,9 @@ fn write_list_mutator(
         out,
         "        pub fn {init}(&self, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
     );
+    // Selecting the member is part of writing it: without this the allocated list is
+    // unreachable through the union, which reads as the old member instead.
+    let _ = writeln!(out, "{select}");
     let _ = writeln!(
         out,
         "            self.builder.init_list({offset}, ::capnp::wire::ElementSize::{element_size:?}, count)"

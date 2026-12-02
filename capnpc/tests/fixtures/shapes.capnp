@@ -59,6 +59,15 @@ struct Shapes {
   # `set_primitive_list_element` mask arithmetic would clobber the neighbours.
   flags @24 :List(Bool);
 
+  # A union whose members include a list and a struct: selecting a member is part of
+  # writing it, and an initializer that only allocates leaves the discriminant stale.
+  listChoice :union {
+    nothing @28 :Void;
+    listNames @29 :List(Text);
+    listCounts @30 :List(UInt32);
+    listChild @31 :Child;
+  }
+
   # A list of lists of structs. The inner list is inline-composite, which
   # `init_pointer_list_element` refuses by design; without a separate entry point the
   # outer list can be allocated and never filled.
