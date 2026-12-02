@@ -67,3 +67,37 @@ fn the_message_outlives_the_handle() {
     assert_eq!(copy.get_u32(0), 9);
     assert_eq!(root.get_u32(0), 9);
 }
+
+/// The D2 decision from PLAN.md §5.2, as an executable assertion:
+/// a handle that borrows a `Cursor` must not lose `Send`/`Sync`.
+mod cursor_thread_safety {
+    use capnp::message::{Budget, Cursor, Reader};
+
+    fn assert_send<T: Send>() {}
+    fn assert_sync<T: Sync>() {}
+
+    /// A struct handle that also borrows the cursor, the shape D2 allows.
+    struct HandleWithCursor<'m, 'a, 'c> {
+        cursor: &'c Cursor<'m, 'a>,
+        word: usize,
+    }
+
+    #[test]
+    fn cursor_and_handle_are_send_and_sync() {
+        assert_send::<Cursor<'static, 'static>>();
+        assert_sync::<Cursor<'static, 'static>>();
+        assert_send::<HandleWithCursor<'static, 'static, 'static>>();
+        assert_sync::<HandleWithCursor<'static, 'static, 'static>>();
+    }
+
+    #[test]
+    fn cursor_traverses_and_charges_budget() {
+        let bytes = super::build_message(1, "x");
+        let reader = Reader::new(&bytes).unwrap();
+        let mut budget = Budget::new(8);
+        let mut cursor = Cursor::new(&reader, &mut budget);
+        let root = cursor.root().unwrap();
+        assert_eq!(root.get_u32(0), 1);
+        assert_eq!(cursor.budget_mut().remaining(), 6);
+    }
+}

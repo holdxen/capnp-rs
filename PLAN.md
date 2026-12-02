@@ -166,24 +166,46 @@ any_pointer_list.rs    214  │ io.rs 198
 
 | 方案 | 优点 | 缺点 |
 |---|---|---|
-| (a) 每个读方法显式 `&mut Budget` | 明确、无状态 | 方法签名冗长，生成代码每个 getter 多一个参数 |
-| (b) 预算挂在句柄上（句柄存 `&Budget` + `Cell`） | getter 签名干净 | `Cell` → 句柄 `!Sync`，**违背 G4** |
+| (a) 每个读方法显式 `&mut Budget` | 明确、无状态；`Send + Sync` 全成立 | 方法签名冗长，生成代码每个 getter 多一个参数 |
+| (b) 预算挂在句柄上（句柄存 `&Budget`，内部 `Cell<usize>`） | getter 签名干净 | `Cell` 被共享 → 句柄 `!Sync`，**违背 G4** |
 | (c) 每线程从 root 重新遍历（预算在 `root()` 时给定） | 签名干净、全 `Sync` | 无法在遍历中途精确计费 |
 
-推荐 **(a)**，但用一个轻量包装降低冗长：
+推荐 **(a)**，用一个轻量包装降低冗长：
 
 ```rust
 pub struct Cursor<'m, 'a> {
     msg: &'m Reader<'a>,
-    budget: &'m mut Budget,   // 每次遍历一个
-}
-impl Cursor<'_, '_> {
-    pub fn root(&self) -> Result<StructReader>;
-    // 后继方法通过 &mut self 传递
+    budget: &'m mut Budget,   // 每次遍历一个；Budget 内部是纯 usize
 }
 ```
 
-这样对生成代码暴露的签名是 `fn get_foo(&mut self, cursor: &mut Cursor)`，语义清晰且强制遍历上下文存在。
+这样对生成代码暴露的签名是 `fn get_foo(&self, cx: &mut Cursor)`，语义清晰且强制遍历上下文存在。
+
+**已实测确认（原文此处有错误，已更正）**：`Cursor` 携带 `&mut Budget` 时**同时满足 `Send` 与 `Sync`**，因为
+
+- `&mut T: Send` 当且仅当 `T: Send`
+- `&mut T: Sync` 当且仅当 `T: Sync`
+- `Budget { remaining: usize }` 是纯数据，两条都成立
+
+实测断言全部通过：
+
+```rust
+assert_send::<Cursor<'static, 'static>>();   // ✅
+assert_sync::<Cursor<'static, 'static>>();   // ✅
+```
+
+**因此句柄可以放心携带 `&Cursor`**，不会像初稿担心的那样削弱 `Sync`：
+
+```rust
+pub struct Handle<'m, 'a, 'c> {
+    cursor: &'c Cursor<'m, 'a>,   // &T: Send/Sync 需要 T: Send/Sync，Cursor 满足
+    word: usize,
+}
+assert_send::<Handle<..>>();      // ✅ 实测通过
+assert_sync::<Handle<..>>();      // ✅ 实测通过
+```
+
+对照：上表的方案 (b) 之所以致命，是因为那里需要共享 `&Reader`（`&T: Send` 要求 `T: Sync`），而 `Cell<usize>` 破坏了 `T: Sync`。**问题从来不是 `Cell` 本身，而是 `Cell` 位于被共享（`&`）的对象内部。**
 
 **D3. 枚举/union discriminant 的读取**
 
@@ -427,6 +449,8 @@ pub fn get_qid(&self, cx: &mut Cursor) -> u32 {
 - 生成代码不能与上游共用（可以借鉴结构，不能复制输出）
 - 引入 `Cursor` 参数是侵入式的，需要在 P1 定稿 D2 后才能写 codegen
 
+**注意标量字段不需要 `Cursor`**：`get_u32`/`get_u64` 已经是纯边界检查读，不绕过预算（预算计费发生在跟随指针时：struct/text/list/capability）。所以生成代码里只有**指针类 getter** 需要带 `Cursor`，标量 getter 签名可以保持 `fn get_x(self) -> u32`，这能显著减少样板量（也削弱了风险 R2）。
+
 ### 9.3 实现顺序建议
 
 1. 先用**手写代码**跑通 `schema.capnp` 的读取（这是自举的最小集，`capnpc` 自身依赖它）
@@ -481,7 +505,7 @@ pub fn get_qid(&self, cx: &mut Cursor) -> u32 {
 | # | 风险 | 影响 | 概率 | 缓解 |
 |---|---|---|---|---|
 | R1 | `RefCell` 在 builder 热路径上成为瓶颈 | 高（否则违反"性能接近上游"） | 中 | 早期做 micro-benchmark；必要时用"整段借用 + 批量写"减少 borrow 次数 |
-| R2 | D2 的 `Cursor` 参数在 codegen 中产生大量样板 | 中（可维护性） | 高 | 生成代码里内联短路径；或给 `StructReader` 自带一个 `Cursor` 引用（但这会削弱 `Sync`——需评估） |
+| R2 | D2 的 `Cursor` 参数在 codegen 中产生大量样板 | 中（可维护性） | 中 | 仅**指针类** getter 需要 `Cursor`（标量 getter 不需要，见 §9.2），样板量大幅降低；`Cursor` 本身实测 `Send + Sync`，句柄携带 `&Cursor` 也安全 |
 | R3 | 上游 API 用户无法迁移（破坏性变更） | 中（生态） | 100%（已知） | 提供 `capnp-compat` 可选适配层，或明确声明这是新库不追兼容 |
 | R4 | 32 位 / 大端目标的正确性 | 高 | 中 | CI 加 i686 + miri；`arithmetic_side_effects` lint |
 | R5 | canonicalize 的等价性 | 中 | 中 | 直接移植上游 `layout/canonical.rs`（它本身就 safe），逐字节比对 |
@@ -506,9 +530,9 @@ pub fn get_qid(&self, cx: &mut Cursor) -> u32 {
 
 按依赖排序，三项互不阻塞：
 
-1. **抽公共测试工具**：`tests/read.rs` 与 `tests/send_sync.rs` 里重复的 `build_message` 抽成共享模块。
-2. **确定 D2（预算传递）**：这一条不定，P1 的 API 和 P5 的 codegen 都会返工。建议先用 `Cursor` 方案写 3 个真实的生成代码样例对比可读性。
-3. **移植第一批回归测试**（`check_offset_overflow`、`negative_pointer_offset`、`far_pointer_oob`、`double_far_oob`）：这些测试只依赖段构造，可以立刻写，且能立刻验证当前读侧实现的健壮性。
+1. **抽公共测试工具**：`tests/read.rs`、`tests/send_sync.rs`、`tests/malicious.rs` 里重复的段构造辅助函数抽成共享模块。
+2. **确定 D2（预算传递）**：这一条不定，P1 的 API 和 P5 的 codegen 都会返工。~~建议先用 `Cursor` 方案写 3 个真实的生成代码样例对比可读性。~~ **`Cursor` 的 `Send + Sync` 已实测确认（见 §5.2），剩余工作只是确定 getter 的签名形态：先用同一段 schema 写三种（值传 `Cursor`、`&mut Cursor`、仅指针 getter 带 `Cursor`）对比可读性。**
+3. **移植第一批回归测试**：已完成，见下。
 
 第 3 项优先级最高——它能在 P1 大规模重构之前，先确认现有内核没有同类漏洞。
 
