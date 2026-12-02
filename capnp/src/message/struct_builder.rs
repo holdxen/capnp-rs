@@ -405,6 +405,128 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         })
     }
 
+    /// Writes `bytes` to element `index` of a primitive list.
+    ///
+    /// ## Why a byte slice rather than a typed setter
+    ///
+    /// A primitive list's elements are `1`, 8, 16, 32 or 64 bits packed into words, so
+    /// the write is a read-modify-write of a word at a bit offset. Taking the already
+    /// little-endian bytes keeps this independent of the element type: the caller knows
+    /// its own width, and one primitive covers all of them instead of five near-copies.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when `list` is an inline-composite or pointer list.
+    /// - [`Error::OutOfBounds`] when `index` is past the list, or `bytes` does not fit
+    ///   the element.
+    pub fn set_primitive_list_element(
+        &self,
+        list: crate::wire::ListBody,
+        index: usize,
+        bytes: &[u8],
+    ) -> Result<()> {
+        use crate::wire::ElementSize;
+        if matches!(
+            list.element_size,
+            ElementSize::InlineComposite | ElementSize::Pointer
+        ) {
+            return Err(Error::NotAList);
+        }
+        if index >= list.element_count {
+            return Err(Error::OutOfBounds);
+        }
+        let width = list.element_size.data_bits() as usize;
+        if bytes.len() * 8 > width {
+            return Err(Error::OutOfBounds);
+        }
+        let bit_offset = index.checked_mul(width).ok_or(Error::OutOfBounds)?;
+        let word = list
+            .word_index
+            .checked_add(bit_offset / 64)
+            .ok_or(Error::OutOfBounds)?;
+        let shift = bit_offset % 64;
+        // A 64-bit element aligned at bit 0 is the whole word; everything else has to
+        // preserve the bytes around it, which is what the mask does.
+        let mask = if width == 64 && shift == 0 {
+            u64::MAX
+        } else {
+            // A mask of exactly `bits` low ones, without a wider integer.
+            let bits = u32::try_from(bytes.len() * 8).map_err(|_| Error::OutOfBounds)?;
+            if bits == 64 {
+                u64::MAX
+            } else {
+                u64::MAX >> (64 - bits)
+            }
+        };
+        let mut value: u64 = 0;
+        for (i, byte) in bytes.iter().enumerate() {
+            value |= u64::from(*byte) << (i * 8);
+        }
+        let mask = mask
+            .checked_shl(u32::try_from(shift).map_err(|_| Error::OutOfBounds)?)
+            .unwrap_or(0);
+        let current = self.arena.read_word(self.segment_id, word)?;
+        let updated = (current & !mask) | ((value << shift) & mask);
+        self.arena.write_word(self.segment_id, word, updated)
+    }
+
+    /// Initializes element `index` of a pointer-element list as a list of `count`
+    /// elements of `element_size`.
+    ///
+    /// ## Why this is needed
+    ///
+    /// `List(List(T))` is a list whose elements are lists. `init_list` with
+    /// `ElementSize::Pointer` allocates the outer list, but a pointer element holds no
+    /// value of its own — something has to fill in each slot, and without this a caller
+    /// can allocate the outer list and never write into it.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when `outer` is not a pointer-element list.
+    /// - [`Error::OutOfBounds`] when `index` is past the outer list, or the inner body
+    ///   does not fit.
+    pub fn init_pointer_list_element(
+        &self,
+        outer: crate::wire::ListBody,
+        index: usize,
+        element_size: crate::wire::ElementSize,
+        count: usize,
+    ) -> Result<crate::wire::ListBody> {
+        if outer.element_size != crate::wire::ElementSize::Pointer {
+            return Err(Error::NotAList);
+        }
+        if index >= outer.element_count {
+            return Err(Error::OutOfBounds);
+        }
+        if element_size == crate::wire::ElementSize::InlineComposite {
+            return Err(Error::NotAList);
+        }
+        let ptr_word = outer
+            .word_index
+            .checked_add(index)
+            .ok_or(Error::OutOfBounds)?;
+        let bits = u64::from(element_size.data_bits())
+            .checked_mul(u64::try_from(count).unwrap_or(u64::MAX))
+            .ok_or(Error::OutOfBounds)?;
+        let words = usize::try_from(crate::wire::element::round_bits_up_to_words(bits))
+            .map_err(|_| Error::OutOfBounds)?;
+        let body_start = self.arena.reserve(self.segment_id, words)?;
+        self.write_pointer(
+            ptr_word,
+            ptr_word,
+            body_start,
+            Kind::List,
+            (element_size as u32) | (u32::try_from(count).map_err(|_| Error::OutOfBounds)? << 3),
+        )?;
+        Ok(crate::wire::ListBody {
+            segment_id: self.segment_id,
+            word_index: body_start,
+            element_count: count,
+            element_size,
+            step_bits: element_size.data_bits(),
+            struct_data_bits: element_size.data_bits(),
+            struct_pointer_count: 0,
+        })
+    }
+
     /// Initializes pointer field `i` as a list of `count` structs.
     ///
     /// The wire layout is a tag word followed by tightly packed element bodies. The

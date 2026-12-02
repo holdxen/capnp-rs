@@ -1612,9 +1612,27 @@ fn write_list_accessor(
 ) {
     let method = escape_keyword(&format!("get_{name}"));
     match element {
-        Type::Text => typed_list(out, &method, offset, "get_text_list", "wire::TextList"),
-        Type::Data => typed_list(out, &method, offset, "get_data_list", "wire::DataList"),
-        Type::List(_) => typed_list(out, &method, offset, "get_list_list", "wire::ListList"),
+        Type::Text => typed_list(
+            out,
+            &method,
+            offset,
+            "get_text_list",
+            "::capnp::wire::TextList",
+        ),
+        Type::Data => typed_list(
+            out,
+            &method,
+            offset,
+            "get_data_list",
+            "::capnp::wire::DataList",
+        ),
+        Type::List(_) => typed_list(
+            out,
+            &method,
+            offset,
+            "get_list_list",
+            "::capnp::wire::ListList",
+        ),
         Type::Struct(id) => {
             // A struct element gets a typed list view backed by the module generated
             // alongside that struct.
@@ -1656,16 +1674,34 @@ fn write_list_accessor(
                         let _ = writeln!(out, "        }}");
                     } else {
                         // No emitted module: the raw struct-list view is still usable.
-                        typed_list(out, &method, offset, "get_struct_list", "wire::StructList");
+                        typed_list(
+                            out,
+                            &method,
+                            offset,
+                            "get_struct_list",
+                            "::capnp::wire::StructList",
+                        );
                     }
                 }
                 // A struct node this run did not emit: falling back to a raw
                 // `EnumList` would misdescribe the elements, so the list stays a
                 // `StructList` view instead.
-                None => typed_list(out, &method, offset, "get_struct_list", "wire::StructList"),
+                None => typed_list(
+                    out,
+                    &method,
+                    offset,
+                    "get_struct_list",
+                    "::capnp::wire::StructList",
+                ),
             }
         }
-        Type::Enum(_) => typed_list(out, &method, offset, "get_enum_list", "wire::EnumList"),
+        Type::Enum(_) => typed_list(
+            out,
+            &method,
+            offset,
+            "get_enum_list",
+            "::capnp::wire::EnumList",
+        ),
         // A primitive element has no typed view over the raw body, and `ListBody` is
         // not a generic wrapper.
         _ => primitives_list(out, &method, offset),
@@ -1828,16 +1864,16 @@ fn primitives_list(out: &mut String, method: &str, offset: u32) {
 
 /// Emits a getter that returns one of the runtime's list views.
 fn typed_list(out: &mut String, method: &str, offset: u32, getter: &str, ty: &str) {
+    // The runtime's `get_*_list` accessors already return the typed view, so the
+    // generated getter forwards their result. Calling the view's `new` again would pass
+    // a view where a raw body is expected — which type-checks as a *different* call and
+    // fails to compile.
     let _ = writeln!(
         out,
         "        pub fn {method}(self, budget: &mut ::capnp::message::Budget) \
          -> ::capnp::error::Result<{ty}<'a, 'a>> {{"
     );
-    let _ = writeln!(
-        out,
-        "            let body = self.reader.{getter}({offset}, budget)?;"
-    );
-    let _ = writeln!(out, "            {ty}::new(body, self.reader.message())");
+    let _ = writeln!(out, "            self.reader.{getter}({offset}, budget)");
     let _ = writeln!(out, "        }}");
     // A list field needs a presence check just like a text or struct field: a null
     // pointer and an empty list are both "no elements"; the getter returns an empty

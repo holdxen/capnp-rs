@@ -1072,6 +1072,25 @@ RPC 层，从不进入 `capnp`。
 找它的方式：写一个 addressbook 示例（struct list + 嵌套 struct + enum + union），跑起来
 断言读回等于写入。**生成器的缺陷只在真实使用里出现**，而不在「生成代码能编译」里。
 
+### 11.6.2 形状覆盖测试找出的四处问题（已修）
+
+`capnpc/tests/shapes.rs` 建一个临时 crate，用一个含全部字段形状的 schema（标量、非零
+默认值、group、struct list、list-of-list、interface 字段），把每种形状**写入再读回**并
+断言相等。它一次找出四处问题——两处生成器缺陷，两处运行时 API 缺口：
+
+| 问题 | 性质 |
+|---|---|
+| `get_*_list` 生成的返回类型用了 `wire::ListList` 而非 `::capnp::wire::ListList` | 生成器：在外部 crate 里编译不了（`wire` 只在 `capnp-rpc` 内部可见） |
+| `typed_list` 既调 `get_list_list` 又调 `ListList::new` | 生成器：前者已返回 typed view，后者要 raw body，类型不符 |
+| `List(List(T))` 的 builder 侧拿到 `ListBody` 无法写入元素 | 运行时 API 缺口：新增 `init_pointer_list_element` |
+| primitive list 没有写入路径（只有 `get_u8`） | 运行时 API 缺口：新增 `set_primitive_list_element`（按位偏移读-改-写） |
+
+前两处是同一字段形状的两个面（读/编译），后两处是同一种「只有读没有写」的不对称。
+
+**为什么既有测试都没抓到**：calculator 与 hello_world 的 schema 里，list 字段要么是
+primitive（走另一条分支），要么根本没有 `List(Text)`/`List(List)`/`List(Struct)` 字段。
+**生成器的覆盖缺口和 schema 的形状缺口重合时，两侧的测试都不会报错。**
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是
