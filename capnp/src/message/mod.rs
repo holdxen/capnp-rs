@@ -18,6 +18,7 @@ pub mod arena;
 mod budget;
 pub mod builder;
 pub mod canonical;
+pub mod copy;
 mod cursor;
 mod reader;
 mod struct_builder;

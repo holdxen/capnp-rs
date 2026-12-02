@@ -179,9 +179,9 @@ impl Connection {
         // capability's own result is nested inside. Conflating the two would turn a
         // capability error into a transport error and lose the peer's explanation.
         match block_on(capability.as_ref().call(call.method, params)) {
-            Ok(Ok(_results)) => Err(Error::BuildFailed(
-                "result values cannot be carried yet; only bootstrap results are",
-            )),
+            // The capability's result is a message of its own; the return copies its
+            // root object into the reply's content slot.
+            Ok(Ok(results)) => Ok(wire::results_return(call.question_id, results.bytes())?),
             Ok(Err(error)) | Err(error) => Ok(wire::exception_return(
                 call.question_id,
                 &error.to_string(),
@@ -413,6 +413,72 @@ mod tests {
         );
     }
 
+    /// A capability whose result is a message with a value in it, so the copy is
+    /// observable at the far end rather than merely well formed.
+    struct Answerer {
+        value: u32,
+    }
+
+    impl Capability for Answerer {
+        fn id(&self) -> u64 {
+            2
+        }
+
+        fn call(
+            &self,
+            method: u16,
+            _params: crate::Params,
+        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + '_>> {
+            Box::pin(async move {
+                if method != 0 {
+                    return Err(Error::BuildFailed("unknown method"));
+                }
+                // A result message: one data word holding the value.
+                let builder = capnp::message::Builder::new_default();
+                let root = builder.init_root_struct(1, 0)?;
+                root.set_u32(0, self.value)?;
+                Results::new(Arc::new(builder.to_bytes()?))
+            })
+        }
+    }
+
+    /// A call's result value must arrive at the caller: the whole point of the
+    /// cross-message copy this layer now performs.
+    #[test]
+    fn call_results_carry_their_values() {
+        let server = Connection::new(Some(Arc::new(Answerer { value: 0xfeed })));
+        let client = Connection::new(None);
+
+        let (_id, request) = client.start_bootstrap().unwrap();
+        let replies = server.handle(&request).unwrap();
+        let _ = client.handle(&replies[0]).unwrap();
+
+        let call = wire::call_frame(1, 0, 0, 0).unwrap();
+        let replies = server.handle(&call).unwrap();
+        assert_eq!(replies.len(), 1);
+
+        // The return must carry the capability's value, not an empty shell.
+        let frame = wire::Frame::parse(replies[0].clone()).unwrap();
+        assert_eq!(frame.kind(), MessageKind::Return);
+        let reader = frame.reader().unwrap();
+        let mut budget = capnp::message::Budget::new(256);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        assert_eq!(
+            ret.which(),
+            Some(wire::rpc_capnp::r#return::ReturnWhich::Results)
+        );
+        let payload = ret.get_results(&mut budget).unwrap();
+        // `content` is the copied result root; reading it needs its pointer slot.
+        let content = payload.reader.get_struct(0, &mut budget).unwrap();
+        assert_eq!(
+            content.get_u32(0),
+            0xfeed,
+            "the capability's value survives the copy"
+        );
+    }
+
     /// An abort ends the connection with the peer's reason.
     #[test]
     fn abort_is_an_error() {
@@ -421,18 +487,17 @@ mod tests {
         assert!(connection.handle(&abort).is_err());
     }
 
-    /// An unsupported message cannot be echoed yet: reproducing the original frame
-    /// inside the reply needs the cross-message copy layer results are waiting on.
-    /// Reporting that is better than silently dropping the message, which would leave
-    /// the peer's question open forever.
+    /// An unsupported message is echoed, so the peer can unblock its question instead
+    /// of waiting forever.
     #[test]
-    fn unsupported_message_reports_the_copy_limit() {
+    fn unsupported_message_is_echoed() {
         let connection = Connection::new(None);
         let resolve = wire::encode_kind(MessageKind::Resolve, 1).unwrap();
-        let error = connection.handle(&resolve).unwrap_err();
-        assert!(
-            matches!(error, Error::BuildFailed(_)),
-            "expected a build failure, got {error:?}"
+        let replies = connection.handle(&resolve).unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            wire::Frame::parse(replies[0].clone()).unwrap().kind(),
+            MessageKind::Unimplemented
         );
     }
 

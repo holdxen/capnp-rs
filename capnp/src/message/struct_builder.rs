@@ -350,6 +350,39 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         })
     }
 
+    /// A handle to element `index` of a pointer-element list, as a one-slot struct.
+    ///
+    /// A pointer list stores one pointer per element, so element `index` occupies
+    /// exactly one word starting at `word_index + index`. Viewing it as a struct with
+    /// no data words and one pointer slot makes that word writable through the
+    /// ordinary `init_*`/`set_*` methods, which is how a list of text or of nested
+    /// objects gets built.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when `list` is not a pointer-element list.
+    /// - [`Error::OutOfBounds`] when the index is out of range.
+    pub fn get_pointer_element(
+        &self,
+        list: crate::wire::ListBody,
+        index: usize,
+    ) -> Result<StructBuilder<'a, A>> {
+        if list.element_size != crate::wire::ElementSize::Pointer {
+            return Err(Error::NotAList);
+        }
+        let start = list
+            .word_index
+            .checked_add(index)
+            .filter(|_| index < list.element_count)
+            .ok_or(Error::OutOfBounds)?;
+        Ok(StructBuilder::new(
+            self.arena,
+            list.segment_id,
+            start,
+            0,
+            1,
+        ))
+    }
+
     /// A handle to element `index` of a struct list created by
     /// [`Self::init_struct_list`].
     ///

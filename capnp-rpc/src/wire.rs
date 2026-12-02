@@ -378,24 +378,58 @@ pub fn abort_frame(reason: &str) -> Result<Arc<Vec<u8>>> {
 
 /// Wraps `original` in a `Message.unimplemented` reply.
 ///
-/// The reply carries the original frame as its own `unimplemented` payload, which is
-/// how the protocol tells the sender that this message was not understood.
+/// The protocol defines the reply as the original message reproduced one level down,
+/// inside `Message.unimplemented`. That is a cross-message copy: the original's root
+/// object is re-emitted into the reply's pointer slot by the runtime's copy walk.
 ///
 /// # Errors
 /// - Propagates parse errors when `original` is not a message.
-/// - [`Error::BuildFailed`] when the original is too large to nest.
+/// - [`Error::LimitExceeded`] when the copy exceeds the traversal budget.
 pub fn unimplemented_frame(original: &[u8]) -> Result<Arc<Vec<u8>>> {
-    // The original's root is a pointer slot in the reply, so the reply needs one
-    // pointer. `Message.unimplemented` is itself a `Message`, so the whole original
-    // is reproduced one level down. Our runtime cannot copy a message between
-    // builders yet, so this re-parses and re-emits the specific envelope fields that
-    // can be reconstructed: the kind plus an empty variant payload. Reporting the
-    // original verbatim would need the object-copy layer that results are waiting on.
-    let frame = Frame::parse(Arc::new(original.to_vec()))?;
-    let _ = frame.kind();
-    Err(Error::BuildFailed(
-        "echoing an unimplemented message needs cross-message object copy",
-    ))
+    let src = capnp::message::Reader::new(original)?;
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Unimplemented.to_discriminant().unwrap_or(0))?;
+        // `Message.unimplemented` is itself a `Message`, so it takes a struct with
+        // one data word and at least one pointer slot. The original is copied into
+        // slot 0, where its own `which` will be read.
+        let inner = root.init_struct(0, 1, 1)?;
+        let mut budget = capnp::message::Budget::default_limits();
+        capnp::message::copy::copy_root(&inner, 0, &src, &mut budget)?;
+    }
+    encode(&builder)
+}
+
+/// Builds a `Return` whose results are `results`, a message the callee produced.
+///
+/// `Return.results.content` is an `AnyPointer`, so the results message's root object
+/// is copied into that slot. The results must be a self-contained message: a pointer
+/// only means something relative to the message holding it, which is why this copies
+/// rather than forwarding the bytes.
+///
+/// # Errors
+/// - Propagates parse errors when `results` is not a message.
+/// - [`Error::LimitExceeded`] when the copy exceeds the traversal budget.
+pub fn results_return(question_id: u32, results: &[u8]) -> Result<Arc<Vec<u8>>> {
+    let src = capnp::message::Reader::new(results)?;
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+
+        let ret = root.init_struct(0, 2, 1)?;
+        ret.set_u32(0, question_id)?;
+        ret.set_bool_field(32, true)?; // releaseParamCaps
+        ret.set_u16(3, 0)?; // Return.which = results
+
+        // `Payload` declares no data words and two pointers: `content` and `capTable`.
+        let payload = ret.init_struct(0, 0, 2)?;
+        let mut budget = capnp::message::Budget::default_limits();
+        capnp::message::copy::copy_root(&payload, 0, &src, &mut budget)?;
+        // An empty capability table is left null, which means "no capabilities".
+    }
+    encode(&builder)
 }
 
 #[cfg(test)]
