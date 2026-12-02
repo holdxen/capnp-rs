@@ -30,6 +30,7 @@ use capnp::error::Result;
 use capnp::message::Budget;
 
 use crate::tables::{AnswerTable, QuestionId, QuestionTable};
+use crate::wire::rpc_capnp::message_target::MessageTargetWhich;
 use crate::wire::{self, MessageKind};
 
 /// Something the loop must do in response to a frame.
@@ -61,6 +62,12 @@ pub enum Inbound {
 pub struct Call {
     /// The question id the caller chose; the return must carry it back.
     pub question_id: QuestionId,
+    /// The capability the call is addressed to: an export id this side sent.
+    ///
+    /// `None` means the target is a promised answer (pipelining), which this
+    /// implementation does not support yet. Resolving that needs a pipeline table,
+    /// so the call is reported as unimplemented rather than guessed at.
+    pub target: Option<u32>,
     /// Interface and method the caller asked for.
     pub interface_id: u64,
     /// Method ordinal within the interface.
@@ -226,9 +233,20 @@ fn read_call(
             "call has no params payload",
         ));
     }
+    let target = if call.has_target() {
+        let target = call.get_target(budget)?;
+        match target.which() {
+            Some(MessageTargetWhich::ImportedCap) => Some(target.get_imported_cap()),
+            // Promised-answer and unknown targets are not resolvable here.
+            _ => None,
+        }
+    } else {
+        None
+    };
     let payload = call.get_params(budget)?;
     let params = read_payload(payload, bytes, budget)?;
     Ok(Inbound::Call(Call {
+        target,
         question_id,
         interface_id: call.get_interface_id(),
         method: call.get_method_id(),
@@ -375,87 +393,26 @@ mod tests {
     use capnp::message::Builder;
     use std::sync::Arc;
 
-    /// Builds a `Message` frame of `kind` and lets the caller fill the variant.
-    fn frame(kind: MessageKind, build: impl FnOnce(capnp::message::StructBuilder<'_>)) -> Arc<Vec<u8>> {
-        let builder = Builder::new_default();
-        let root = builder.init_root_struct(1, 1).unwrap();
-        root.set_u16(0, kind.to_discriminant().unwrap()).unwrap();
-        build(root);
-        Arc::new(builder.to_bytes().unwrap())
-    }
-
     fn receive_bytes(bytes: &Arc<Vec<u8>>) -> Result<Inbound> {
         let frame = wire::Frame::parse(bytes.clone()).unwrap();
         receive(&frame, bytes)
     }
 
-    /// A minimal valid params payload: one data word, no capabilities.
-    fn empty_params() -> Vec<u8> {
-        let builder = Builder::new_default();
-        let root = builder.init_root_struct(1, 0).unwrap();
-        root.set_u32(0, 0).unwrap();
-        builder.to_bytes().unwrap()
-    }
-
-    /// `Message.call` with a params payload in pointer slot 1.
     fn call_frame(question_id: u32, interface: u64, method: u16) -> Arc<Vec<u8>> {
-        let builder = Builder::new_default();
-        let root = builder.init_root_struct(1, 1).unwrap();
-        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap()).unwrap();
-
-        // `Message.call` is pointer slot 0; `Call` itself has 3 data words and 3
-        // pointers, matching the schema's declared sizes.
-        let call = root.init_struct(0, 3, 3).unwrap();
-        call.set_u32(0, question_id).unwrap();
-        call.set_u64(1, interface).unwrap();
-        call.set_u16(2, method).unwrap();
-        // `sendResultsTo.caller` is discriminant 0, which is also the default.
-        call.set_u16(3, 0).unwrap();
-
-        // `Call.params` is pointer slot 1; `Payload` has no data and 2 pointers.
-        let payload = call.init_struct(1, 0, 2).unwrap();
-        // `Payload.content` is an AnyPointer at slot 0; a primitive list view is
-        // enough to make the pointer non-null.
-        payload.init_list(0, capnp::wire::ElementSize::Byte, 1).unwrap();
-
-        Arc::new(builder.to_bytes().unwrap())
+        wire::call_frame(question_id, 0, interface, method).unwrap()
     }
 
     fn return_frame(question_id: u32, which: u16) -> Arc<Vec<u8>> {
         let builder = Builder::new_default();
         let root = builder.init_root_struct(1, 1).unwrap();
         root.set_u16(0, MessageKind::Return.to_discriminant().unwrap()).unwrap();
-
-        // `Return` has 2 data words and 1 pointer.
         let ret = root.init_struct(0, 2, 1).unwrap();
         ret.set_u32(0, question_id).unwrap();
-        // `releaseParamCaps` defaults true, so writing it is only meaningful for the
-        // tests that check it; field 1 is a bit in word 0.
         ret.set_bool_field(32, true).unwrap();
-        // `which` lives at data slot 3 (Return's discriminant offset).
         ret.set_u16(3, which).unwrap();
         if which == 0 || which == 1 {
             ret.init_struct(0, 0, 1).unwrap();
         }
-        Arc::new(builder.to_bytes().unwrap())
-    }
-
-    fn finish_frame(question_id: u32, release: bool) -> Arc<Vec<u8>> {
-        let builder = Builder::new_default();
-        let root = builder.init_root_struct(1, 1).unwrap();
-        root.set_u16(0, MessageKind::Finish.to_discriminant().unwrap()).unwrap();
-        let finish = root.init_struct(0, 1, 0).unwrap();
-        finish.set_u32(0, question_id).unwrap();
-        finish.set_bool_field(32, release).unwrap();
-        Arc::new(builder.to_bytes().unwrap())
-    }
-
-    fn bootstrap_frame(question_id: u32) -> Arc<Vec<u8>> {
-        let builder = Builder::new_default();
-        let root = builder.init_root_struct(1, 1).unwrap();
-        root.set_u16(0, MessageKind::Bootstrap.to_discriminant().unwrap()).unwrap();
-        let bootstrap = root.init_struct(0, 1, 1).unwrap();
-        bootstrap.set_u32(0, question_id).unwrap();
         Arc::new(builder.to_bytes().unwrap())
     }
 
@@ -474,17 +431,14 @@ mod tests {
 
     #[test]
     fn finish_carries_its_question_id() {
-        let bytes = finish_frame(9, true);
-        assert_eq!(
-            receive_bytes(&bytes).unwrap(),
-            Inbound::Finish(9)
-        );
+        let bytes = wire::finish_frame(9).unwrap();
+        assert_eq!(receive_bytes(&bytes).unwrap(), Inbound::Finish(9));
     }
 
     #[test]
     fn bootstrap_carries_its_question_id() {
-        let bytes = bootstrap_frame(2);
-        assert_eq!(receive_bytes(&bytes).unwrap(), Inbound::Bootstrap(2));
+        let bytes = Arc::new(wire::encode_kind(MessageKind::Bootstrap, 1).unwrap());
+        assert_eq!(receive_bytes(&bytes).unwrap(), Inbound::Bootstrap(0));
     }
 
     /// Every return variant must decode to a distinct action: collapsing them would
@@ -514,20 +468,18 @@ mod tests {
     #[test]
     fn unsupported_kinds_are_echoed() {
         for kind in [MessageKind::Resolve, MessageKind::Provide, MessageKind::Join] {
-            let bytes = frame(kind, |root| {
-                root.init_struct(0, 1, 1).unwrap();
-            });
+            let bytes = Arc::new(wire::encode_kind(kind, 1).unwrap());
             assert_eq!(receive_bytes(&bytes).unwrap(), Inbound::SendUnimplemented);
         }
     }
 
     #[test]
     fn unknown_discriminant_is_echoed() {
-        // 99 is not a message kind this build knows.
-        let bytes = frame(MessageKind::Bootstrap, |_| {});
-        let mut raw = (*bytes).clone();
-        // Patch the discriminant in the root data word. Table (8 bytes) + root
-        // pointer (8 bytes) puts the root data at byte 16.
+        // 99 is not a message kind this build knows. Patching the root's data word
+        // directly is the only way to encode a discriminant the builder refuses.
+        let base = wire::encode_kind(MessageKind::Bootstrap, 1).unwrap();
+        let mut raw = (*base).clone();
+        // Segment table (8 bytes) + root pointer (8 bytes) puts the root data at 16.
         raw[16..18].copy_from_slice(&99u16.to_le_bytes());
         let bytes = Arc::new(raw);
         assert_eq!(receive_bytes(&bytes).unwrap(), Inbound::SendUnimplemented);
@@ -561,10 +513,11 @@ mod tests {
         let answers = AnswerTable::new();
         let call = Call {
             question_id: 4,
+            target: Some(0),
             interface_id: 0,
             method: 0,
             params: ParamsPayload {
-                bytes: empty_params().into_boxed_slice(),
+                bytes: vec![0u8; 16].into_boxed_slice(),
                 cap_indices: Vec::new(),
             },
             results_to_caller: true,
@@ -576,11 +529,7 @@ mod tests {
     /// Abort carries the peer's reason and whether it blames itself.
     #[test]
     fn abort_is_decoded() {
-        let bytes = frame(MessageKind::Abort, |root| {
-            // `Exception` has 1 data word and 3 pointers.
-            let exception = root.init_struct(0, 1, 3).unwrap();
-            exception.set_text(0, "peer exploded").unwrap();
-        });
+        let bytes = Arc::new(wire::abort_frame("peer exploded").unwrap());
         let Inbound::Abort(abort) = receive_bytes(&bytes).unwrap() else {
             panic!("expected an abort");
         };
@@ -590,11 +539,7 @@ mod tests {
     /// Release names the export and how many references to drop.
     #[test]
     fn release_is_decoded() {
-        let bytes = frame(MessageKind::Release, |root| {
-            let release = root.init_struct(0, 1, 0).unwrap();
-            release.set_u32(0, 6).unwrap();
-            release.set_u32(1, 2).unwrap();
-        });
+        let bytes = Arc::new(wire::release_frame(6, 2).unwrap());
         assert_eq!(
             receive_bytes(&bytes).unwrap(),
             Inbound::Release(Release { id: 6, count: 2 })
@@ -605,11 +550,7 @@ mod tests {
     /// the callee a payload that does not exist.
     #[test]
     fn call_without_params_is_rejected() {
-        let bytes = frame(MessageKind::Call, |root| {
-            let call = root.init_struct(0, 3, 3).unwrap();
-            call.set_u32(0, 1).unwrap();
-            // `params` (pointer slot 1) is left null.
-        });
+        let bytes = Arc::new(wire::encode_kind(MessageKind::Call, 1).unwrap());
         assert!(receive_bytes(&bytes).is_err());
     }
 

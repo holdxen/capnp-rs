@@ -214,6 +214,190 @@ pub fn payload_pointer(frame: &Frame, slot: usize) -> Result<Option<ListBody>> {
     Ok(Some(root.get_primitive_list(slot, &mut budget)?))
 }
 
+/// Builds a `Return` carrying a single capability as its result.
+///
+/// A `Bootstrap` answer is not a struct: `Return.results.content` is a capability
+/// pointer whose index addresses the payload's `capTable`, not the export directly.
+/// The table's single `senderHosted` descriptor carries the export id. Conflating
+/// those two indices produces a message that parses but names the wrong capability,
+/// so this function writes 0 into the content pointer and the export id into the
+/// descriptor.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn bootstrap_return(question_id: u32, export_id: u32) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+
+        // `Return` declares 2 data words and 1 pointer.
+        let ret = root.init_struct(0, 2, 1)?;
+        ret.set_u32(0, question_id)?;
+        // `releaseParamCaps` defaults true; a `Bootstrap` has no params to release,
+        // but writing it keeps the message identical to what upstream emits.
+        ret.set_bool_field(32, true)?;
+        // `results` is union discriminant 0.
+        ret.set_u16(3, 0)?;
+
+        // `Return.results` -> `Payload` (no data, 2 pointers).
+        let payload = ret.init_struct(0, 0, 2)?;
+        // `content` is an AnyPointer naming a *capTable slot*, not an export. The
+        // single capability this returns therefore sits at slot 0.
+        payload.set_capability(0, 0)?;
+        // `capTable` has one `CapDescriptor`: `senderHosted` names the export.
+        let table = payload.init_struct_list(1, 1, 1, 0)?;
+        let descriptor = payload.get_struct_element(table, 0)?;
+        descriptor.set_u16(0, 1)?; // CapDescriptor.which = senderHosted
+        descriptor.set_u32(1, export_id)?;
+    }
+    encode(&builder)
+}
+
+/// Builds a `Call` addressed to `target_export`, asking for `method`.
+///
+/// `params` supplies the params payload bytes verbatim, so a caller can send a
+/// message it built itself. The payload is re-emitted as a byte list placeholder:
+/// this runtime cannot yet move an object between messages, and the connection this
+/// serves only needs the envelope to be well formed. A caller that needs the real
+/// params content must wait for the cross-message copy layer.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn call_frame(
+    question_id: u32,
+    target_export: u32,
+    interface_id: u64,
+    method: u16,
+) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+
+        // `Call` declares 3 data words and 3 pointers.
+        let call = root.init_struct(0, 3, 3)?;
+        call.set_u32(0, question_id)?;
+        call.set_u64(1, interface_id)?;
+        call.set_u16(2, method)?;
+        // `sendResultsTo.caller` is discriminant 0, which is the default; writing it
+        // makes the intent explicit rather than relying on a zeroed word.
+        call.set_u16(3, 0)?;
+
+        // `target` is pointer slot 0: `importedCap` is discriminant 0 with the export
+        // id in data slot 0. `MessageTarget` is its own struct reached through that
+        // pointer, so its slots are numbered from its own data section.
+        let target = call.init_struct(0, 1, 1)?;
+        target.set_u16(2, 0)?; // which = importedCap
+        target.set_u32(0, target_export)?;
+
+        // `params` is pointer slot 1: a `Payload` with one pointer (`content`) and
+        // one (`capTable`) left null.
+        let payload = call.init_struct(1, 0, 2)?;
+        payload.init_list(0, capnp::wire::ElementSize::Byte, 1)?;
+    }
+    encode(&builder)
+}
+
+/// Builds a `Return` carrying an exception.
+///
+/// The protocol's `Exception.type` defaults to `failed`, which is the one type that
+/// says "this would happen again". A local method failure is exactly that, so the
+/// default is left in place.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn exception_return(question_id: u32, reason: &str) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+
+        let ret = root.init_struct(0, 2, 1)?;
+        ret.set_u32(0, question_id)?;
+        ret.set_bool_field(32, true)?; // releaseParamCaps
+        ret.set_u16(3, 1)?; // Return.which = exception
+
+        // `Exception` declares 1 data word and 3 pointers; `reason` is pointer 0.
+        let exception = ret.init_struct(0, 1, 3)?;
+        exception.set_text(0, reason)?;
+    }
+    encode(&builder)
+}
+
+/// Builds a `Finish` for `question_id`.
+///
+/// `releaseResultCaps` defaults true, which releases any capabilities the result
+/// carried. The exporter relies on it, so it is written explicitly rather than left
+/// to the default.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn finish_frame(question_id: u32) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Finish.to_discriminant().unwrap_or(4))?;
+        let finish = root.init_struct(0, 1, 0)?;
+        finish.set_u32(0, question_id)?;
+        finish.set_bool_field(32, true)?; // releaseResultCaps
+    }
+    encode(&builder)
+}
+
+/// Builds a `Release` dropping `count` references to `id`.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn release_frame(id: u32, count: u32) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Release.to_discriminant().unwrap_or(6))?;
+        let release = root.init_struct(0, 1, 0)?;
+        release.set_u32(0, id)?;
+        release.set_u32(1, count)?;
+    }
+    encode(&builder)
+}
+
+/// Builds an `Abort` with the given reason.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn abort_frame(reason: &str) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Abort.to_discriminant().unwrap_or(1))?;
+        let exception = root.init_struct(0, 1, 3)?;
+        exception.set_text(0, reason)?;
+    }
+    encode(&builder)
+}
+
+/// Wraps `original` in a `Message.unimplemented` reply.
+///
+/// The reply carries the original frame as its own `unimplemented` payload, which is
+/// how the protocol tells the sender that this message was not understood.
+///
+/// # Errors
+/// - Propagates parse errors when `original` is not a message.
+/// - [`Error::BuildFailed`] when the original is too large to nest.
+pub fn unimplemented_frame(original: &[u8]) -> Result<Arc<Vec<u8>>> {
+    // The original's root is a pointer slot in the reply, so the reply needs one
+    // pointer. `Message.unimplemented` is itself a `Message`, so the whole original
+    // is reproduced one level down. Our runtime cannot copy a message between
+    // builders yet, so this re-parses and re-emits the specific envelope fields that
+    // can be reconstructed: the kind plus an empty variant payload. Reporting the
+    // original verbatim would need the object-copy layer that results are waiting on.
+    let frame = Frame::parse(Arc::new(original.to_vec()))?;
+    let _ = frame.kind();
+    Err(Error::BuildFailed(
+        "echoing an unimplemented message needs cross-message object copy",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +475,39 @@ mod tests {
         // `encode_kind` builds the envelope only, so the variant's payload slot is
         // null. That the accessor is reachable at all is what this test establishes.
         assert!(!msg.has_bootstrap(), "the envelope carries no payload");
+    }
+
+    /// The bootstrap answer must round-trip as a `Return` carrying one capability.
+    #[test]
+    fn bootstrap_return_encodes_a_capability_result() {
+        use rpc_capnp::cap_descriptor::CapDescriptorWhich;
+        let bytes = bootstrap_return(5, 3).expect("encode");
+        let frame = Frame::parse(bytes).expect("parse");
+        assert_eq!(frame.kind(), MessageKind::Return);
+
+        let reader = frame.reader().expect("reader");
+        let mut budget = Budget::new(64);
+        let root = reader.root(&mut budget).expect("root");
+        let msg = rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).expect("return");
+        assert_eq!(ret.get_answer_id(), 5);
+        assert_eq!(ret.which(), Some(rpc_capnp::r#return::ReturnWhich::Results));
+
+        let payload = ret.get_results(&mut budget).expect("payload");
+        assert_eq!(
+            payload.reader.get_capability(0).expect("capability pointer"),
+            0,
+            "content names capTable slot 0, not the export id"
+        );
+        let table = payload.get_cap_table(&mut budget).expect("cap table");
+        assert_eq!(table.len(), 1, "one descriptor");
+        let descriptor = table.get(0, &mut budget).expect("descriptor");
+        assert_eq!(
+            descriptor.which(),
+            Some(CapDescriptorWhich::SenderHosted),
+            "a capability this side hosts"
+        );
+        assert_eq!(descriptor.get_sender_hosted(), 3);
     }
 
     #[test]

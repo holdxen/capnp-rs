@@ -16,6 +16,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod connection;
 pub mod loop_;
 pub mod tables;
 pub mod wire;

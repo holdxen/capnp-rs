@@ -297,6 +297,162 @@ impl AnswerTable {
     }
 }
 
+/// An id this side has handed to the peer for one of our own capabilities.
+pub type ExportId = u32;
+
+/// One entry in the export table.
+#[derive(Clone)]
+pub struct Export {
+    /// The capability the peer may call.
+    capability: Arc<dyn crate::Capability>,
+    /// How many references the peer currently holds.
+    refcount: u32,
+}
+
+impl core::fmt::Debug for Export {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Export")
+            .field("capability_id", &self.capability.id())
+            .field("refcount", &self.refcount)
+            .finish()
+    }
+}
+
+impl Export {
+    /// The capability this export names.
+    #[must_use]
+    pub fn capability(&self) -> &Arc<dyn crate::Capability> {
+        &self.capability
+    }
+
+    /// How many references the peer holds.
+    #[must_use]
+    pub fn refcount(&self) -> u32 {
+        self.refcount
+    }
+}
+
+/// Maps ids the peer uses back to this side's capabilities.
+///
+/// `CapDescriptor.senderHosted` carries one of these ids. An export exists from the
+/// moment a descriptor naming it is sent until the peer releases it: the capability
+/// must stay alive across that window even if the local sender drops its handle,
+/// because the peer can still call it.
+///
+/// Refcounts are per-export rather than per-capability: sending the same capability
+/// twice creates either one export with count 2 or two exports, and both are
+/// protocol-legal. Counting per export keeps release accounting exact either way.
+#[derive(Clone, Debug, Default)]
+pub struct ExportTable {
+    inner: Arc<Mutex<BTreeMap<ExportId, Export>>>,
+}
+
+impl ExportTable {
+    /// An empty table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Exports `capability`, returning the id to put in a `CapDescriptor`.
+    ///
+    /// The lowest free id is used, for the same reason the question table does: an
+    /// counter would grow without bound on a long-lived connection, and table length
+    /// should reflect what is actually live.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned or every id is taken.
+    pub fn export(&self, capability: Arc<dyn crate::Capability>) -> Result<ExportId> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("export table is poisoned"))?;
+        let mut candidate: ExportId = 0;
+        for &id in map.keys() {
+            if id == candidate {
+                candidate = id
+                    .checked_add(1)
+                    .ok_or(Error::BuildFailed("no export ids remain"))?;
+            } else if id > candidate {
+                break;
+            }
+        }
+        map.insert(
+            candidate,
+            Export {
+                capability,
+                refcount: 1,
+            },
+        );
+        Ok(candidate)
+    }
+
+    /// Looks an export up by id.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the lock is poisoned.
+    /// - [`Error::BuildFailed`] when the id is not exported. A peer calling an id
+    ///   this side never sent is a protocol violation, not a lookup miss.
+    pub fn get(&self, id: ExportId) -> Result<Arc<dyn crate::Capability>> {
+        let map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("export table is poisoned"))?;
+        map.get(&id)
+            .map(|e| e.capability.clone())
+            .ok_or(Error::BuildFailed("call to an unknown export id"))
+    }
+
+    /// Drops `count` references, returning the capability if the export is gone.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the lock is poisoned.
+    /// - [`Error::BuildFailed`] when `id` is unknown, or `count` exceeds the
+    ///   refcount. Over-releasing would free a capability the peer is still using.
+    pub fn release(&self, id: ExportId, count: u32) -> Result<Option<Arc<dyn crate::Capability>>> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("export table is poisoned"))?;
+        let Some(entry) = map.get_mut(&id) else {
+            return Err(Error::BuildFailed("release of an unknown export id"));
+        };
+        if count > entry.refcount {
+            return Err(Error::BuildFailed(
+                "release would drop an export below zero",
+            ));
+        }
+        entry.refcount -= count;
+        if entry.refcount == 0 {
+            // The peer is done with it, so the table stops holding the capability
+            // alive. Dropping it here may run the capability's destructor, which can
+            // happen on any thread that happens to be applying messages.
+            return Ok(map.remove(&id).map(|e| e.capability));
+        }
+        Ok(None)
+    }
+
+    /// Number of live exports.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn len(&self) -> Result<usize> {
+        let map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("export table is poisoned"))?;
+        Ok(map.len())
+    }
+
+    /// Whether no export is live.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn is_empty(&self) -> Result<bool> {
+        Ok(self.len()? == 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,10 +540,81 @@ mod tests {
         assert!(table.open(5).is_err());
     }
 
+    /// A capability that can be exported without doing anything.
+    struct Noop;
+
+    impl crate::Capability for Noop {
+        fn id(&self) -> u64 {
+            1
+        }
+
+        fn call(
+            &self,
+            _method: u16,
+            _params: crate::Params,
+        ) -> core::pin::Pin<
+            Box<dyn core::future::Future<Output = Result<crate::Results>> + Send + '_>,
+        > {
+            Box::pin(async { Err(Error::BuildFailed("noop")) })
+        }
+    }
+
+    #[test]
+    fn exports_get_the_lowest_free_id() {
+        let table = ExportTable::new();
+        let capability: Arc<dyn crate::Capability> = Arc::new(Noop);
+        assert_eq!(table.export(capability.clone()).unwrap(), 0);
+        assert_eq!(table.export(capability.clone()).unwrap(), 1);
+        assert_eq!(table.export(capability).unwrap(), 2);
+
+        // Dropping export 1 frees its id for the next export.
+        table.release(1, 1).unwrap();
+        assert_eq!(table.export(Arc::new(Noop)).unwrap(), 1);
+    }
+
+    #[test]
+    fn releasing_more_than_the_refcount_is_rejected() {
+        let table = ExportTable::new();
+        let id = table.export(Arc::new(Noop)).unwrap();
+        assert!(table.release(id, 2).is_err(), "refcount is 1");
+        // The failed release must not have changed anything.
+        assert_eq!(table.len().unwrap(), 1);
+        assert!(table.release(id, 1).unwrap().is_some());
+    }
+
+    #[test]
+    fn releasing_an_unknown_export_is_rejected() {
+        let table = ExportTable::new();
+        assert!(table.release(7, 1).is_err());
+    }
+
+    /// A call to an id the peer never received is a protocol violation.
+    #[test]
+    fn unknown_export_lookup_is_rejected() {
+        let table = ExportTable::new();
+        assert!(table.get(9).is_err());
+    }
+
+    /// The export keeps the capability alive even if the local handle is dropped.
+    #[test]
+    fn export_holds_the_capability() {
+        let table = ExportTable::new();
+        let capability: Arc<dyn crate::Capability> = Arc::new(Noop);
+        let weak = Arc::downgrade(&capability);
+        let id = table.export(capability).unwrap();
+        // The local strong reference is gone, but the table still holds one.
+        assert!(weak.upgrade().is_some());
+        assert_eq!(table.get(id).unwrap().id(), 1);
+        table.release(id, 1).unwrap();
+        // Now nothing holds it.
+        assert!(weak.upgrade().is_none());
+    }
+
     #[test]
     fn tables_are_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<QuestionTable>();
         assert_send_sync::<AnswerTable>();
+        assert_send_sync::<ExportTable>();
     }
 }
