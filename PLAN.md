@@ -1052,6 +1052,26 @@ RPC 层，从不进入 `capnp`。
    `value XOR default` 编码。修了掩码之后 `false` 就是 false，调用方可以保留结果里的
    capability 继续调用（`CA` 侧见 `capnp/tests/bool_defaults.rs`）。
 
+### 11.6.1 union 成员的 setter 不写判别式（已修）
+
+生成器为 union 字段生成的 `set_radius(..)` / `set_employer(..)` **只写值、不写判别式**。
+写出的是一个结构合法但含义错的消息：读回时判别式仍是上一次的值，于是 `Employer("Acme")`
+读成 `SelfEmployed`。
+
+既有的 union 测试只检查生成代码里**有** `which_raw` 与变体枚举，没有检查 setter 是否
+选了成员——「生成的代码形状对」和「生成的代码写入的字节对」是两个不同的断言。
+
+修法：`write_mutators` 接收 `(discriminant_offset, value)`，每个 setter 与 `init` 的表体
+开头先写判别式。有一处容易漏、我确实漏了：**有非零默认值的整型/浮点字段**走 `_masked`
+分支，最初把选择放进了另一个分支，于是带默认值的 union 字段仍不选成员。选择必须在
+分支之前。
+
+回归测试断言「选择出现在写值之前」，并且**验证过它真的会失败**——临时禁用修复后测试立
+刻报 `set_radius must select its union member`。一个从不失败的断言没有价值。
+
+找它的方式：写一个 addressbook 示例（struct list + 嵌套 struct + enum + union），跑起来
+断言读回等于写入。**生成器的缺陷只在真实使用里出现**，而不在「生成代码能编译」里。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是
