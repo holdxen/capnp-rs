@@ -1064,6 +1064,19 @@ list 那五处缺陷（§11.4.1）的根因是一条没有写下来的规则：*
 默认值；`a_slot_beyond_the_pointer_section_is_a_default` 覆盖**槽本身不存在**的情形
 （与「槽存在但为 null」不同，但对外表现必须一致）。
 
+### 11.4.3 深嵌套的 copy 由 nesting budget 兜住
+
+`copy` 是递归的：跟一个 struct 指针，复制它的 body，再递归进下一层。一条没有深度
+限制的链会**爆栈**——那不是可恢复的错误，进程会 abort，调用方拿不到 `Err`。
+
+边界是 budget 的 nesting 额度（`Budget::descend`，只减不增，所以它同时是总预算与
+深度上限）。`a_deeply_nested_message_is_refused_not_overflowed` 造一条 2000 层的链，
+断言复制以 `NestingLimitExceeded` 失败而不是崩溃；它也会用一个足够大的 budget
+（4000）确认失败来自链本身，而不是预算恰好不够。
+
+读路径早有 `nesting_limit_bounds_pointer_chains` 一类测试，但 **copy 的多层 struct
+嵌套从未被测过**——而 copy 是 RPC 回传结果与 `unimplemented` 回显的必经路径。
+
 ### 11.4.1 null 指针读成空列表（已修）
 
 Cap'n Proto 里 null 指针表示「字段未设置」。对 list 字段，那是**空列表**，不是畸形

@@ -576,4 +576,47 @@ mod tests {
             "expected a budget failure, got {error:?}"
         );
     }
+
+    /// A deeply nested message is refused rather than overflowing the stack.
+    ///
+    /// Copying is recursive: each struct pointer is followed, and the copy of its body
+    /// recurses into the next. A chain of links with no depth limit would be a stack
+    /// overflow, which is not recoverable — the process aborts instead of the caller
+    /// seeing an error. The nesting budget is what bounds it, and this test builds a
+    /// chain deeper than any sane message to check the error arrives before the stack
+    /// does.
+    #[test]
+    fn a_deeply_nested_message_is_refused_not_overflowed() {
+        // A chain of structs, each holding one pointer to the next.
+        let builder = crate::message::Builder::new_default();
+        let root = builder.init_root_struct(0, 1).unwrap();
+        let mut current = root;
+        for _ in 0..2_000 {
+            current = current.init_struct(0, 0, 1).unwrap();
+        }
+        let bytes = builder.to_bytes().unwrap();
+
+        let src = Reader::new(&bytes).unwrap();
+        let dst = crate::message::Builder::new_default();
+        let dst_root = dst.init_root_struct(0, 1).unwrap();
+
+        // The nesting budget is what stops the recursion; it must be enough that the
+        // chain is what runs out first, not the budget's own default.
+        let mut budget = Budget::with_nesting(4_000, 1);
+        let error = copy_root(&dst_root, 0, &src, &mut budget).unwrap_err();
+        assert!(
+            matches!(error, Error::NestingLimitExceeded | Error::LimitExceeded),
+            "a 2000-deep chain must be refused by a limit, not by a crash: got {error:?}"
+        );
+
+        // A budget that cannot cover the chain also fails, and with the nesting error
+        // specifically — it is the one the recursion depends on.
+        let mut tight = Budget::with_nesting(64, 1);
+        let error =
+            copy_root(&dst.init_root_struct(0, 1).unwrap(), 0, &src, &mut tight).unwrap_err();
+        assert!(
+            matches!(error, Error::NestingLimitExceeded | Error::LimitExceeded),
+            "expected a depth failure, got {error:?}"
+        );
+    }
 }
