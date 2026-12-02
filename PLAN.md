@@ -994,6 +994,21 @@ RPC 特有的，而是任何 schema 都会遇到：
    引用兄弟模块时两者叠加。现在拆成 `path_to`（产出模块表达式）与
    `list_module_path`（把 `<T>_list` 放在元素模块旁边）。
 
+### 11.10 `capnp-futures` 与 `Transport` 的分界
+
+两者都从 `AsyncRead` 分阶段读一条消息，framing 算术是同一套，但职责不同：
+
+| | `capnp-futures` | `capnp-rpc::Transport` |
+|---|---|---|
+| 依赖 runtime | 无，任何 executor | tokio |
+| 一次读多少 | 恰好一条消息，`read_exact` 只消费需要的字节 | 一次 `read` 可能含多帧，余量存在 `pending` |
+| 读写并发 | 不涉及 | `select!` 同时推进，否则 await 回调会死锁 |
+| 用途 | 嵌入式 / `no_std` 流式读写 | 带 capability 的连接 |
+
+分界的判据是「要不要管连接」：只管字节就用前者，要 capability 和调用就用后者。
+`capnp-futures` 全部 14 个测试可在 Miri 下跑（它不建 runtime），`Transport` 的测试
+不能——这是两者依赖不同的直接证据。
+
 ### 11.9 Miri 覆盖的边界
 
 `capnp` 整个在 Miri 下跑。`capnp-rpc` 里依赖 tokio runtime 的测试不行：Miri 构造不出

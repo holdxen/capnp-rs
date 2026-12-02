@@ -49,9 +49,9 @@ where
 
     // Total body words, checking against the caller's limit as we go so a hostile
     // segment table cannot make us allocate first and reject later.
+    // Segment 0's size shares the first word with the count, so the running total
+    // starts there and the loop adds the rest.
     let mut total_words = u64::from(u32::from_le_bytes(first[4..8].try_into().unwrap()));
-    let mut sizes = Vec::with_capacity(segment_count);
-    sizes.push(u32::from_le_bytes(first[4..8].try_into().unwrap()) as usize);
     for i in 0..segment_count - 1 {
         let start = i * 4;
         let raw = table_tail
@@ -63,7 +63,6 @@ where
         total_words = total_words
             .checked_add(u64::try_from(size).unwrap_or(u64::MAX))
             .ok_or(Error::Truncated)?;
-        sizes.push(size);
     }
     if usize::try_from(total_words).unwrap_or(usize::MAX) > word_limit {
         return Err(Error::LimitExceeded);
@@ -250,5 +249,42 @@ mod tests {
         fn assert_send<T: Send>(_: T) {}
         let read = futures_util::io::Cursor::new(sample_bytes());
         assert_send(read_message_bytes_future(read, 1024));
+    }
+
+    /// Two messages written back to back are read one at a time.
+    ///
+    /// This is the property that makes the crate usable on a stream: `read_exact`
+    /// consumes only the bytes a message needs, so the second message is still there
+    /// for the next call. It is also the difference from `capnp-rpc`'s transport, which
+    /// reads several frames per `read` and keeps the remainder itself — the arithmetic
+    /// is the same, the buffering policy is not.
+    #[test]
+    fn two_messages_are_read_one_at_a_time() {
+        let mut both = sample_bytes();
+        both.extend_from_slice(&sample_bytes());
+
+        // One source, read twice: the second read must see the second message rather
+        // than an empty stream.
+        let mut cursor = futures_util::io::Cursor::new(both);
+        let first = block_on(read_message_bytes(&mut cursor, 1024)).expect("first");
+        let second = block_on(read_message_bytes(&mut cursor, 1024)).expect("second");
+        assert_eq!(
+            first,
+            sample_bytes(),
+            "the first read stopped at the boundary"
+        );
+        assert_eq!(second, sample_bytes(), "the second message was still there");
+    }
+
+    /// A stream that ends between messages reports truncation, not an empty message.
+    #[test]
+    fn a_stream_that_ends_mid_message_is_truncated() {
+        let mut partial = sample_bytes();
+        partial.truncate(BYTES_PER_WORD);
+        let result = block_on(read_message_bytes(
+            futures_util::io::Cursor::new(partial),
+            1024,
+        ));
+        assert_eq!(result.unwrap_err(), Error::Truncated);
     }
 }
