@@ -1,0 +1,338 @@
+//! The mutable message arena.
+//!
+//! Holds segments behind a `RefCell` so that **multiple builder handles can write at
+//! the same time** without each holding a `&mut` to the message. Handles are plain
+//! `(segment, word)` indexes.
+//!
+//! ## Thread-safety, measured (decision D5)
+//!
+//! | type | `Send` | `Sync` |
+//! |---|---|---|
+//! | [`Arena`] | yes | **no** (`RefCell` never is) |
+//! | owning [`super::builder::Builder`] | yes | no |
+//! | borrowing handles | **no** | no |
+//!
+//! A builder handle borrows the arena, and `&Arena: Send` would require `Arena: Sync`.
+//! This asymmetry with the read side is inherent to mutable messages: writing needs
+//! exclusive access, so handles cannot roam across threads. G4 (handles are
+//! `Send + Sync`) therefore applies to the read side only.
+//!
+//! ## Borrow discipline
+//!
+//! Every write takes the `RefCell` borrow for the duration of that one write and
+//! releases it before returning. The one exception is [`Arena::bytes_mut`], which
+//! hands out a `RefMut<[u8]>` view of message memory; writing anything else while
+//! that view is alive panics with `already borrowed`.
+
+use core::cell::RefCell;
+
+use super::word::{Allocator, Segment, Word};
+use crate::error::{Error, Result};
+use crate::wire::BYTES_PER_WORD;
+
+/// Owns the message's segments and hands out word-addressed writes.
+pub struct Arena<A: Allocator = super::word::HeapAllocator> {
+    segments: RefCell<Vec<Segment>>,
+    allocator: RefCell<A>,
+}
+
+impl<A: Allocator> core::fmt::Debug for Arena<A> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Arena")
+            .field("segment_count", &self.segment_count())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<A: Allocator> Arena<A> {
+    /// A message with no segments yet.
+    pub fn new(allocator: A) -> Self {
+        Self {
+            segments: RefCell::new(Vec::new()),
+            allocator: RefCell::new(allocator),
+        }
+    }
+
+    /// Number of segments allocated so far.
+    #[must_use]
+    pub fn segment_count(&self) -> usize {
+        self.segments.borrow().len()
+    }
+
+    /// Words in segment `id`, or `None` when the segment does not exist.
+    #[must_use]
+    pub fn segment_len(&self, id: usize) -> Option<usize> {
+        self.segments.borrow().get(id).map(Segment::len)
+    }
+
+    /// Ensures segment `id` exists with at least `words` words.
+    ///
+    /// # Errors
+    /// [`Error::BadSegment`] when a gap would be created (segments are contiguous),
+    /// or the allocator's own error.
+    pub fn ensure_segment(&self, id: usize, words: usize) -> Result<()> {
+        let existing = self.segments.borrow().get(id).map(Segment::len);
+        if let Some(len) = existing {
+            if len >= words {
+                return Ok(());
+            }
+            self.segments.borrow_mut()[id].grow_to(words);
+            return Ok(());
+        }
+        // Segments must be created in order: a message's segment table is dense.
+        if id != self.segment_count() {
+            return Err(Error::BadSegment(u32::try_from(id).unwrap_or(u32::MAX)));
+        }
+        let mut seg = self.allocator.borrow_mut().allocate_segment(words)?;
+        seg.grow_to(words);
+        self.segments.borrow_mut().push(seg);
+        Ok(())
+    }
+
+    /// Appends a new segment of at least `words` words, returning its id.
+    ///
+    /// # Errors
+    /// Propagates the allocator's error.
+    pub fn add_segment(&self, words: usize) -> Result<usize> {
+        let id = self.segment_count();
+        let mut seg = self.allocator.borrow_mut().allocate_segment(words)?;
+        seg.grow_to(words);
+        self.segments.borrow_mut().push(seg);
+        Ok(id)
+    }
+
+    /// Reads a 64-bit word.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the word does not exist.
+    pub fn read_word(&self, segment_id: usize, word_index: usize) -> Result<u64> {
+        let segments = self.segments.borrow();
+        let segment = segments
+            .get(segment_id)
+            .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
+        let word = segment.words().get(word_index).ok_or(Error::OutOfBounds)?;
+        let bytes: [u8; 8] = *word.as_bytes();
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    /// Writes a 64-bit word.
+    ///
+    /// # Errors
+    /// [`Error::BadSegment`] when the segment is missing.
+    pub fn write_word(&self, segment_id: usize, word_index: usize, value: u64) -> Result<()> {
+        let mut segments = self.segments.borrow_mut();
+        let segment = segments
+            .get_mut(segment_id)
+            .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
+        segment.grow_to(word_index.checked_add(1).ok_or(Error::OutOfBounds)?);
+        segment.words_mut()[word_index] = Word::new(value.to_le_bytes());
+        Ok(())
+    }
+
+    /// Writes `bytes` at the start of `word_index`, zero-filling the rest of the word.
+    ///
+    /// # Errors
+    /// [`Error::BadSegment`], or [`Error::OutOfBounds`] when the bytes do not fit in
+    /// one word.
+    pub fn write_bytes_in_word(
+        &self,
+        segment_id: usize,
+        word_index: usize,
+        bytes: &[u8],
+    ) -> Result<()> {
+        if bytes.len() > BYTES_PER_WORD {
+            return Err(Error::OutOfBounds);
+        }
+        let mut segments = self.segments.borrow_mut();
+        let segment = segments
+            .get_mut(segment_id)
+            .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
+        segment.grow_to(word_index.checked_add(1).ok_or(Error::OutOfBounds)?);
+        let word = &mut segment.words_mut()[word_index];
+        let dst = word.as_bytes_mut();
+        dst.fill(0);
+        dst[..bytes.len()].copy_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Writes `bytes` starting at `word_index`, spanning as many words as needed.
+    ///
+    /// Bytes are laid out little-endian, word by word, matching the wire format. This
+    /// is the safe replacement for handing out a `&mut [u8]` view: the caller passes
+    /// the bytes and the arena does the placement, so no borrow outlives the call.
+    ///
+    /// # Errors
+    /// [`Error::BadSegment`], or [`Error::OutOfBounds`] when the span exceeds the
+    /// segment.
+    pub fn write_bytes(&self, segment_id: usize, word_index: usize, bytes: &[u8]) -> Result<()> {
+        let needed_words = bytes.len().div_ceil(BYTES_PER_WORD);
+        let end = word_index
+            .checked_add(needed_words)
+            .ok_or(Error::OutOfBounds)?;
+        let mut segments = self.segments.borrow_mut();
+        let segment = segments
+            .get_mut(segment_id)
+            .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
+        if end > segment.len() {
+            return Err(Error::OutOfBounds);
+        }
+        for (i, chunk) in bytes.chunks(BYTES_PER_WORD).enumerate() {
+            let word = &mut segment.words_mut()[word_index + i];
+            word.write_prefix(chunk).ok_or(Error::OutOfBounds)?;
+        }
+        Ok(())
+    }
+
+    /// Reads `len` bytes starting at `word_index`.
+    ///
+    /// # Errors
+    /// [`Error::BadSegment`], or [`Error::OutOfBounds`] when the span exceeds the
+    /// segment.
+    pub fn read_bytes(&self, segment_id: usize, word_index: usize, len: usize) -> Result<Vec<u8>> {
+        let needed_words = len.div_ceil(BYTES_PER_WORD);
+        let end = word_index
+            .checked_add(needed_words)
+            .ok_or(Error::OutOfBounds)?;
+        let segments = self.segments.borrow();
+        let segment = segments
+            .get(segment_id)
+            .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
+        if end > segment.len() {
+            return Err(Error::OutOfBounds);
+        }
+        let mut out = Vec::with_capacity(needed_words * BYTES_PER_WORD);
+        for i in 0..needed_words {
+            out.extend_from_slice(segment.words()[word_index + i].as_bytes());
+        }
+        out.truncate(len);
+        Ok(out)
+    }
+
+    /// Highest word index that has not been handed out yet in `segment_id`.
+    ///
+    /// The arena does not track allocation pointers the way upstream's arena does;
+    /// instead each segment's *used* length is its live high-water mark. Callers that
+    /// need a stable "next free word" should treat the segment length as that mark.
+    ///
+    /// # Errors
+    /// [`Error::BadSegment`] when the segment does not exist.
+    pub fn next_free_word(&self, segment_id: usize) -> Result<usize> {
+        self.segment_len(segment_id)
+            .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))
+    }
+
+    /// Writes `bytes` at an explicit byte offset.
+    ///
+    /// # Errors
+    /// [`Error::BadSegment`], or [`Error::OutOfBounds`] when the span exceeds the
+    /// segment.
+    pub fn write_bytes_at(
+        &self,
+        segment_id: usize,
+        byte_offset: usize,
+        bytes: &[u8],
+    ) -> Result<()> {
+        if !byte_offset.is_multiple_of(BYTES_PER_WORD) && bytes.len() > BYTES_PER_WORD {
+            return Err(Error::OutOfBounds);
+        }
+        let mut segments = self.segments.borrow_mut();
+        let segment = segments
+            .get_mut(segment_id)
+            .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
+        // Byte offsets resolve to (word, offset-in-word); a write may straddle words.
+        let mut written = 0;
+        let mut offset = byte_offset;
+        while written < bytes.len() {
+            let word_index = offset / BYTES_PER_WORD;
+            let in_word = offset % BYTES_PER_WORD;
+            if word_index >= segment.len() {
+                return Err(Error::OutOfBounds);
+            }
+            let take = (BYTES_PER_WORD - in_word).min(bytes.len() - written);
+            let word = &mut segment.words_mut()[word_index];
+            word.as_bytes_mut()[in_word..in_word + take]
+                .copy_from_slice(&bytes[written..written + take]);
+            written += take;
+            offset += take;
+        }
+        Ok(())
+    }
+
+    /// The segments, for serialization.
+    #[must_use]
+    pub fn segments(&self) -> core::cell::Ref<'_, Vec<Segment>> {
+        self.segments.borrow()
+    }
+
+    /// Returns the allocator, after moving all segments out.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<Segment>, A) {
+        (self.segments.into_inner(), self.allocator.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::word::HeapAllocator;
+
+    #[test]
+    fn allocates_segments_in_order() {
+        let arena = Arena::new(HeapAllocator);
+        assert_eq!(arena.segment_count(), 0);
+        let id0 = arena.add_segment(4).unwrap();
+        let id1 = arena.add_segment(2).unwrap();
+        assert_eq!((id0, id1), (0, 1));
+        assert_eq!(arena.segment_len(0), Some(4));
+        assert_eq!(arena.segment_len(1), Some(2));
+    }
+
+    #[test]
+    fn out_of_order_segment_is_rejected() {
+        let arena = Arena::new(HeapAllocator);
+        arena.add_segment(1).unwrap();
+        // Segment 5 cannot be created while only segment 0 exists.
+        assert!(arena.ensure_segment(5, 1).is_err());
+    }
+
+    #[test]
+    fn word_roundtrip() {
+        let arena = Arena::new(HeapAllocator);
+        arena.add_segment(2).unwrap();
+        arena.write_word(0, 1, 0x0102_0304_0506_0708).unwrap();
+        assert_eq!(arena.read_word(0, 1).unwrap(), 0x0102_0304_0506_0708);
+    }
+
+    #[test]
+    fn missing_segment_is_an_error() {
+        let arena = Arena::new(HeapAllocator);
+        assert!(arena.read_word(3, 0).is_err());
+        assert!(arena.write_word(3, 0, 1).is_err());
+    }
+
+    #[test]
+    fn byte_writes_span_words() {
+        let arena = Arena::new(HeapAllocator);
+        arena.add_segment(2).unwrap();
+        // 10 bytes occupy two words; the tail of each word is zero-filled.
+        arena.write_bytes(0, 0, b"0123456789").unwrap();
+        assert_eq!(arena.read_bytes(0, 0, 10).unwrap(), b"0123456789");
+        assert_eq!(
+            arena.read_word(0, 0).unwrap(),
+            u64::from_le_bytes(*b"01234567")
+        );
+        // Bytes 8 and 9 ("8" and "9") land in word 1; the rest of that word is zero.
+        assert_eq!(
+            arena.read_word(0, 1).unwrap(),
+            u64::from_le_bytes(*b"89\0\0\0\0\0\0")
+        );
+    }
+
+    #[test]
+    fn byte_write_requires_room() {
+        let arena = Arena::new(HeapAllocator);
+        arena.add_segment(1).unwrap();
+        assert!(arena.write_bytes(0, 0, b"012345678").is_err());
+        assert!(arena.read_bytes(0, 0, 9).is_err());
+    }
+}

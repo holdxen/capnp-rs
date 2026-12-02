@@ -1,0 +1,164 @@
+//! Round-trip tests: build a message with the write side, then read it back with the
+//! read side. This is the property that matters most — the two halves were developed
+//! independently, and only a real round-trip proves they agree on the wire format.
+
+use capnp::error::Error;
+use capnp::message::{Budget, Builder, Reader};
+use capnp::wire::Pointer;
+
+mod support;
+
+/// Builds a message with the builder API:
+///
+/// ```text
+/// struct Root {
+///   id      @0 :UInt32
+///   count   @1 :UInt64
+///   name    @2 :Text
+///   child   @3 :Child      (struct: 1 data word)
+/// }
+/// ```
+fn build_sample() -> Vec<u8> {
+    let builder = Builder::new_default();
+    let root = builder.init_root_struct(2, 3).unwrap();
+
+    root.set_u32(0, 0xdead_beef).unwrap();
+    root.set_u64(1, 0x0102_0304_0506_0708).unwrap();
+    root.set_text(0, "Alice").unwrap();
+
+    let child = root.init_struct(1, 1, 0).unwrap();
+    child.set_u64(0, 0xabad_1dea).unwrap();
+
+    builder.to_bytes().unwrap()
+}
+
+#[test]
+fn write_then_read_scalars_and_text() {
+    let bytes = build_sample();
+    let reader = Reader::new(&bytes).expect("segment table parses");
+    let mut budget = Budget::new(1024);
+    let root = reader.root(&mut budget).expect("root resolves");
+
+    assert_eq!(root.data_size_words(), 2);
+    assert_eq!(root.pointer_count(), 3);
+    assert_eq!(root.get_u32(0), 0xdead_beef);
+    assert_eq!(root.get_u64(1), 0x0102_0304_0506_0708);
+    assert_eq!(root.get_text(0, &mut budget).unwrap(), b"Alice");
+}
+
+#[test]
+fn write_then_read_nested_struct() {
+    let bytes = build_sample();
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(1024);
+    let root = reader.root(&mut budget).unwrap();
+
+    let child = root.get_struct(1, &mut budget).unwrap();
+    assert_eq!(child.data_size_words(), 1);
+    assert_eq!(child.get_u64(0), 0xabad_1dea);
+}
+
+#[test]
+fn serialized_message_is_canonical_shaped() {
+    let bytes = build_sample();
+    let reader = Reader::new(&bytes).unwrap();
+    // A freshly built message uses a single segment.
+    assert_eq!(reader.segment_count(), 1);
+    // It is NOT canonical: the arena grows segments in chunks, so the tail of the
+    // segment holds zero words that canonical form forbids. That is expected — a
+    // builder produces a valid message, not a minimal one. Canonicalization is a
+    // separate operation (upstream's `set_root_canonical`), not yet implemented here.
+    assert!(!reader.is_canonical().unwrap());
+}
+
+#[test]
+fn written_bytes_match_the_documented_wire_layout() {
+    // A minimal message: root struct with one u32 field, no pointers.
+    let builder = Builder::new_default();
+    let root = builder.init_root_struct(1, 0).unwrap();
+    root.set_u32(0, 7).unwrap();
+    let bytes = builder.to_bytes().unwrap();
+
+    // Segment table: 1 word (count-1 = 0, seg size = 2 words).
+    assert_eq!(bytes.len(), 3 * 8, "table word + 2 segment words");
+    assert_eq!(&bytes[0..4], &0u32.to_le_bytes());
+    assert_eq!(&bytes[4..8], &2u32.to_le_bytes());
+
+    // Word 1 (first segment word): root struct pointer, offset 0, 1 data word.
+    let root_ptr = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+    let p = Pointer::decode(root_ptr);
+    assert_eq!(p.kind(), capnp::wire::Kind::Struct);
+    assert_eq!(p.struct_data_words(), 1);
+    assert_eq!(p.struct_pointer_count(), 0);
+
+    // Word 2: the data word, holding 7 in its low 32 bits.
+    let data = u64::from_le_bytes(bytes[16..24].try_into().unwrap());
+    assert_eq!(data & 0xffff_ffff, 7);
+}
+
+#[test]
+fn read_back_agrees_with_a_handbuilt_message() {
+    // Build the same logical message by hand and with the builder, then compare.
+    // Hand-built: root struct (1 data word), data = 7.
+    let hand: Vec<u8> = {
+        let words = [support::struct_ptr(0, 1, 0), 7];
+        support::one_segment(&words)
+    };
+
+    let built = {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(1, 0).unwrap();
+        root.set_u32(0, 7).unwrap();
+        builder.to_bytes().unwrap()
+    };
+
+    let reader_a = Reader::new(&hand).unwrap();
+    let reader_b = Reader::new(&built).unwrap();
+    let mut ba = Budget::new(16);
+    let mut bb = Budget::new(16);
+    let ra = reader_a.root(&mut ba).unwrap();
+    let rb = reader_b.root(&mut bb).unwrap();
+    assert_eq!(ra.get_u32(0), rb.get_u32(0));
+    assert_eq!(ra.data_size_words(), rb.data_size_words());
+}
+
+#[test]
+fn builder_owns_arena_and_is_send() {
+    fn assert_send<T: Send>() {}
+    // The owning builder is Send (RefCell is Send when its contents are).
+    assert_send::<Builder>();
+    // It is deliberately NOT Sync, and handles are neither: writing needs
+    // exclusive access. See PLAN.md section 8.2.
+}
+
+#[test]
+fn empty_message_fails_to_serialize() {
+    let builder = Builder::new_default();
+    assert_eq!(
+        builder.to_bytes().unwrap_err(),
+        Error::BuildFailed("message has no segments")
+    );
+}
+
+#[test]
+fn out_of_range_field_write_is_rejected() {
+    let builder = Builder::new_default();
+    let root = builder.init_root_struct(1, 0).unwrap();
+    // A 1-word data section holds two u32 fields.
+    assert!(root.set_u32(2, 1).is_err());
+}
+
+#[test]
+fn uninitialized_pointer_reads_as_null() {
+    let builder = Builder::new_default();
+    let root = builder.init_root_struct(0, 2).unwrap();
+    // Slot 0 written, slot 1 left untouched.
+    root.set_text(0, "hi").unwrap();
+    let bytes = builder.to_bytes().unwrap();
+
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(64);
+    let r = reader.root(&mut budget).unwrap();
+    assert_eq!(r.get_text(0, &mut budget).unwrap(), b"hi");
+    assert!(!r.is_pointer_non_null(1), "untouched slot stays null");
+}

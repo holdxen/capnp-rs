@@ -1,0 +1,150 @@
+//! The message builder and its serialized output.
+//!
+//! Owning the arena makes [`Builder`] itself `Send` (a `RefCell` is `Send` when its
+//! contents are), though never `Sync`. Handles borrowed from it are neither, as
+//! documented in [`super::struct_builder`].
+
+use super::arena::Arena;
+use super::struct_builder::StructBuilder;
+use super::word::{Allocator, HeapAllocator, Segment};
+use crate::error::{Error, Result};
+use crate::wire::{BYTES_PER_WORD, Kind};
+
+/// A message under construction.
+#[derive(Debug)]
+pub struct Builder<A: Allocator = HeapAllocator> {
+    arena: Arena<A>,
+}
+
+impl<A: Allocator> Builder<A> {
+    /// A message whose first segment is allocated on demand.
+    pub fn new(allocator: A) -> Self {
+        Self {
+            arena: Arena::new(allocator),
+        }
+    }
+
+    /// The arena, for handle construction.
+    pub fn arena(&self) -> &Arena<A> {
+        &self.arena
+    }
+
+    /// Number of segments.
+    #[must_use]
+    pub fn segment_count(&self) -> usize {
+        self.arena.segment_count()
+    }
+
+    /// Allocates the root pointer word if the message is still empty, then returns a
+    /// handle to the root struct.
+    ///
+    /// # Errors
+    /// Propagates allocation errors.
+    pub fn init_root_struct(
+        &self,
+        data_words: usize,
+        pointer_count: usize,
+    ) -> Result<StructBuilder<'_, A>> {
+        // Segment 0 must exist and start with the root pointer word.
+        if self.arena.segment_count() == 0 {
+            self.arena.add_segment(1)?;
+        }
+        let body_words = data_words
+            .checked_add(pointer_count)
+            .ok_or(Error::OutOfBounds)?;
+        let body_start = 1; // word 0 is the root pointer
+        self.arena.ensure_segment(0, body_start + body_words)?;
+
+        // Root pointer: struct at word 1.
+        let upper = u32::try_from(data_words).map_err(|_| Error::OutOfBounds)?
+            | (u32::try_from(pointer_count).map_err(|_| Error::OutOfBounds)? << 16);
+        // Signed offset is relative to the word after the pointer: 1 - (0 + 1) = 0.
+        let offset = i32::try_from(body_start).map_err(|_| Error::OutOfBounds)? - 1;
+        let lower = (offset << 2).cast_unsigned() | (Kind::Struct as u32);
+        let word = u64::from(lower) | (u64::from(upper) << 32);
+        self.arena.write_word(0, 0, word)?;
+
+        Ok(StructBuilder::new(
+            &self.arena,
+            0,
+            body_start,
+            data_words,
+            pointer_count,
+        ))
+    }
+
+    /// The message as a flat byte buffer, including the segment table.
+    ///
+    /// # Errors
+    /// When the message has no segments there is nothing to serialize.
+    pub fn to_flat_bytes(&self) -> Result<Vec<u8>> {
+        if self.arena.segment_count() == 0 {
+            return Err(Error::BuildFailed("message has no segments"));
+        }
+        let segments = self.arena.segments();
+        let seg_count = segments.len();
+
+        // Table: 4-byte count-1, then one 4-byte word count per segment. The whole
+        // table is padded to a word boundary.
+        let table_words = (1 + seg_count).div_ceil(2).max(1);
+        let mut out = Vec::new();
+        let mut table = vec![0u8; table_words * BYTES_PER_WORD];
+
+        let count_bytes = u32::try_from(seg_count - 1)
+            .map_err(|_| Error::BuildFailed("too many segments"))?
+            .to_le_bytes();
+        table[..4].copy_from_slice(&count_bytes);
+        // Segment 0's size goes in bytes 4..8; the rest follow as packed 4-byte entries.
+        let mut entry = 4;
+        for segment in segments.iter() {
+            let bytes = u32::try_from(segment.len())
+                .map_err(|_| Error::BuildFailed("segment too large"))?
+                .to_le_bytes();
+            if entry + 4 > table.len() {
+                return Err(Error::BuildFailed("segment table overflow"));
+            }
+            table[entry..entry + 4].copy_from_slice(&bytes);
+            entry += 4;
+        }
+        out.extend_from_slice(&table);
+
+        // Segment bodies.
+        for segment in segments.iter() {
+            for word in segment.words() {
+                out.extend_from_slice(word.as_bytes());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Serialized size in words, including the segment table.
+    #[must_use]
+    pub fn size_in_words(&self) -> usize {
+        let segments = self.arena.segments();
+        let body: usize = segments.iter().map(Segment::len).sum();
+        let table = (1 + segments.len()).div_ceil(2).max(1);
+        body + table
+    }
+
+    /// Returns the segments and allocator, consuming the builder.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<Segment>, A) {
+        self.arena.into_parts()
+    }
+}
+
+impl Builder<HeapAllocator> {
+    /// A message using the heap allocator.
+    #[must_use]
+    pub fn new_default() -> Self {
+        Self::new(HeapAllocator)
+    }
+
+    /// The message's bytes.
+    ///
+    /// # Errors
+    /// When the message has no segments.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        self.to_flat_bytes()
+    }
+}

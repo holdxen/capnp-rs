@@ -15,7 +15,7 @@
 | G1 | **全 safe Rust**：`unsafe_code = "forbid"`，无裸指针 | workspace lint + CI 中 `cargo geiger` 输出为 0 |
 | G2 | **无锁** | 源码中 `Mutex`/`RwLock` 出现次数 = 0 |
 | G3 | **无 atomic** | 源码中 `Atomic*` 出现次数 = 0 |
-| G4 | **读写句柄 `Send + Sync`** | 编译期 `assert_send_sync::<T>()` 断言覆盖全部公开句柄 |
+| G4 | **读侧句柄 `Send + Sync`**（写侧句柄不可能，见 §8.2） | 编译期 `assert_send_sync::<T>()` 覆盖全部读侧公开句柄 |
 | G5 | **一条消息可被任意多线程并发只读** | 多线程共享读测试 |
 | G6 | **零拷贝读取**（struct/text/data/list/capability） | 读 text 不分配，`&[u8]` 直接来自 segment |
 | G7 | **wire 格式与上游完全互通** | 双向交叉测试：上游写 → 我们读；我们写 → 上游读 |
@@ -444,55 +444,142 @@ list 的 `element_count` 都是错的（等于字数）。此前的测试没能�
 
 ## 8. P4 — 写入路径
 
+> **状态（2026-12-02）：基础部分完成（标量、结构体、文本）。**
+
 ### 8.1 范围
 
-| 组件 | 上游 | 难点 |
+| 组件 | 上游 | 状态 |
 |---|---|---|
-| Allocator trait | `message.rs:428`（`unsafe trait`） | 必须改成 safe trait |
-| `HeapAllocator` | `message.rs:736` | — |
-| `ScratchSpaceHeapAllocator` / `SingleSegmentAllocator` | 各约 40 行 | 借用生命周期 |
-| Builder arena | `private/arena.rs:295` | **核心难点** |
-| struct/list/text builder | `layout.rs` 写侧约 1,800 行 | 别名 |
-| 序列化写出 | `serialize.rs` 写侧 | — |
-| canonicalize | `layout/canonical.rs`（上游已 safe） | 可直接借鉴 |
+| `Allocator` trait（safe 化，D6） | `message.rs:428`（`unsafe trait`） | ✅ `message/word.rs` |
+| `Word` / `Segment`（对齐与零初始化保证） | `lib.rs:Word` | ✅ |
+| arena（段管理、字节读写） | `private/arena.rs` | ✅ `message/arena.rs` |
+| struct builder（标量 / 嵌套 / 文本） | `layout.rs` 写侧 | ✅ `message/struct_builder.rs` |
+| 序列化输出（段表 + 体） | `serialize.rs` 写侧 | ✅ `Builder::to_bytes` |
+| list builder / capability / canonicalize | — | ⬜ 后续 |
+| `ScratchSpaceHeapAllocator` / `SingleSegmentAllocator` | 各约 40 行 | ⬜ 后续 |
+
+**端到端验证**：`tests/roundtrip.rs` 用写侧构造消息、读侧解析回来，9 个测试覆盖
+标量、嵌套结构体、文本、空槽位、越界拒绝、段表字节布局比对。
 
 ### 8.2 D5 决策：builder 架构
 
-这是整个项目**第二个关键技术决策**。
+> **状态：已定稿，采用选项 C（索引 arena + `RefCell`）。以下 Send/Sync 矩阵为实测。**
 
-**选项 C（推荐）：索引 arena + `RefCell` + 单点 unsafe**
+| 类型 | `Send` | `Sync` | 原因 |
+|---|---|---|---|
+| `Arena { RefCell<...> }` | ✅ | ❌ | `RefCell<T>: Send` iff `T: Send`；它永远不是 `Sync` |
+| 拥有 arena 的 `Builder` | ✅ | ❌ | 整体移动没问题 |
+| 借用 arena 的句柄（`StructBuilder`） | ❌ | ❌ | `&Arena: Send` 要求 `Arena: Sync` |
+
+**结论：写侧的 `Send`/`Sync` 与读侧本质不同。** 写入需要独占访问，句柄必然绑定于
+单一所有者。**G4（句柄 `Send + Sync`）只适用于读侧**，计划书 §1.1 的措辞据此限定。
+
+**多句柄共存已验证**（选项 C 的核心诉求）：
+
+```
+parent + 2 children 同时存活并各自写入 → (parent=43, a=100, b=200)
+```
+
+**借用边界**：写侧不返回 `&mut [u8]`。`RefCell` 的逐次借用意味着「持有切片视图时写同一
+arena 会 panic」，因此改成 `write_bytes` / `read_bytes` 这类**传入字节**的接口，借用
+不跨越调用边界。这也是零 `unsafe` 的关键：不交出消息内部的裸借用。
+
+### 8.3 D6 决策：Allocator trait
+
+> **状态：已定稿并实现。**
+
+上游 `Allocator` 是 `unsafe trait`，返回 `NonNull<u8>`，附带三条前置条件（零初始化、
+有效直到释放、8 字节对齐）。安全版把条件变成类型保证：
 
 ```rust
-pub struct Arena {
-    segments: RefCell<Vec<Vec<Word>>>,   // 段在 RefCell 后面
-    caps: RefCell<CapTable>,
+pub trait Allocator {                        // 安全 trait，非 unsafe
+    fn allocate_segment(&mut self, min_words: usize) -> Result<Segment>;
 }
-pub struct StructBuilder<'a> {
+pub struct Segment { words: Vec<Word> }
+```
+
+`Vec<Word>` 天然满足三条：
+1. 零初始化 —— `vec![Word::ZERO; n]`
+2. 生命期 —— 所有权在 `Segment`
+3. 8 字节对齐 —— `#[repr(C, align(8))] struct Word`
+
+**收益**：自定义分配器在类型层面无法违反不变量。测试
+`words_in_a_vec_are_contiguous_and_aligned` 固化「相邻字恰好相隔 8 字节」这一 wire
+格式前提。
+
+### 8.2 D5 决策：builder 架构
+
+> **状态：已定稿，采用选项 C（索引 arena + `RefCell`）。以下 Send/Sync 矩阵为实测结果。**
+
+**实测矩阵**（`/tmp/d5_probe`，`#![forbid(unsafe_code)]`）：
+
+| 类型 | `Send` | `Sync` | 原因 |
+|---|---|---|---|
+| `Arena { RefCell<...> }` | ✅ | ❌ | `RefCell<T>: Send` iff `T: Send`；永远 `!Sync` |
+| **拥有 arena 的 `Builder`** | ✅ | ❌ | 整体移动没问题 |
+| **借用 arena 的句柄**（`StructBuilder` 等） | ❌ | ❌ | `&Arena: Send` 要求 `Arena: Sync`，而它不成立 |
+
+**结论：写侧的 `Send`/`Sync` 与读侧不同。** 这不是缺陷，而是可变消息的本质：
+写入需要独占访问，所以句柄必然绑定于单一所有者。上游的 `Builder` 也是这样
+（它的 `unsafe impl Sync` 仅对 `BuilderArenaImpl`，而句柄持裸指针同样 `!Send`）。
+**G4（句柄 Send + Sync）只适用于读侧句柄**，计划书 §1.1 的措辞需要相应限定。
+
+**多句柄共存已验证可行**（选项 C 的核心诉求）：
+
+```
+parent + 2 children 同时存活并各自写入 → coexist: (43, 100, 200)
+```
+
+**借用摩擦边界**（唯一需要用户注意的行为）：持有 `RefMut<[u8]>`（如 text 视图）
+的同时写入同一 arena 会 panic `already borrowed`。实测确认：
+
+```
+write while text guard alive: PANIC（借用冲突）
+after drop: OK
+```
+
+`RefCell` 的处方式行为与 mp5 相同，可接受：文档要说明「不要跨写操作持有切片视图」。
+
+架构：
+
+```rust
+pub struct Builder {                       // 拥有 arena
+    arena: Arena,                          // Arena { segments: RefCell<Vec<Segment>> }
+}
+pub struct StructBuilder<'a> {             // 借用 arena，Copy，纯索引
     arena: &'a Arena,
     segment: u32,
-    word: usize,          // 纯索引，Copy
-    data_size: u16,
-    ptr_count: u16,
-}
-impl StructBuilder<'_> {
-    pub fn set_u32(&self, field: usize, value: u32) -> Result<()> {
-        let mut segs = self.arena.segments.borrow_mut();
-        // 借出 &mut [u8]，写入，释放
-    }
+    word: usize,
+    data_words: u16,
+    pointer_count: u16,
 }
 ```
 
-优点：`StructBuilder` 可 `Copy`、可多份同时存在（解决别名），`unsafe` 为 0。
-代价：**无法返回 `&'a mut [u8]`/`&'a [u8]` 指向消息内部**。`text::Builder::as_bytes_mut()` 只能返回 `Ref<'_, mut [u8]>` 或要求 copy。
+代价（与初稿一致，已实测确认）：**无法返回 `&'a mut [u8]`**。`text::Builder` 的
+可写视图只能给 `RefMut<'_, [u8]>`。上游的 `as_bytes_mut(self) -> &'a mut [u8]`
+在安全前提下不可能实现。
 
-用户可见影响：上游 `text::Builder::as_bytes_mut(self) -> &'a mut [u8]` 变成
-`fn bytes_mut(&self) -> RefMut<'_, [u8]>`。大多数调用方（`push_str`、`len`、`to_str`）不受影响，只有需要长期持有切片的代码受影响。
+### 8.3 D6 决策：Allocator trait
 
-**选项 D（备选）：visitor 式写入（每次从 root 导航）**
+> **状态：已定稿。**
 
-零 unsafe 且保留 `&mut` 视图，但 API 大幅改变（没有持久句柄），生成代码要重写。**不建议**，除非发现选项 C 的借用检查在某些场景不可接受。
+上游 `Allocator` 是 `unsafe trait`，因为返回 `NonNull<u8>` 并要求零初始化、对齐、
+生命周期由 arena 管。安全版改为返回**段缓冲**，把「正确初始化」变成类型保证：
 
-### 8.3 D6 决策：错配的 Allocator trait
+```rust
+pub trait Allocator {
+    /// Returns a zeroed segment of at least `min_words` words.
+    fn allocate_segment(&mut self, min_words: usize) -> Result<Segment>;
+}
+pub struct Segment { words: Vec<Word> }      // 零初始化由 Vec 的构造保证
+```
+
+`Vec<Word>` 天然满足三条要求：
+1. 零初始化 —— `vec![Word::zero(); n]`
+2. 有效直到释放 —— 所有权在 `Segment`，随 arena 存活
+3. 8 字节对齐 —— `#[repr(C, align(8))] struct Word`
+
+因此**不需要 `unsafe trait`**，自定义分配器也无法违反不变量。这是 D6 的核心收益。
 
 上游 `Allocator` 是 `unsafe trait`，因为返回 `NonNull<u8>`。safe 版必须改成返回"段句柄"：
 

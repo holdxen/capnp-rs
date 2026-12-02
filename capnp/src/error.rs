@@ -22,6 +22,8 @@ pub enum Error {
     NotAList,
     /// The traversal exceeded the configured nesting limit.
     NestingLimitExceeded,
+    /// A builder operation could not be completed.
+    BuildFailed(&'static str),
     /// The traversal budget was exhausted.
     LimitExceeded,
 }
@@ -37,6 +39,7 @@ impl fmt::Display for Error {
             Self::NotAText => f.write_str("expected a text pointer"),
             Self::NotAList => f.write_str("expected a list pointer"),
             Self::NestingLimitExceeded => f.write_str("nesting limit exceeded"),
+            Self::BuildFailed(what) => write!(f, "build failed: {what}"),
             Self::LimitExceeded => f.write_str("traversal limit exceeded"),
         }
     }
