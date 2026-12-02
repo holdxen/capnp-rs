@@ -32,11 +32,15 @@ use capnp::wire::BYTES_PER_WORD;
 
 use crate::connection::Connection;
 
-/// The largest message this transport will read, in words.
+/// The largest message this transport will read, in body words.
 ///
 /// A hostile peer can otherwise claim a huge message and make the reader allocate it
 /// before any content arrives. Sixteen million words is 128 MiB, which is generous for
 /// a protocol that carries calls and returns.
+///
+/// The limit applies to the bodies; the segment table is bounded separately by the
+/// segment count. `capnp::serialize::frame_length` is where both are enforced, so
+/// `capnp-futures` and this transport reject the same frames.
 pub const WORD_LIMIT: usize = 16 * 1024 * 1024;
 
 /// An asynchronous RPC connection over any bidirectional stream.
@@ -135,48 +139,30 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> Transport<S> {
             }
             return Err(Error::Truncated);
         }
-        let first = &self.pending[..BYTES_PER_WORD];
-        let segment_count =
-            u32::from_le_bytes(first[0..4].try_into().expect("4 bytes")).wrapping_add(1) as usize;
-        if segment_count >= capnp::message::SEGMENTS_COUNT_LIMIT || segment_count == 0 {
-            return Err(Error::BadSegmentCount(segment_count));
-        }
+        let first: [u8; BYTES_PER_WORD] =
+            self.pending[..BYTES_PER_WORD].try_into().expect("4 bytes");
+        // The length arithmetic is `capnp`'s, shared with `capnp-futures` so a frame
+        // this transport accepts and one that crate accepts are the same shape. The
+        // segment count is validated before anything is sized from it.
+        let count = capnp::serialize::segment_count(&first)?;
+        let table_words = 1 + capnp::serialize::table_tail_words(count);
 
         // Stage 2: the rest of the segment table.
-        let table_words = 1 + (segment_count - 1).div_ceil(2);
         if !self.fill(table_words).await {
             return Err(Error::Truncated);
         }
+        let table_bytes = table_words
+            .checked_mul(BYTES_PER_WORD)
+            .ok_or(Error::LimitExceeded)?;
+        let frame_bytes = capnp::serialize::frame_length(
+            &first,
+            self.pending
+                .get(BYTES_PER_WORD..table_bytes)
+                .ok_or(Error::Truncated)?,
+            WORD_LIMIT,
+        )?;
 
         // Stage 3: the bodies, whose total the table now tells us.
-        let mut total_words = 0u64;
-        for i in 0..segment_count {
-            let size = if i == 0 {
-                // Segment 0's size shares the first word with the count.
-                u32::from_le_bytes(self.pending[4..8].try_into().expect("4 bytes"))
-            } else {
-                let start = BYTES_PER_WORD + (i - 1) * 4;
-                u32::from_le_bytes(
-                    self.pending[start..start + 4]
-                        .try_into()
-                        .map_err(|_| Error::Truncated)?,
-                )
-            };
-            total_words = total_words
-                .checked_add(u64::from(size))
-                .ok_or(Error::Truncated)?;
-        }
-        let total_bytes = usize::try_from(total_words)
-            .map_err(|_| Error::LimitExceeded)?
-            .checked_mul(BYTES_PER_WORD)
-            .ok_or(Error::LimitExceeded)?;
-        let frame_bytes = table_words
-            .checked_mul(BYTES_PER_WORD)
-            .and_then(|t| t.checked_add(total_bytes))
-            .ok_or(Error::LimitExceeded)?;
-        if frame_bytes > WORD_LIMIT.saturating_mul(BYTES_PER_WORD) {
-            return Err(Error::LimitExceeded);
-        }
         if !self.fill(frame_bytes.div_ceil(BYTES_PER_WORD)).await {
             return Err(Error::Truncated);
         }

@@ -15,9 +15,6 @@ use capnp::message::Reader;
 use capnp::wire::BYTES_PER_WORD;
 use futures_util::io::{AsyncRead, AsyncReadExt};
 
-/// Maximum segments accepted, matching `capnp::message::SEGMENTS_COUNT_LIMIT`.
-const SEGMENT_LIMIT: usize = 512;
-
 /// Reads one message into an owned buffer, leaving parsing to the caller.
 ///
 /// This is the form that keeps ownership clean: the caller receives the bytes and
@@ -36,45 +33,24 @@ where
 {
     // Stage 1: the first word tells us the segment count and segment 0's size.
     let first = read_word(&mut read).await?;
-    let segment_count =
-        u32::from_le_bytes(first[0..4].try_into().unwrap()).wrapping_add(1) as usize;
-    if segment_count >= SEGMENT_LIMIT || segment_count == 0 {
-        return Err(Error::BadSegmentCount(segment_count));
-    }
+    // Validate before allocating: a hostile first word must not decide how much memory
+    // a reader takes. The arithmetic is `capnp`'s, shared with the RPC transport so the
+    // two cannot disagree about what a valid frame looks like.
+    let count = capnp::serialize::segment_count(&first)?;
+    let extra_words = capnp::serialize::table_tail_words(count);
 
-    // Stage 2: the remaining sizes occupy ceil((count - 1) / 2) words.
-    let extra_words = (segment_count - 1).div_ceil(2);
+    // Stage 2: the remaining sizes occupy that many words.
     let mut table_tail = vec![0u8; extra_words * BYTES_PER_WORD];
     read.read_exact(&mut table_tail).await.map_err(truncation)?;
 
-    // Total body words, checking against the caller's limit as we go so a hostile
-    // segment table cannot make us allocate first and reject later.
-    // Segment 0's size shares the first word with the count, so the running total
-    // starts there and the loop adds the rest.
-    let mut total_words = u64::from(u32::from_le_bytes(first[4..8].try_into().unwrap()));
-    for i in 0..segment_count - 1 {
-        let start = i * 4;
-        let raw = table_tail
-            .get(start..start + 4)
-            .ok_or(Error::Truncated)?
-            .try_into()
-            .map_err(|_| Error::Truncated)?;
-        let size = u32::from_le_bytes(raw) as usize;
-        total_words = total_words
-            .checked_add(u64::try_from(size).unwrap_or(u64::MAX))
-            .ok_or(Error::Truncated)?;
-    }
-    if usize::try_from(total_words).unwrap_or(usize::MAX) > word_limit {
-        return Err(Error::LimitExceeded);
-    }
-
-    // Stage 3: the bodies.
-    let body_words = usize::try_from(total_words).map_err(|_| Error::LimitExceeded)?;
-    let mut bodies = vec![0u8; body_words * BYTES_PER_WORD];
+    // Stage 3: the bodies, whose size the table now declares.
+    let frame_length = capnp::serialize::frame_length(&first, &table_tail, word_limit)?;
+    let body_bytes = frame_length - BYTES_PER_WORD - table_tail.len();
+    let mut bodies = vec![0u8; body_bytes];
     read.read_exact(&mut bodies).await.map_err(truncation)?;
 
     // Reassemble a flat buffer exactly as the synchronous reader expects it.
-    let mut all = Vec::with_capacity(BYTES_PER_WORD + table_tail.len() + bodies.len());
+    let mut all = Vec::with_capacity(frame_length);
     all.extend_from_slice(&first);
     all.extend_from_slice(&table_tail);
     all.extend_from_slice(&bodies);

@@ -1130,6 +1130,29 @@ Cap'n Proto 里 null 指针表示「字段未设置」。对 list 字段，那�
 没有可辨变化——瓶颈在传输层的 `select!` 与 pipe 调度，不在任务数量。这个快路径保留
 下来了（省资源是真的，语义也一致），但**不能声称它改善了延迟**。
 
+### 11.10.1 framing 算术的单一实现
+
+`capnp-futures` 与 `capnp-rpc::Transport` 都需要「从首字算出这条消息有多少字节」。
+之前各写一份，且细节已经分歧：一个硬编码 `SEGMENT_LIMIT = 512`，另一个用
+`SEGMENTS_COUNT_LIMIT`；一个先累加再检查 limit，另一个边加边查。
+
+算术现在在 `capnp::serialize`：
+
+| 函数 | 职责 |
+|---|---|
+| `segment_count(first)` | 校验段数（0 或超限即拒绝），**在任何分配之前** |
+| `table_tail_words(count)` | 段表首字之外还有几个 word |
+| `frame_length(first, table_tail, word_limit)` | 帧总字节数，含段表与 bodies |
+
+两处 streaming 读取都调它，所以「一个读取器接受的帧」与「另一个接受的帧」定义相同
+——这一点由 `computed_length_matches_what_the_reader_consumes` 保证：算出的长度必须
+等于 `Reader::total_bytes()`，否则流式读者会读错字节数，而症状是被截断或超长的缓冲，
+不是一条被拒绝的消息。
+
+顺带修掉一个顺序错误：`table_tail_words` 曾经在校验段数之前就用段数分配缓冲，一个
+声明 600 段的首字会让读者先分配再报 `Truncated` 而不是 `BadSegmentCount`。现在
+`segment_count` 单独成函数，调用者必须先校验再算术。
+
 ### 11.10 `capnp-futures` 与 `Transport` 的分界
 
 两者都从 `AsyncRead` 分阶段读一条消息，framing 算术是同一套，但职责不同：
