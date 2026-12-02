@@ -1,0 +1,519 @@
+# capnp-rs 重写计划书
+
+> 状态：草案 v1 · 2026-12-02
+> 目标仓库：[capnp-rs](/Users/zhouguiqing/Documents/Code/Rust/capnp-rs)
+> 参照实现：[capnproto-rust 0.28.3](/Users/zhouguiqing/Documents/Code/Rust/capnproto-rust)（下文简称"上游"）
+
+---
+
+## 1. 目标与非目标
+
+### 1.1 要达成的（按优先级排序）
+
+| # | 目标 | 可验证的判据 |
+|---|---|---|
+| G1 | **全 safe Rust**：`unsafe_code = "forbid"`，无裸指针 | workspace lint + CI 中 `cargo geiger` 输出为 0 |
+| G2 | **无锁** | 源码中 `Mutex`/`RwLock` 出现次数 = 0 |
+| G3 | **无 atomic** | 源码中 `Atomic*` 出现次数 = 0 |
+| G4 | **读写句柄 `Send + Sync`** | 编译期 `assert_send_sync::<T>()` 断言覆盖全部公开句柄 |
+| G5 | **一条消息可被任意多线程并发只读** | 多线程共享读测试 |
+| G6 | **零拷贝读取**（struct/text/data/list/capability） | 读 text 不分配，`&[u8]` 直接来自 segment |
+| G7 | **wire 格式与上游完全互通** | 双向交叉测试：上游写 → 我们读；我们写 → 上游读 |
+| G8 | **对恶意输入不 panic、不 UB** | 移植上游全部 20 个安全回归测试 + fuzz |
+
+### 1.2 明确不做的
+
+| 项 | 理由 |
+|---|---|
+| 与上游 API 逐字兼容 | 上游 API 形状（裸指针句柄、`Cell` 预算）正是要改的；兼容与 G1–G4 直接冲突 |
+| RPC 层的"无锁" | 见 §7.3，语义上不可能 |
+| 与 C++ 实现共用 `.capnp` 之外的任何代码 | — |
+| `no_std` 作为首发目标 | 先稳定 std 版本；`no_std` 在阶段 9 作为可选轨道（架构上已预留：不依赖 alloc 的部分在 §6.3） |
+
+### 1.3 三条硬约束（已知不可绕过的取舍）
+
+这三条是此前实测/推演得出的结论，必须在设计期就接受，而不是实现时才发现：
+
+1. **多字节 primitive list 失去零拷贝 `as_slice`**
+   `&[u8] -> &[T]` 需要断言对齐，safe Rust 无法表达。方案：逐元素 `from_le_bytes`，或暴露 `&[u8]`。单字节元素（`u8`/`i8`）可保留零拷贝。
+
+2. **builder 无法同时"全 safe + 零拷贝可写视图 + 别名句柄"**
+   必须 `RefCell` 索引化 arena，代价是失去 `as_bytes_mut() -> &'a mut [u8]`。方案见 §8.2 的选项 C。
+
+3. **RPC 层不能既无锁又 `Send`**
+   capability 是共享引用计数句柄。方案见 §7.3。
+
+---
+
+## 2. 上游现状基线（工作量与风险的度量）
+
+手写代码行数（已排除 `*_capnp.rs` 生成代码）：
+
+| crate | 手写 | 生成 | 说明 |
+|---|---|---|---|
+| `capnp` | 17,194 | 16,031 | 核心难点全在 `private/layout.rs`（4,044 行） |
+| `capnpc` | 4,065 | — | 代码生成，`codegen.rs` 3,051 行 |
+| `capnp-futures` | 1,968 | — | packed 编解码占大头 |
+| `capnp-rpc` | 7,327 | 11,347 | 状态机 `rpc.rs` 4,246 行 |
+| **合计** | **30,554** | **27,378** | |
+
+`capnp` 手写部分的模块分布（决定实现顺序）：
+
+```
+private/layout.rs     4044  ← wire 格式核心，unsafe 集中地
+serialize.rs          1136  ← 段表读写、flat-slice 读取
+message.rs            1063  ← Builder/Reader/Allocator
+dynamic_struct.rs      812  ← 运行时反射
+schema.rs              698
+serialize_packed.rs    668  ← 已在上游改为 0 unsafe，可直接借鉴
+private/arena.rs       623
+capability.rs          492
+primitive_list.rs      414  │ dynamic_list.rs 414 │ introspect.rs 358
+text.rs                351  │ struct_list.rs 331   │ list_list.rs 322
+any_pointer.rs         311  │ capability_list.rs 303 │ enum_list.rs 301
+text_list.rs           287  │ traits.rs 269        │ data_list.rs 249
+any_pointer_list.rs    214  │ io.rs 198
+```
+
+**风险判断**：`layout.rs` 的 4,044 行里，真正难的部分是*指针跟随与边界校验*（约 1,200 行有效逻辑），其余是重复的读写分支。safe 重写后代码量预计下降 15–25%，因为 `unsafe` 前置条件注释、`ptr.add()` 模式、以及为绕开 stacked-borrows 而做的绕路（上游有两处注释明确说"改成 `ptr` 而非 `&self` 是为了避开 miri 的 stacked borrows 报错"）都会消失。
+
+---
+
+## 3. 阶段划分总览
+
+共 9 个阶段。每个阶段结束时 CI 必须全绿，且**不允许留"先让它编译过"的 unsafe 后门**（lint 会直接拒绝）。
+
+| 阶段 | 内容 | 产出 | 依赖 |
+|---|---|---|---|
+| P0 | 地基搭建 | workspace + lint + CI + 测试脚手架 | — |
+| P1 | wire 解码内核 | 段表、指针跟随、边界校验、标量读 | P0 |
+| P2 | 列表与文本 | struct/text/data/primitive list 读 | P1 |
+| P3 | 恶意输入加固 | 移植上游 20 个回归测试 + fuzz | P2 |
+| P4 | 写入路径 | RefCell arena、builder 句柄、序列化 | P2 |
+| P5 | 代码生成 | `capnpc` 替代品 + edition 测试矩阵 | P4 |
+| P6 | 运行时反射 | dynamic / introspect / schema | P2 |
+| P7 | 异步 I/O | `capnp-futures`，含 packed 编解码 | P4 |
+| P8 | RPC | capability 表 + 状态机（**需先决策**） | P7 + P5 |
+| P9 | 稳定化 | no_std/no-alloc 轨道、性能、文档、发布 | 全部 |
+
+关键路径：**P0 → P1 → P2 → P4 → P5**。P3 可与 P4 并行（测试只依赖读侧），P6 可与 P5 并行。
+
+---
+
+## 4. P0 — 地基（已完成约 60%）
+
+### 已完成
+
+- [x] workspace 四 crate 骨架，`resolver = "3"`、edition 2024、MSRV 1.87.0
+- [x] `[workspace.lints.rust] unsafe_code = "forbid"`
+- [x] 核心读路径原型：段表解析、root 解析（含 far / double-far）、标量读、text 读
+- [x] 10 个测试（含 `Send + Sync` 编译期断言与 8 线程共享读）
+- [x] 首个 commit `1f5011b`
+
+### 仍缺
+
+- [ ] **CI**（对应上游 `.github/workflows/ci.yml`）
+  ```yaml
+  # 必做的 job
+  check:      cargo clippy --workspace -- -D warnings
+  test:       cargo test --workspace
+  miri:       cargo +nightly miri test        # 读侧必须 miri 干净
+  geiger:     确保 unsafe 计数为 0
+  32bit:      cargo test --target i686-unknown-linux-gnu   # 溢出类 bug 只在 32 位暴露
+  ```
+  32 位目标**不是可选项**：上游有 3 个回归测试（`check_offset_overflow`、`inline_composite_word_count_overflow`、`ptr` 相关）专门保护 32 位溢出。
+
+- [ ] **测试脚手架**：wire 字节构造辅助函数。目前 `tests/read.rs` 与 `tests/send_sync.rs` 里有重复的 `build_message`，应抽成 `tests/util/mod.rs`（或 `capnp/src/test_util.rs` 的 `#[cfg(test)]` 版本）。
+
+- [x] **段数上限对齐**：原先用 `> 512`（允许 512 段），上游是 `>= 512`（最多 511 段）。已改为 `SEGMENTS_COUNT_LIMIT = 512` + `>=` 判断，边界行为与上游一致。
+
+- [ ] **已知技术债**（列出来，之后单独处理）：
+  - `message/reader.rs:17` 用 `Vec<&[u8]>` 存段表 → 每个 message 一次堆分配，且不满足 `no_alloc`。修法见 §6.3。
+  - `serialize.rs` 的 `read_message_from_flat_slice` 有未使用的 `budget_words` 参数，属于半成品。
+
+### 验收标准
+
+`cargo test --workspace`、`cargo clippy --workspace -D warnings`、`cargo +nightly miri test` 三条全绿；CI 在 PR 上跑通。
+
+---
+
+## 5. P1 — wire 解码内核（最高风险，最先做）
+
+### 5.1 范围
+
+把上游 `private/layout.rs` 的读侧逻辑（约 1,200 行有效逻辑）全部 safe 重写：
+
+| 组件 | 上游位置 | 新位置（建议） |
+|---|---|---|
+| 指针解码（kind / offset / 尺寸字段） | `layout.rs:150-370` | `capnp/src/wire/pointer.rs` |
+| far / double-far 跟随 | `layout.rs:500-560` | `wire/far.rs` |
+| 边界校验（`interval_in_segment` / `offset_in_segment`） | `private/arena.rs:33-78` | `wire/bounds.rs` |
+| struct 体解析 | `layout.rs:2466` | `wire/struct_body.rs` |
+| struct 字段读（含 bool 位域、mask、union discriminant） | `layout.rs:3416-3480` | `wire/struct_body.rs` |
+| 遍历预算 | `private/read_limiter.rs` | `message/budget.rs`（已有） |
+
+### 5.2 必须明确的设计决策
+
+**D1. 句柄用索引还是 `&[u8]` + 偏移？**
+
+当前原型是 `(msg: &Reader, segment_id, word_index)`。另一种是 `(&'a [u8], word_index)`，少一次 segment 查找但多存一个指针（在 safe 世界里没问题）。
+
+建议：**保持 `&Reader + 索引`**。理由：`no_alloc` 版可以换成单 segment 特化；且 segment 查找是 `Vec::get`，成本可忽略（实测标量读 1.04x）。
+
+**D2. 预算参数怎么传？**
+
+三个选项：
+
+| 方案 | 优点 | 缺点 |
+|---|---|---|
+| (a) 每个读方法显式 `&mut Budget` | 明确、无状态 | 方法签名冗长，生成代码每个 getter 多一个参数 |
+| (b) 预算挂在句柄上（句柄存 `&Budget` + `Cell`） | getter 签名干净 | `Cell` → 句柄 `!Sync`，**违背 G4** |
+| (c) 每线程从 root 重新遍历（预算在 `root()` 时给定） | 签名干净、全 `Sync` | 无法在遍历中途精确计费 |
+
+推荐 **(a)**，但用一个轻量包装降低冗长：
+
+```rust
+pub struct Cursor<'m, 'a> {
+    msg: &'m Reader<'a>,
+    budget: &'m mut Budget,   // 每次遍历一个
+}
+impl Cursor<'_, '_> {
+    pub fn root(&self) -> Result<StructReader>;
+    // 后继方法通过 &mut self 传递
+}
+```
+
+这样对生成代码暴露的签名是 `fn get_foo(&mut self, cursor: &mut Cursor)`，语义清晰且强制遍历上下文存在。
+
+**D3. 枚举/union discriminant 的读取**
+
+上游用单独的 `get_data_field::<u16>`。安全侧无需特殊处理，但要保证 union 的 discriminant 越界时返回 `NotInSchema` 而非 panic。
+
+### 5.3 32 位正确性（必须在这一阶段就解决）
+
+上游踩过的坑，全部要在 safe 版里天然规避：
+
+| 坑 | 上游成因 | safe 版的天然解法 |
+|---|---|---|
+| 指针偏移 2^29 词 = 2^32 字节 | `isize` 转换溢出 | 全程 `i64` 中间量 + `try_from`，见 `skeleton.rs` 的 `compute_body` |
+| InlineComposite 词数上界 2^29 | `usize` 乘法回绕 | `checked_add` / `checked_mul` |
+| drv 索引 `usize::MAX` | `usize` 加法回绕 | `checked_add` |
+
+**断言**：`wire/` 模块下**禁止出现裸 `+`/`*`/`as` 类型转换**，全部走 `checked_*` + `try_from`。可用 clippy 强制：
+```toml
+# capnp/Cargo.toml
+[lints.clippy]
+arithmetic_side_effects = "deny"   # 阶段内先 warn，稳定后转 deny
+```
+
+### 5.4 验收标准
+
+- 移植上游 `capnp/tests/` 中全部与读侧相关的回归测试（见 §6 清单）
+- `cargo test --target i686-unknown-linux-gnu` 全绿
+- `cargo +nightly miri test` 无 UB（safe 代码理论上不该有，但 miri 还查整数溢出与越界）
+
+---
+
+## 6. P2 — 列表与文本
+
+### 6.1 范围
+
+| 类型 | 上游 | 新实现要点 |
+|---|---|---|
+| `struct_list` | 331 行 | inline composite 与普通 struct 两种布局都要支持 |
+| `text` / `text_list` | 351 + 287 | UTF-8 惰性校验；NUL 终止符语义 |
+| `data` / `data_list` | `data.rs` 95 + 249 | 直接 `&[u8]` |
+| `primitive_list` | 414 | **见 D4 决策** |
+| `list_list` / `any_pointer_list` | 322 + 214 | 嵌套列表 |
+| `enum_list` | 301 | 紧凑 u16 |
+| `capability_list` | 303 | 依赖 P8 的 capability 抽象 |
+
+### 6.2 D4 决策：primitive list 的零拷贝
+
+三个选项，**建议选 (c)**：
+
+| 方案 | `u8`/`i8` | 多字节 | 说明 |
+|---|---|---|---|
+| (a) 全部逐元素解码 | 也失去 | 失去 | 最简单，但 `u8` 列表性能无谓受损 |
+| (b) 全部 `&[u8]` | 零拷贝 | 零拷贝但类型不安全 | API 丑 |
+| (c) 按元素宽度分类 | **零拷贝** | 逐元素 | 需要 const generic 或 trait 分派 |
+
+实现思路：
+
+```rust
+pub struct Reader<'a, T: Primitive> { .. }
+
+impl<'a> Reader<'a, u8> {
+    pub fn as_slice(&self) -> Option<&'a [u8]> { .. }   // 零拷贝
+}
+impl<'a, T: Primitive> Reader<'a, T> {
+    pub fn get(&self, i: u32) -> T;                     // 所有类型都有
+    pub fn iter(&self) -> impl Iterator<Item = T> + '_  // 所有类型都有
+}
+```
+
+`bool` 列表是 bit 打包，必须逐位读（上游的 `as_slice` 对 bool 返回 `None`，语义一致）。
+
+### 6.3 段表存储（P0 技术债的正式解决）
+
+`Vec<&[u8]>` 在 `no_alloc` 下不可用。设计：
+
+```rust
+// 有 alloc：任意段
+pub struct Reader<'a> { segments: Vec<&'a [u8]>, .. }
+
+// no_alloc：最多 N 段，N 可配
+#[cfg(not(feature = "alloc"))]
+pub struct Reader<'a, const N: usize> { segments: [Option<&'a [u8]>; N], .. }
+```
+
+或者更彻底：`Reader` 泛型化在 segments 来源上（对齐上游 `Reader<S: ReaderSegments>` 的思路，但用 trait 而非裸指针）。**建议做后者**，与上游 `Reader<S>` 的接口形态一致，便于用户迁移。
+
+### 6.4 验收标准
+
+- 读侧 API 覆盖 Cap'n Proto 全部元素类型（Void/Bit/Byte/2/4/8/Pointer/InlineComposite）
+- 与上游交叉测试：用上游 `capnp::serialize::write_message_to_words` 生成消息，我们读，逐字段比对
+
+---
+
+## 7. P3 — 恶意输入加固
+
+### 7.1 可移植的上游回归测试（20 个，直接转写）
+
+这些测试的注释里都写了精确的 wire 字节，转写成本很低，**每一个都必须有对应版本**：
+
+| 测试 | 保护的性质 | 新项目对应 |
+|---|---|---|
+| `check_offset_overflow` | 32 位下 2^29 词偏移 | ✅ `tests/malicious.rs` |
+| `negative_pointer_offset` | 负偏移不应 panic | ✅ `tests/malicious.rs` |
+| `inline_composite_word_count_overflow` | 2^29 词列表 32 位回绕 | ✅ `tests/malicious.rs` |
+| `inline_composite_tag_oob` | tag 前进一词至段外 | 待 P2（需 list 支持） |
+| `double_far_oob` | double-far 目标未校验 | ✅ `tests/malicious.rs` |
+| `far_pointer_oob` | far 位置 0x1FFFFFFF | ✅ `tests/malicious.rs` |
+| `is_canonical_read_head_oob` | canonical 走查的读头越界 | 待 P2（需 canonical） |
+| `get_data_field_overflow` | 字段索引 `usize::MAX` | 待 P1（需该访问口） |
+| `buffer_size_too_small` / `zero_size_alloc` | 分配器边界 | P4 之后 |
+| `init_text_overflow` | `u32::MAX` 文本长度 | P4 之后 |
+| `primitive_list_as_slice`（169 行） | `as_slice` 语义矩阵 | P2 |
+| 其余（canonicalize / total_size / text_comparisons / message_size_in_words） | 功能性 | 逐阶段跟进 |
+
+### 7.2 Fuzz
+
+上游有 4 个 fuzzer（`test_all_types`、`canonicalize`、`serialize_packed_read_no_alloc` 等）。新项目在 P2 结束时建立等价的 `cargo-fuzz` 目标，并把语料库从上游继承（`capnp/fuzz/` 下若有 corpora）。
+
+### 7.3 一个必须正面处理的问题：RPC 的无锁诉求
+
+**结论：做不到，必须选边。**
+
+| 选项 | 后果 |
+|---|---|
+| (a) `Rc<RefCell<_>>` + 单线程 executor（上游选择） | 全 `Send` 失败；库整体 `!Send` |
+| (b) `Arc<dyn Capability + Send + Sync>` + 内部同步 | 有锁；违背 G2 |
+| (c) 两套后端：数据消息全 safe 无锁；RPC 层单独声明"含同步" | 部分满足；文档要说清楚 |
+
+**建议 (c)**：`capnp` crate 保持 G1–G5 全部成立；`capnp-rpc` 明确声明其同步策略（`Arc` + 一次性初始化锁或 `async` 下的 channel），并在 README 写清"RPC 层不满足无锁，这是语义决定的"。
+
+### 7.4 验收标准
+
+- 20 个移植测试全绿
+- fuzz 运行 24 小时无 crash、无 panic
+- `cargo +nightly miri test --target i686-unknown-linux-gnu` 全绿
+
+---
+
+## 8. P4 — 写入路径
+
+### 8.1 范围
+
+| 组件 | 上游 | 难点 |
+|---|---|---|
+| Allocator trait | `message.rs:428`（`unsafe trait`） | 必须改成 safe trait |
+| `HeapAllocator` | `message.rs:736` | — |
+| `ScratchSpaceHeapAllocator` / `SingleSegmentAllocator` | 各约 40 行 | 借用生命周期 |
+| Builder arena | `private/arena.rs:295` | **核心难点** |
+| struct/list/text builder | `layout.rs` 写侧约 1,800 行 | 别名 |
+| 序列化写出 | `serialize.rs` 写侧 | — |
+| canonicalize | `layout/canonical.rs`（上游已 safe） | 可直接借鉴 |
+
+### 8.2 D5 决策：builder 架构
+
+这是整个项目**第二个关键技术决策**。
+
+**选项 C（推荐）：索引 arena + `RefCell` + 单点 unsafe**
+
+```rust
+pub struct Arena {
+    segments: RefCell<Vec<Vec<Word>>>,   // 段在 RefCell 后面
+    caps: RefCell<CapTable>,
+}
+pub struct StructBuilder<'a> {
+    arena: &'a Arena,
+    segment: u32,
+    word: usize,          // 纯索引，Copy
+    data_size: u16,
+    ptr_count: u16,
+}
+impl StructBuilder<'_> {
+    pub fn set_u32(&self, field: usize, value: u32) -> Result<()> {
+        let mut segs = self.arena.segments.borrow_mut();
+        // 借出 &mut [u8]，写入，释放
+    }
+}
+```
+
+优点：`StructBuilder` 可 `Copy`、可多份同时存在（解决别名），`unsafe` 为 0。
+代价：**无法返回 `&'a mut [u8]`/`&'a [u8]` 指向消息内部**。`text::Builder::as_bytes_mut()` 只能返回 `Ref<'_, mut [u8]>` 或要求 copy。
+
+用户可见影响：上游 `text::Builder::as_bytes_mut(self) -> &'a mut [u8]` 变成
+`fn bytes_mut(&self) -> RefMut<'_, [u8]>`。大多数调用方（`push_str`、`len`、`to_str`）不受影响，只有需要长期持有切片的代码受影响。
+
+**选项 D（备选）：visitor 式写入（每次从 root 导航）**
+
+零 unsafe 且保留 `&mut` 视图，但 API 大幅改变（没有持久句柄），生成代码要重写。**不建议**，除非发现选项 C 的借用检查在某些场景不可接受。
+
+### 8.3 D6 决策：错配的 Allocator trait
+
+上游 `Allocator` 是 `unsafe trait`，因为返回 `NonNull<u8>`。safe 版必须改成返回"段句柄"：
+
+```rust
+pub trait Allocator {
+    /// 返回一个可增长为零初始化字节的段。
+    fn allocate_segment(&mut self, min_words: usize) -> Result<SegmentBuf>;
+}
+pub struct SegmentBuf { words: Vec<Word> }   // 或 into_raw 的 safe 封装
+```
+
+自定义分配器（如嵌入式）如有必要，在其内部保留 unsafe，但**库本身不暴露 unsafe trait**。
+
+### 8.4 验收标准
+
+- 写侧 API 覆盖全部元素类型
+- 写出 → 上游读，逐字段一致（G7 的另一半）
+- 上游 5 个写侧回归测试（`init_text_overflow`、`zero_size_alloc`、`scratch_space_heap_allocator`、`single_segment_allocator`、`buffer_size_too_small`）移植并绿
+
+---
+
+## 9. P5 — 代码生成
+
+### 9.1 范围
+
+`capnpc` 需要产出与上游**不同的** Rust 代码（因为 API 形状不同），但必须解析**同一个** `CodeGeneratorRequest`。
+
+| 组件 | 上游 | 新项目 |
+|---|---|---|
+| `CompilerCommand`（build.rs 入口） | `lib.rs:391` 行 | 已有骨架，需补 `capnp compile` 调用 |
+| `codegen.rs` | 3,051 行 | 重写，预计 2,200–2,600 行 |
+| `codegen_types.rs` | 445 行 | 重写 |
+| `pointer_constants.rs` | 124 行 | 重写 |
+| edition 测试矩阵 | 4 个 crate（2015/2018/2021/2024） | 至少 2018/2021/2024 |
+
+### 9.2 生成代码的形态变化
+
+上游生成：
+
+```rust
+pub fn get_qid(self) -> u32 { self.reader.get_data_field::<u32>(0) }
+```
+
+新项目（假设 D2 选 (a)）：
+
+```rust
+pub fn get_qid(&self, cx: &mut Cursor) -> u32 {
+    self.reader.get_u32(cx, 0)   // 或内联展开
+}
+```
+
+**这是一次全量 API 变更**，意味着：
+- 生成代码不能与上游共用（可以借鉴结构，不能复制输出）
+- 引入 `Cursor` 参数是侵入式的，需要在 P1 定稿 D2 后才能写 codegen
+
+### 9.3 实现顺序建议
+
+1. 先用**手写代码**跑通 `schema.capnp` 的读取（这是自举的最小集，`capnpc` 自身依赖它）
+2. `capnpc-rust-bootstrap` 等价物：用上游 `capnpc` 生成我们需要的 `schema_capnp.rs`，然后逐步替换
+3. 实现 tree-walk 式 codegen
+4. 建立 edition 测试矩阵，用真实的 `.capnp` 文件回归
+
+### 9.4 验收标准
+
+- `capnp/schema.capnp` 用自家 `capnpc` 生成的代码能编译、能读回
+- 上游 `capnpc/test/` 的 schema 集（含 generics、union、nested struct、interface）全部通过
+- 4 个 edition 至少 3 个通过
+
+---
+
+## 10. P6 — 运行时反射
+
+范围：`dynamic_struct.rs`(812) / `dynamic_list.rs`(414) / `dynamic_value.rs`(341) / `introspect.rs`(358) / `schema.rs`(698)。
+
+依赖 `schema_capnp`（P5 产出）。API 形态可基本沿用上游（`Field`、`Type`、`StructSchema`），因为它们是纯数据描述，与指针无关，safe 化成本低。
+
+**注意**：上游用 `TypeId` 实现 `RawBrandedStructSchema` 的精确相等（`capnp/src/introspect.rs`），这是 v0.27 的改动，对泛型 schema 正确性重要，需保留。
+
+---
+
+## 11. P7 — 异步 I/O
+
+范围：`capnp-futures`（1,968 行）。
+
+| 组件 | 上游 | 新项目 |
+|---|---|---|
+| `serialize::read_message` | 691 行 | 重写，流式读段表 |
+| `serialize_packed` | 817 行 | 上游 0.28.1 已改为**纯 safe**，可借鉴算法 |
+| `write_queue` | 348 行 | 上游用 `Arc<AtomicI32>` 做批处理计数；新项目可用 `futures::channel::mpsc` 替代（避免 atomic） |
+| `read_stream` | 85 行 | — |
+
+**关键洞察**：`write_queue` 的 atomic 只是为了"一批写完后统一 flush"。用 `mpsc` + 单写者 task 可以在无 atomic 下实现同等语义。这正好落实 G3。
+
+---
+
+## 12. P9 — 稳定化
+
+- `no_std` / `no-alloc` 轨道（架构上 P1/P2 已预留，此处补 feature 矩阵与测试）
+- 性能对标上游 benchmark（`benchmark/` 下的 carsales/catrank/eval），目标 ≤1.10x
+- 文档：每个公开 API 的 `# Errors`、`# Panics` 齐全（仓库已开 `missing_docs = "warn"`）
+- 发布流程：`capnp` → `capnpc` → `capnp-futures` → `capnp-rpc` 全路径版本锁定（用 `{ version = "x.y", path = ... }` 形式，与上游 CI 的 `--all` 一致）
+
+---
+
+## 13. 风险登记册
+
+| # | 风险 | 影响 | 概率 | 缓解 |
+|---|---|---|---|---|
+| R1 | `RefCell` 在 builder 热路径上成为瓶颈 | 高（否则违反"性能接近上游"） | 中 | 早期做 micro-benchmark；必要时用"整段借用 + 批量写"减少 borrow 次数 |
+| R2 | D2 的 `Cursor` 参数在 codegen 中产生大量样板 | 中（可维护性） | 高 | 生成代码里内联短路径；或给 `StructReader` 自带一个 `Cursor` 引用（但这会削弱 `Sync`——需评估） |
+| R3 | 上游 API 用户无法迁移（破坏性变更） | 中（生态） | 100%（已知） | 提供 `capnp-compat` 可选适配层，或明确声明这是新库不追兼容 |
+| R4 | 32 位 / 大端目标的正确性 | 高 | 中 | CI 加 i686 + miri；`arithmetic_side_effects` lint |
+| R5 | canonicalize 的等价性 | 中 | 中 | 直接移植上游 `layout/canonical.rs`（它本身就 safe），逐字节比对 |
+| R6 | `no_alloc` 与段表 `Vec` 的冲突 | 中 | 低（已预见） | §6.3 的泛型化方案 |
+
+---
+
+## 14. 里程碑与验收
+
+| 里程碑 | 内容 | 判据 |
+|---|---|---|
+| M1 | P0–P2 完成 | 读侧完整、与上游交叉测试通过、20 个回归测试中读侧部分全绿 |
+| M2 | P4 完成 | 写侧完整、双向互通 |
+| M3 | P5 完成 | 用自家 codegen 生成 `schema.capnp` 并自举 |
+| M4 | P7 完成 | 异步读写，`write_queue` 无 atomic |
+| M5 | P8 完成 | RPC 跑通 upstream 的 hello-world / calculator 示例 |
+| M6 | P9 完成 | 性能 ≤1.10x 上游、no_std 可选、文档齐全 |
+
+---
+
+## 15. 立即下一步（本周可做）
+
+按依赖排序，三项互不阻塞：
+
+1. **抽公共测试工具**：`tests/read.rs` 与 `tests/send_sync.rs` 里重复的 `build_message` 抽成共享模块。
+2. **确定 D2（预算传递）**：这一条不定，P1 的 API 和 P5 的 codegen 都会返工。建议先用 `Cursor` 方案写 3 个真实的生成代码样例对比可读性。
+3. **移植第一批回归测试**（`check_offset_overflow`、`negative_pointer_offset`、`far_pointer_oob`、`double_far_oob`）：这些测试只依赖段构造，可以立刻写，且能立刻验证当前读侧实现的健壮性。
+
+第 3 项优先级最高——它能在 P1 大规模重构之前，先确认现有内核没有同类漏洞。
+
+**此项已部分完成**：`capnp/tests/malicious.rs` 已移植 9 个测试（`check_offset_overflow`、`negative_root_pointer_offset`、`far_pointer_out_of_bounds_position`、`double_far_out_of_bounds`、`inline_composite_word_count_overflow`、`text_length_out_of_bounds`、`declared_segments_exceed_data`、`far_landing_at_end_of_segment`、`segment_count_limit_is_512`），全部通过。
+
+结论修正：我在初稿中推断"far 落点位置未校验"，**这个判断是错的**。`skeleton.rs` 的 far 跟随通过 `msg.word(land_segment, land_word)` 读取落点，而 `word()` 已经做了区间检查，所以 OOB 的 far 位置会在读取落点时就被拒绝。两个 far 测试的通过与这一分析一致。
+
+仍在读侧缺失的上游测试：`inline_composite_tag_oob`、`is_canonical_read_head_oob`（依赖 canonical 实现）、`get_data_field_overflow`（需要 `usize::MAX` 字段索引访问口）、`message_size_in_words`、`total_size`、`text_comparisons`（依赖功能 API）。这些随 P1/P2 陆续移植。

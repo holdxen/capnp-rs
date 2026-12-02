@@ -4,7 +4,7 @@
 //! traits because it has no interior mutability: the traversal budget is owned by
 //! the caller and passed in as `&mut`, not stored here.
 
-pub use reader::Reader;
+pub use reader::{Reader, SEGMENTS_COUNT_LIMIT};
 pub use skeleton::{Budget, StructReader};
 
 mod reader;

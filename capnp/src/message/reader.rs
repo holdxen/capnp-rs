@@ -6,6 +6,11 @@
 use crate::error::{Error, Result};
 use crate::BYTES_PER_WORD;
 
+/// Maximum number of segments accepted in a message. Matches upstream's
+/// `serialize::SEGMENTS_COUNT_LIMIT`: 512 or more is rejected, so at most 511
+/// segments are allowed.
+pub const SEGMENTS_COUNT_LIMIT: usize = 512;
+
 use super::skeleton::{Budget, StructReader};
 
 /// A parsed message: borrowed segment bytes plus the segment table.
@@ -48,7 +53,7 @@ impl<'a> Reader<'a> {
         let size_bytes: [u8; 4] = size_bytes.try_into().map_err(|_| Error::Truncated)?;
 
         let segment_count = u32::from_le_bytes(count_bytes).wrapping_add(1) as usize;
-        if segment_count > 512 {
+        if segment_count >= SEGMENTS_COUNT_LIMIT || segment_count == 0 {
             return Err(Error::BadSegmentCount(segment_count));
         }
 
