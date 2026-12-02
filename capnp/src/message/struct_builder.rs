@@ -106,6 +106,14 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         self.set_data_field::<8>(field_index, value.to_le_bytes())
     }
 
+    /// Writes an 8-bit data field.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field lies outside the data section.
+    pub fn set_u8(&self, field_index: usize, value: u8) -> Result<()> {
+        self.set_data_field::<1>(field_index, [value])
+    }
+
     /// Writes a 16-bit data field.
     ///
     /// # Errors
@@ -159,6 +167,37 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
     pub fn get_u32(&self, field_index: usize) -> Result<u32> {
         let bytes = self.data_field::<4>(field_index)?;
         Ok(u32::from_le_bytes(bytes))
+    }
+
+    /// Reads back a 16-bit data field.
+    ///
+    /// A builder can be read: a union's discriminant has to be recoverable after it was
+    /// written, and a caller that sets one field may want to check where it left the
+    /// others.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field lies outside the data section.
+    pub fn get_u16(&self, field_index: usize) -> Result<u16> {
+        let bytes = self.data_field::<2>(field_index)?;
+        Ok(u16::from_le_bytes(bytes))
+    }
+
+    /// Reads back an 8-bit data field.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field lies outside the data section.
+    pub fn get_u8(&self, field_index: usize) -> Result<u8> {
+        let bytes = self.data_field::<1>(field_index)?;
+        Ok(bytes[0])
+    }
+
+    /// Reads back a single bit at `bit_index`.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the bit lies outside the data section.
+    pub fn get_bool_field(&self, bit_index: usize) -> Result<bool> {
+        let byte = self.data_field::<1>(bit_index / 8).map_or(0, |b| b[0]);
+        Ok(byte & (1 << (bit_index % 8)) != 0)
     }
 
     /// Reads back a 64-bit data field.

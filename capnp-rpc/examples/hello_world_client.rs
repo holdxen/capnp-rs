@@ -5,13 +5,12 @@
 //! direction is wrong when implementations disagree — a mismatch in what we *send*
 //! looks different from one in what we *read*.
 //!
-//! ## Why the request is still built by hand
+//! ## Both halves are generated
 //!
-//! The generator emits **readers only** — there are no `Builder` types — so a caller
-//! that needs to *construct* a `sayHello` request cannot use generated code yet. The
-//! reply is read through the generated bindings, which is why the second half of this
-//! example has no hand-written offsets. Adding builder generation is the next step;
-//! until then this file shows exactly which half is missing.
+//! The request is assembled with the generated `Builder` types and the reply is read
+//! with the generated `Reader` types, so no offset, group level or pointer slot in this
+//! file comes from a hand-written guess. That is the point of the generator: the schema
+//! is the single source of the wire shape.
 
 use capnp::error::{Error, Result};
 use capnp_rpc::connection::Connection;
@@ -22,7 +21,7 @@ use capnp_rpc::wire;
 /// "requested interface not implemented" by any implementation that validates it.
 const HELLO_WORLD_INTERFACE_ID: u64 = 0x8010_72b8_b640_fa59;
 
-#[allow(clippy::all, dead_code, missing_docs)]
+#[allow(clippy::all, clippy::pedantic, dead_code, missing_docs)]
 mod hello_world_capnp {
     include!("schema/hello_world_capnp.rs");
 }

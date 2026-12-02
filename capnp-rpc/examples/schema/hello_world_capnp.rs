@@ -16,6 +16,20 @@ pub mod hello_world {
             self.reader.is_pointer_non_null(0)
         }
     }
+    #[derive(Clone, Copy, Debug)]
+    pub struct Builder<'a> {
+        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+    }
+
+    impl<'a> Builder<'a> {
+        /// Sets `name` from UTF-8 text.
+        ///
+        /// # Errors
+        /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        pub fn set_name(&self, value: &str) -> ::capnp::error::Result<()> {
+            self.builder.set_text(0, value)
+        }
+    }
     }
     pub mod hello_request_list {
         #[derive(Clone, Copy, Debug)]
@@ -58,6 +72,21 @@ pub mod hello_world {
         #[must_use]
         pub fn has_request(&self) -> bool {
             self.reader.is_pointer_non_null(0)
+        }
+    }
+    #[derive(Clone, Copy, Debug)]
+    pub struct Builder<'a> {
+        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+    }
+
+    impl<'a> Builder<'a> {
+        /// Initializes `request`, overwriting any previous value.
+        ///
+        /// # Errors
+        /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        pub fn init_request(&self) -> ::capnp::error::Result<super::hello_request::Builder<'a>> {
+            let inner = self.builder.init_struct(0, 0, 1)?;
+            Ok(super::hello_request::Builder { builder: inner })
         }
     }
     }
@@ -103,6 +132,20 @@ pub mod hello_world {
             self.reader.is_pointer_non_null(0)
         }
     }
+    #[derive(Clone, Copy, Debug)]
+    pub struct Builder<'a> {
+        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+    }
+
+    impl<'a> Builder<'a> {
+        /// Sets `message` from UTF-8 text.
+        ///
+        /// # Errors
+        /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        pub fn set_message(&self, value: &str) -> ::capnp::error::Result<()> {
+            self.builder.set_text(0, value)
+        }
+    }
     }
     pub mod hello_reply_list {
         #[derive(Clone, Copy, Debug)]
@@ -145,6 +188,21 @@ pub mod hello_world {
         #[must_use]
         pub fn has_reply(&self) -> bool {
             self.reader.is_pointer_non_null(0)
+        }
+    }
+    #[derive(Clone, Copy, Debug)]
+    pub struct Builder<'a> {
+        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+    }
+
+    impl<'a> Builder<'a> {
+        /// Initializes `reply`, overwriting any previous value.
+        ///
+        /// # Errors
+        /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
+        pub fn init_reply(&self) -> ::capnp::error::Result<super::hello_reply::Builder<'a>> {
+            let inner = self.builder.init_struct(0, 0, 1)?;
+            Ok(super::hello_reply::Builder { builder: inner })
         }
     }
     }

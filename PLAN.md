@@ -942,6 +942,7 @@ RPC 层，从不进入 `capnp`。
 | **与上游 C++ 实现互通** | ✅ | 双向：C++ 客户端调 Rust 服务端、Rust 客户端调 C++ 服务端，均返回 `Hello, Rust!` |
 | TCP 传输（无压缩帧） | ✅ | 分段读取，保留帧边界之外的字节 |
 | `capnpc-rust` 插件 | ✅ | `capnp compile -orust:dir` 直接可用，真跑 `capnp` 的回归测试 |
+| codegen 的 Builder | ✅ | setter / init / union 选择；客户端可由 schema 驱动构造请求 |
 
 仍未实现（按阻塞关系排列）：
 

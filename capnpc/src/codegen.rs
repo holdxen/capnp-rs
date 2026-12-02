@@ -100,7 +100,9 @@ fn write_tree(
 
     for node in &declared {
         match node.kind {
-            NodeKind::Struct if node.is_group => write_group(out, node, prefix, modules, enums)?,
+            NodeKind::Struct if node.is_group => {
+                write_group(out, node, prefix, modules, enums, all)?;
+            }
             NodeKind::Struct => write_struct(out, node, prefix, paths, modules, enums, all)?,
             NodeKind::Enum => write_enum(out, node, prefix),
             _ => {}
@@ -207,7 +209,7 @@ fn write_struct(
     paths: &[(u64, Vec<String>)],
     modules: &[(u64, String)],
     enums: &[(u64, String, String)],
-    _all: &[Node],
+    all: &[Node],
 ) -> Result<(), Error> {
     // `write_tree` already opened this type's module; emit the contents directly.
     // No `use` here: sibling types share this container, so imports would collide.
@@ -259,6 +261,7 @@ fn write_struct(
     }
 
     let _ = writeln!(out, "    }}");
+    write_builder(out, node, path, paths, modules, enums, all)?;
     Ok(())
 }
 
@@ -278,6 +281,7 @@ fn write_group(
     path: &[String],
     modules: &[(u64, String)],
     enums: &[(u64, String, String)],
+    all: &[Node],
 ) -> Result<(), Error> {
     let _ = writeln!(out, "    #[derive(Clone, Copy, Debug)]");
     let _ = writeln!(out, "    pub struct Reader<'a> {{");
@@ -298,6 +302,9 @@ fn write_group(
         write_accessors(out, field, modules, enums, path)?;
     }
     let _ = writeln!(out, "    }}");
+    // The group's mutable view holds the parent's builder unchanged, so its setters use
+    // the same offsets the schema expressed against the parent.
+    write_builder(out, node, path, &[], modules, enums, all)?;
     Ok(())
 }
 
@@ -415,6 +422,373 @@ fn sorted_fields(node: &Node) -> Vec<&Field> {
     let mut fields: Vec<&Field> = node.fields.iter().collect();
     fields.sort_by_key(|f| f.code_order);
     fields
+}
+
+/// Emits the builder for one struct: setters and initializers.
+///
+/// ## Why every setter takes `&self`
+///
+/// A runtime `StructBuilder` is a `Copy` handle of `(arena, segment, word)`, so it can
+/// write through a shared reference. Generated code mirrors that rather than pretending
+/// the builder is exclusive: a parent and several children can be alive and written to
+/// at the same time, which is the whole reason the arena uses a `RefCell` (decision D5).
+///
+/// A caller that wants the upstream feel — `builder.set_id(1)`, chained — still can, because
+/// the methods take `&self`.
+fn write_builder(
+    out: &mut String,
+    node: &Node,
+    path: &[String],
+    paths: &[(u64, Vec<String>)],
+    modules: &[(u64, String)],
+    enums: &[(u64, String, String)],
+    all: &[Node],
+) -> Result<(), Error> {
+    let _ = writeln!(out, "    #[derive(Clone, Copy, Debug)]");
+    let _ = writeln!(out, "    pub struct Builder<'a> {{");
+    let _ = writeln!(
+        out,
+        "        pub(crate) builder: ::capnp::message::StructBuilder<'a>,"
+    );
+    let _ = writeln!(out, "    }}\n");
+    let _ = writeln!(out, "    impl<'a> Builder<'a> {{");
+
+    // A union needs a way to select a member before writing it, or the reader cannot
+    // tell which field the bytes belong to.
+    if node.discriminant_count > 0 {
+        let offset = node.discriminant_offset;
+        let members: Vec<&Field> = node
+            .fields
+            .iter()
+            .filter(|f| f.discriminant_value != u16::MAX)
+            .collect();
+        let enum_name = format!("{}Which", to_variant_name(&short_name(node)));
+        let _ = writeln!(out, "        /// Selects the active union member.");
+        let _ = writeln!(
+            out,
+            "        ///"
+        );
+        let _ = writeln!(
+            out,
+            "        /// # Errors"
+        );
+        let _ = writeln!(
+            out,
+            "        /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing."
+        );
+        let _ = writeln!(
+            out,
+            "        pub fn set_which(&self, which: {enum_name}) -> ::capnp::error::Result<()> {{"
+        );
+        let _ = writeln!(out, "            self.builder.set_u16({offset}, which as u16)");
+        let _ = writeln!(out, "        }}");
+        let _ = writeln!(out, "        /// The active union member.");
+        let _ = writeln!(out, "        #[must_use]");
+        let _ = writeln!(out, "        pub fn which(&self) -> Option<{enum_name}> {{");
+        let _ = writeln!(
+            out,
+            "            {enum_name}::from_code(self.builder.get_u16({offset}).unwrap_or(0))"
+        );
+        let _ = writeln!(out, "        }}");
+        let _ = &members;
+    }
+
+    for field in sorted_fields(node) {
+        if field.group_id.is_some() {
+            if let Some(group_id) = field.group_id {
+                if let Some((_, group_path)) = paths.iter().find(|(id, _)| *id == group_id) {
+                    let raw = to_snake_case(&field.name);
+                    let name = &raw;
+                    let module = path_to(path, group_path);
+                    let _ = writeln!(
+                        out,
+                        "        /// A mutable view of the `{}` group, sharing this struct's storage.",
+                        field.name
+                    );
+                    let _ = writeln!(out, "        #[must_use]");
+                    let _ = writeln!(
+                        out,
+                        "        pub fn reborrow_{name}(&self) -> {module}::Builder<'a> {{"
+                    );
+                    let _ = writeln!(
+                        out,
+                        "            {module}::Builder {{ builder: self.builder }}"
+                    );
+                    let _ = writeln!(out, "        }}");
+                }
+            }
+            continue;
+        }
+        write_mutators(out, field, modules, enums, path, all)?;
+    }
+
+    let _ = writeln!(out, "    }}");
+    Ok(())
+}
+
+/// Emits setters and initializers for one field.
+#[allow(clippy::too_many_lines)] // one arm per field type
+#[allow(clippy::unnecessary_wraps)] // one arm may fail; keeping the shape uniform pays for it
+fn write_mutators(
+    out: &mut String,
+    field: &Field,
+    modules: &[(u64, String)],
+    enums: &[(u64, String, String)],
+    self_path: &[String],
+    all: &[Node],
+) -> Result<(), Error> {
+    let raw_name = to_snake_case(&field.name);
+    let name = &raw_name;
+    let setter = format!("set_{name}");
+    let init = format!("init_{name}");
+    let offset = field.offset;
+
+    match &field.ty {
+        Type::Int(width) => {
+            let (rust, accessor) = match width {
+                8 => ("u8", "set_u8"),
+                16 => ("u16", "set_u16"),
+                32 => ("u32", "set_u32"),
+                _ => ("u64", "set_u64"),
+            };
+            let _ = writeln!(out, "        /// Sets `{}`.", field.name);
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section."
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {setter}(&self, value: {rust}) -> ::capnp::error::Result<()> {{"
+            );
+            let _ = writeln!(out, "            self.builder.{accessor}({offset}, value)");
+            let _ = writeln!(out, "        }}");
+        }
+        Type::Bool => {
+            let _ = writeln!(out, "        /// Sets `{}`.", field.name);
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section."
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {setter}(&self, value: bool) -> ::capnp::error::Result<()> {{"
+            );
+            let _ = writeln!(
+                out,
+                "            self.builder.set_bool_field({offset}, value)"
+            );
+            let _ = writeln!(out, "        }}");
+        }
+        // A `Void` field occupies no space — selecting it in the union is the whole
+        // write — and an unsupported field type has no representation to write. Both
+        // keep only their read-only accessor.
+        Type::Void | Type::Unsupported(_) => {}
+        Type::Text => {
+            let _ = writeln!(out, "        /// Sets `{}` from UTF-8 text.", field.name);
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range."
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {setter}(&self, value: &str) -> ::capnp::error::Result<()> {{"
+            );
+            let _ = writeln!(out, "            self.builder.set_text({offset}, value)");
+            let _ = writeln!(out, "        }}");
+        }
+        Type::Data => {
+            let _ = writeln!(out, "        /// Sets `{}` from raw bytes.", field.name);
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range."
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {setter}(&self, value: &[u8]) -> ::capnp::error::Result<()> {{"
+            );
+            let _ = writeln!(out, "            self.builder.set_data({offset}, value)");
+            let _ = writeln!(out, "        }}");
+        }
+        Type::Float(width) => {
+            let (rust, accessor) = match width {
+                32 => ("f32", "set_f32"),
+                _ => ("f64", "set_f64"),
+            };
+            let _ = writeln!(out, "        /// Sets `{}`.", field.name);
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section."
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {setter}(&self, value: {rust}) -> ::capnp::error::Result<()> {{"
+            );
+            let _ = writeln!(out, "            self.builder.{accessor}({offset}, value)");
+            let _ = writeln!(out, "        }}");
+        }
+        Type::Enum(id) => {
+            // An enum is a `u16` code in the data section, so writing it is an integer
+            // write. An unknown-code enum that this run did not emit takes the raw code
+            // directly, matching the reader's fallback.
+            let rust = enums
+                .iter()
+                .find(|(node_id, _, _)| node_id == id)
+                .map_or_else(
+                    || "u16".to_string(),
+                    |(_, module, ty)| {
+                        let segments: Vec<String> =
+                            module.split("::").map(str::to_string).collect();
+                        format!("{}::{ty}", path_to(self_path, &segments))
+                    },
+                );
+            let _ = writeln!(out, "        /// Sets `{}`.", field.name);
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section."
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {setter}(&self, value: {rust}) -> ::capnp::error::Result<()> {{"
+            );
+            if rust == "u16" {
+                let _ = writeln!(out, "            self.builder.set_u16({offset}, value)");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "            self.builder.set_u16({offset}, value as u16)"
+                );
+            }
+            let _ = writeln!(out, "        }}");
+        }
+        Type::Struct(id) => {
+            let Some((data_words, pointer_count)) = struct_shape(all, *id) else {
+                return Ok(());
+            };
+            let target = module_of(*id, modules, self_path);
+            let _ = writeln!(out, "        /// Initializes `{}`, overwriting any previous value.", field.name);
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range."
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {init}(&self) -> ::capnp::error::Result<{target}::Builder<'a>> {{"
+            );
+            let _ = writeln!(
+                out,
+                "            let inner = self.builder.init_struct({offset}, {data_words}, {pointer_count})?;"
+            );
+            let _ = writeln!(out, "            Ok({target}::Builder {{ builder: inner }})");
+            let _ = writeln!(out, "        }}");
+        }
+        Type::List(element) => {
+            write_list_mutator(out, name, offset, element, modules, self_path, all);
+        }
+
+    }
+    Ok(())
+}
+
+/// The module expression naming a struct node's `Builder`/`Reader`.
+fn module_of(id: u64, modules: &[(u64, String)], self_path: &[String]) -> String {
+    modules.iter().find(|(node_id, _)| *node_id == id).map_or_else(
+        || "self".to_string(),
+        |(_, module)| {
+            let segments: Vec<String> = module.split("::").map(str::to_string).collect();
+            path_to(self_path, &segments)
+        },
+    )
+}
+
+/// Emits an initializer for a list field.
+fn write_list_mutator(
+    out: &mut String,
+    name: &str,
+    offset: u32,
+    element: &Type,
+    modules: &[(u64, String)],
+    self_path: &[String],
+    all: &[Node],
+) {
+    let init = format!("init_{name}");
+    let Some(element_size) = crate::schema::element_size_of(element) else {
+        return;
+    };
+    let _ = writeln!(out, "        /// Initializes `{name}` with `count` elements, overwriting any previous value.");
+    let _ = writeln!(out, "        ///");
+    let _ = writeln!(out, "        /// # Errors");
+    let _ = writeln!(
+        out,
+        "        /// [`::capnp::error::Error::OutOfBounds`] when the field index or count is out of range."
+    );
+    if let Type::Struct(id) = element {
+        let Some((data_words, pointer_count)) = struct_shape(all, *id) else {
+            return;
+        };
+        let target = module_of(*id, modules, self_path);
+        let _ = writeln!(
+            out,
+            "        pub fn {init}(&self, count: usize) -> ::capnp::error::Result<Vec<{target}::Builder<'a>>> {{"
+        );
+        let _ = writeln!(
+            out,
+            "            let list = self.builder.init_struct_list({offset}, count, {data_words}, {pointer_count})?;"
+        );
+        let _ = writeln!(out, "            let mut elements = Vec::with_capacity(count);");
+        let _ = writeln!(out, "            for index in 0..count {{");
+        let _ = writeln!(
+            out,
+            "                let inner = self.builder.get_struct_element(list, index)?;"
+        );
+        let _ = writeln!(
+            out,
+            "                elements.push({target}::Builder {{ builder: inner }});"
+        );
+        let _ = writeln!(out, "            }}");
+        let _ = writeln!(out, "            Ok(elements)");
+        let _ = writeln!(out, "        }}");
+        return;
+    }
+
+    // Primitive, text and nested-list elements: `init_list` returns the runtime view,
+    // and those elements are written through the struct's own accessors or the list
+    // type the caller is handed.
+    let _ = writeln!(
+        out,
+        "        pub fn {init}(&self, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+    );
+    let _ = writeln!(
+        out,
+        "            self.builder.init_list({offset}, ::capnp::wire::ElementSize::{element_size:?}, count)"
+    );
+    let _ = writeln!(out, "        }}");
+}
+
+/// The data and pointer sizes a struct node declares, if known.
+///
+/// Needed to initialize a nested struct: `init_struct` takes the shape up front, and a
+/// wrong shape writes a body the receiver cannot read. `None` means the node was not
+/// emitted by this run, so no shape is available and no initializer is generated.
+fn struct_shape(all: &[Node], id: u64) -> Option<(usize, usize)> {
+    let node = all.iter().find(|n| n.id == id)?;
+    if node.kind != NodeKind::Struct {
+        return None;
+    }
+    Some((usize::from(node.data_word_count), usize::from(node.pointer_count)))
 }
 
 /// Emits the discriminant accessors for a struct that declares a union.

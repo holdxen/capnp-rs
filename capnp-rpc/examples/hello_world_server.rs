@@ -23,7 +23,7 @@ use capnp_rpc::connection::Connection;
 use capnp_rpc::tcp::TcpTransport;
 use capnp_rpc::{Capability, Params, Results};
 
-#[allow(clippy::all, dead_code, missing_docs)]
+#[allow(clippy::all, clippy::pedantic, dead_code, missing_docs)]
 mod hello_world_capnp {
     // The generated module is included rather than compiled separately so the example
     // stays self-contained.
