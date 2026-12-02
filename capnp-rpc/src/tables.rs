@@ -76,6 +76,14 @@ pub enum AnswerState {
 #[derive(Clone, Debug)]
 pub struct Answer {
     state: AnswerState,
+    /// The capability this answer's `Return` handed to the peer, if any.
+    ///
+    /// A pipelined call names a question and expects its *result* to contain a
+    /// capability. Recording the export at return time is what lets a later call
+    /// resolve it: the alternative — reading the capability index out of the return
+    /// bytes — would yield an index into the **peer's** table, which this side cannot
+    /// interpret.
+    result_export: Option<ExportId>,
 }
 
 impl Answer {
@@ -83,6 +91,12 @@ impl Answer {
     #[must_use]
     pub fn state(&self) -> &AnswerState {
         &self.state
+    }
+
+    /// The capability this answer returned, if its result was one.
+    #[must_use]
+    pub fn result_export(&self) -> Option<ExportId> {
+        self.result_export
     }
 }
 
@@ -203,6 +217,131 @@ impl QuestionTable {
     }
 }
 
+/// What a promised answer resolved to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromiseResult {
+    /// The answer returned a capability; this is the export naming it.
+    Capability(ExportId),
+    /// The answer exists but its result is not a capability.
+    NotACapability,
+    /// The answer has not returned yet.
+    Pending,
+    /// No such answer is open.
+    UnknownAnswer,
+}
+
+/// Resolves promised answers to the capabilities their results carried.
+///
+/// A pipelined call names a question in this side's *answer* table and asks for a
+/// capability inside its eventual result. `Answer` records the capability a return
+/// handed over, so resolution is a lookup rather than a walk through message bytes.
+///
+/// ## Transform support
+///
+/// The protocol requires level-0 implementations to support `PromisedAnswer` only
+/// when the answer is a `Bootstrap`, whose transform is empty because a bootstrap
+/// result is a bare capability. That case is what this table resolves. A non-empty
+/// transform addresses a capability nested inside a result struct; resolving it needs
+/// the result bytes retained past the return plus the peer's capability table,
+/// neither of which this level keeps. Such a call is reported as
+/// [`PromiseResult::NotACapability`] rather than guessed at.
+#[derive(Clone, Debug, Default)]
+pub struct PipelineTable {
+    /// Answer ids that had a promise taken on them, so `Finish` knows what to clear.
+    ///
+    /// The resolution itself lives in the answer table; this records only that the
+    /// peer asked, which is what makes a leftover record visible if the peer never
+    /// finishes.
+    promised: Arc<Mutex<std::collections::BTreeSet<QuestionId>>>,
+}
+
+impl PipelineTable {
+    /// An empty table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records that the peer took a promise on `question_id`'s answer.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn note(&self, question_id: QuestionId) -> Result<()> {
+        let mut set = self
+            .promised
+            .lock()
+            .map_err(|_| Error::BuildFailed("pipeline table is poisoned"))?;
+        set.insert(question_id);
+        Ok(())
+    }
+
+    /// Resolves a promised answer, given the answer table and the transform.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when a lock is poisoned.
+    /// - [`Error::BuildFailed`] when `transform` is non-empty, which is the case this
+    ///   level cannot resolve (see the type docs).
+    pub fn resolve(
+        &self,
+        answers: &AnswerTable,
+        question_id: QuestionId,
+        transform: &[u16],
+    ) -> Result<PromiseResult> {
+        // A transform with steps addresses a field inside the result struct. That
+        // needs the result bytes and the peer's capability table, so it is refused
+        // explicitly rather than resolved to the wrong thing.
+        if !transform.is_empty() {
+            return Err(Error::BuildFailed(
+                "promised-answer transforms are not supported yet",
+            ));
+        }
+        match answers.get(question_id)? {
+            Some(answer) => Ok(match answer.state() {
+                AnswerState::Pending => PromiseResult::Pending,
+                // A result that was a capability names its export; one that was a
+                // struct has none.
+                _ => match answer.result_export() {
+                    Some(id) => PromiseResult::Capability(id),
+                    None => PromiseResult::NotACapability,
+                },
+            }),
+            None => Ok(PromiseResult::UnknownAnswer),
+        }
+    }
+
+    /// Forgets promises on `question_id`, returning whether any were recorded.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn release(&self, question_id: QuestionId) -> Result<bool> {
+        let mut set = self
+            .promised
+            .lock()
+            .map_err(|_| Error::BuildFailed("pipeline table is poisoned"))?;
+        Ok(set.remove(&question_id))
+    }
+
+    /// Number of answers with promises recorded.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn len(&self) -> Result<usize> {
+        let set = self
+            .promised
+            .lock()
+            .map_err(|_| Error::BuildFailed("pipeline table is poisoned"))?;
+        Ok(set.len())
+    }
+
+    /// Whether no promise is recorded.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn is_empty(&self) -> Result<bool> {
+        Ok(self.len()? == 0)
+    }
+}
+
 /// Tracks the ids of calls this side has received.
 #[derive(Clone, Debug, Default)]
 pub struct AnswerTable {
@@ -234,6 +373,7 @@ impl AnswerTable {
             id,
             Answer {
                 state: AnswerState::Pending,
+                result_export: None,
             },
         );
         Ok(())
@@ -241,10 +381,18 @@ impl AnswerTable {
 
     /// Records that this side sent a `Return` for `id`.
     ///
+    /// `result_export` is the capability the return handed over, when the result was
+    /// a capability rather than a struct. Pipelined calls on this answer resolve
+    /// through it.
+    ///
     /// # Errors
     /// - [`Error::BuildFailed`] when the lock is poisoned.
     /// - [`Error::BuildFailed`] when `id` has no open entry.
-    pub fn send_return(&self, id: QuestionId) -> Result<()> {
+    pub fn send_return_with(
+        &self,
+        id: QuestionId,
+        result_export: Option<ExportId>,
+    ) -> Result<()> {
         let mut map = self
             .inner
             .lock()
@@ -256,7 +404,28 @@ impl AnswerTable {
             return Err(Error::BuildFailed("duplicate return for an answer"));
         }
         entry.state = AnswerState::ReturnSent;
+        entry.result_export = result_export;
         Ok(())
+    }
+
+    /// Records that this side sent a `Return` for `id` with no capability result.
+    ///
+    /// # Errors
+    /// As [`Self::send_return_with`].
+    pub fn send_return(&self, id: QuestionId) -> Result<()> {
+        self.send_return_with(id, None)
+    }
+
+    /// The answer's entry, if any.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when the lock is poisoned.
+    pub fn get(&self, id: QuestionId) -> Result<Option<Answer>> {
+        let map = self
+            .inner
+            .lock()
+            .map_err(|_| Error::BuildFailed("answer table is poisoned"))?;
+        Ok(map.get(&id).cloned())
     }
 
     /// Records that the peer sent a `Finish` for `id`, dropping the entry.
@@ -611,10 +780,82 @@ mod tests {
     }
 
     #[test]
+    fn promise_resolution_reads_the_capability_an_answer_returned() {
+        let answers = AnswerTable::new();
+        let pipeline = PipelineTable::new();
+        answers.open(4).unwrap();
+        answers.send_return_with(4, Some(2)).unwrap();
+
+        assert_eq!(
+            pipeline.resolve(&answers, 4, &[]).unwrap(),
+            PromiseResult::Capability(2),
+            "an empty transform selects the returned capability"
+        );
+    }
+
+    /// An answer that returned a struct has no capability at the empty transform.
+    #[test]
+    fn promise_on_a_struct_answer_is_not_a_capability() {
+        let answers = AnswerTable::new();
+        let pipeline = PipelineTable::new();
+        answers.open(5).unwrap();
+        answers.send_return(5).unwrap();
+        assert_eq!(
+            pipeline.resolve(&answers, 5, &[]).unwrap(),
+            PromiseResult::NotACapability
+        );
+    }
+
+    /// A call may arrive before the return is sent; it is pending, not an error.
+    #[test]
+    fn promise_on_an_unreturned_answer_is_pending() {
+        let answers = AnswerTable::new();
+        let pipeline = PipelineTable::new();
+        answers.open(6).unwrap();
+        assert_eq!(
+            pipeline.resolve(&answers, 6, &[]).unwrap(),
+            PromiseResult::Pending
+        );
+    }
+
+    /// A transform with steps is refused: resolving it needs the result bytes and the
+    /// peer's capability table, which this level does not keep.
+    #[test]
+    fn promised_answer_transform_is_refused_not_guessed() {
+        let answers = AnswerTable::new();
+        let pipeline = PipelineTable::new();
+        answers.open(7).unwrap();
+        answers.send_return_with(7, Some(1)).unwrap();
+        assert!(pipeline.resolve(&answers, 7, &[0]).is_err());
+    }
+
+    #[test]
+    fn promise_on_an_unknown_answer_is_reported() {
+        let answers = AnswerTable::new();
+        let pipeline = PipelineTable::new();
+        assert_eq!(
+            pipeline.resolve(&answers, 9, &[]).unwrap(),
+            PromiseResult::UnknownAnswer
+        );
+    }
+
+    #[test]
+    fn pipeline_records_and_releases_notes() {
+        let pipeline = PipelineTable::new();
+        assert!(pipeline.is_empty().unwrap());
+        pipeline.note(3).unwrap();
+        assert_eq!(pipeline.len().unwrap(), 1);
+        assert!(pipeline.release(3).unwrap(), "a note was recorded");
+        assert!(pipeline.is_empty().unwrap());
+        assert!(!pipeline.release(3).unwrap(), "no note the second time");
+    }
+
+    #[test]
     fn tables_are_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<QuestionTable>();
         assert_send_sync::<AnswerTable>();
         assert_send_sync::<ExportTable>();
+        assert_send_sync::<PipelineTable>();
     }
 }

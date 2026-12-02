@@ -28,7 +28,9 @@ use std::sync::Arc;
 use capnp::error::{Error, Result};
 
 use crate::loop_::{self, Inbound, Return};
-use crate::tables::{AnswerTable, ExportTable, QuestionId, QuestionTable};
+use crate::tables::{
+    AnswerTable, ExportTable, PipelineTable, PromiseResult, QuestionId, QuestionTable,
+};
 use crate::wire::{self, MessageKind};
 use crate::{Capability, Registry};
 
@@ -41,6 +43,8 @@ pub struct Connection {
     questions: QuestionTable,
     answers: AnswerTable,
     exports: ExportTable,
+    /// Promises the peer has taken on answers, resolved through [`Self::answers`].
+    pipeline: PipelineTable,
     /// The capability a `Bootstrap` returns.
     bootstrap: Option<Arc<dyn Capability>>,
     /// Locally available capabilities, consulted when a `Call` names an export.
@@ -67,6 +71,7 @@ impl Connection {
             questions: QuestionTable::new(),
             answers: AnswerTable::new(),
             exports: ExportTable::new(),
+            pipeline: PipelineTable::new(),
             bootstrap,
             registry: Registry::new(),
         }
@@ -116,14 +121,16 @@ impl Connection {
             Inbound::None => {}
             Inbound::Bootstrap(question_id) => {
                 self.answers.open(question_id)?;
-                let reply = self.bootstrap_reply(question_id)?;
-                self.answers.send_return(question_id)?;
+                let (reply, export) = self.bootstrap_reply(question_id)?;
+                // The answer records the capability it handed over, which is what
+                // makes a pipelined call on this answer resolvable.
+                self.answers.send_return_with(question_id, Some(export))?;
                 out.push(reply);
             }
             Inbound::Call(call) => {
                 loop_::open_answer(&self.answers, &call)?;
-                let reply = self.answer_call(&call)?;
-                self.answers.send_return(call.question_id)?;
+                let (reply, export) = self.answer_call(&call)?;
+                self.answers.send_return_with(call.question_id, export)?;
                 out.push(reply);
             }
             Inbound::Return(ret) => {
@@ -138,6 +145,9 @@ impl Connection {
                 // may not have seen `noFinishNeeded`, or the two messages crossed.
                 // The table reports an unknown id; the protocol says to ignore it.
                 let _ = self.answers.receive_finish(question_id);
+                // The question id is free again, so no new call may name it: the
+                // promise record would only hold memory from here on.
+                let _ = self.pipeline.release(question_id);
             }
             Inbound::Release(release) => {
                 // Dropping the last reference releases the capability, which is the
@@ -159,18 +169,24 @@ impl Connection {
     }
 
     /// Answers a `Bootstrap` by exporting the bootstrap capability.
-    fn bootstrap_reply(&self, question_id: QuestionId) -> Result<Arc<Vec<u8>>> {
+    ///
+    /// Returns the reply and the export, which the answer table records so a
+    /// pipelined call can resolve to the same capability.
+    fn bootstrap_reply(&self, question_id: QuestionId) -> Result<(Arc<Vec<u8>>, u32)> {
         let capability = self.bootstrap.clone().ok_or(Error::BuildFailed(
             "no bootstrap capability is configured",
         ))?;
         // The export must exist before the descriptor naming it is sent, and it must
         // outlive the reply: the peer holds a callable reference from now on.
         let export_id = self.exports.export(capability)?;
-        wire::bootstrap_return(question_id, export_id)
+        Ok((wire::bootstrap_return(question_id, export_id)?, export_id))
     }
 
     /// Dispatches a call and encodes its return.
-    fn answer_call(&self, call: &crate::loop_::Call) -> Result<Arc<Vec<u8>>> {
+    ///
+    /// Returns the reply and, when the result was a capability, the export
+    /// representing it.
+    fn answer_call(&self, call: &crate::loop_::Call) -> Result<(Arc<Vec<u8>>, Option<u32>)> {
         // A call's target is either an export of ours or one of the capabilities the
         // connection was given directly.
         let capability = self.resolve_target(call)?;
@@ -180,28 +196,94 @@ impl Connection {
         // capability error into a transport error and lose the peer's explanation.
         match block_on(capability.as_ref().call(call.method, params)) {
             // The capability's result is a message of its own; the return copies its
-            // root object into the reply's content slot.
-            Ok(Ok(results)) => Ok(wire::results_return(call.question_id, results.bytes())?),
-            Ok(Err(error)) | Err(error) => Ok(wire::exception_return(
-                call.question_id,
-                &error.to_string(),
-            )?),
+            // root object into the reply's content slot. A result that is a bare
+            // capability is exported so a pipelined call on this answer can resolve
+            // to it, which is what a `Bootstrap` result is.
+            Ok(Ok(results)) => match Self::detect_capability_result(results.bytes()) {
+                Ok(export) => Ok((
+                    wire::results_return(call.question_id, results.bytes())?,
+                    export,
+                )),
+                // A capability result cannot be described to the peer yet, so it is
+                // reported as a call failure rather than as a return the peer would
+                // fail to interpret.
+                Err(error) => Ok((
+                    wire::exception_return(call.question_id, &error.to_string())?,
+                    None,
+                )),
+            },
+            Ok(Err(error)) | Err(error) => Ok((
+                wire::exception_return(call.question_id, &error.to_string())?,
+                None,
+            )),
         }
     }
 
     /// Finds the capability a call names.
     fn resolve_target(&self, call: &crate::loop_::Call) -> Result<Arc<dyn Capability>> {
-        // `importedCap` names one of the exports this side sent. A promised-answer
-        // target needs a pipeline table, which does not exist yet: refusing it is
-        // honest, while guessing an export would dispatch to the wrong capability.
         match &call.target {
+            // `importedCap` names one of the exports this side sent.
             crate::loop_::Target::ImportedCap(export_id) => self.exports.get(*export_id),
-            crate::loop_::Target::PromisedAnswer { .. } => Err(Error::BuildFailed(
-                "promise pipelining is not implemented",
-            )),
+            // A promised answer resolves through the capability its question returned.
+            crate::loop_::Target::PromisedAnswer {
+                question_id,
+                transform,
+            } => {
+                self.pipeline.note(*question_id)?;
+                match self.pipeline.resolve(&self.answers, *question_id, transform)? {
+                    PromiseResult::Capability(export_id) => self.exports.get(export_id),
+                    // The peer addressed a result that is not a capability, which is
+                    // a protocol error rather than something to substitute for.
+                    PromiseResult::NotACapability => Err(Error::BuildFailed(
+                        "promised answer's result is not a capability",
+                    )),
+                    // The call legitimately arrived before the answer exists. Queueing
+                    // it needs a task set, so it is reported rather than dropped.
+                    PromiseResult::Pending => Err(Error::BuildFailed(
+                        "promised answer has not resolved yet",
+                    )),
+                    PromiseResult::UnknownAnswer => Err(Error::BuildFailed(
+                        "promised answer names an unknown question",
+                    )),
+                }
+            }
             crate::loop_::Target::Unknown => {
                 Err(Error::BuildFailed("call target is not understood"))
             }
+        }
+    }
+
+    /// Detects whether `results`' root is a bare capability.
+    ///
+    /// A `Bootstrap` and a method returning an interface both produce one. Detecting
+    /// it here means the answer table can record the capability, so a pipelined call
+    /// resolves without walking message bytes.
+    ///
+    /// Such a result **cannot be re-exported** at this level: the capability index in
+    /// the result is meaningful only against the result's own capability table, and
+    /// this crate does not carry one. Returning `Err` is therefore the honest answer;
+    /// the caller turns it into an exception return rather than sending a return whose
+    /// capability index the peer could not resolve.
+    fn detect_capability_result(results: &[u8]) -> Result<Option<u32>> {
+        let reader = capnp::message::Reader::new(results)?;
+        let mut budget = capnp::message::Budget::new(usize::MAX);
+        let root = reader.root(&mut budget)?;
+        // Only a struct with a pointer section can hold a capability at slot 0.
+        // Without this check the read would address whatever word follows the struct.
+        if root.pointer_count() == 0 {
+            return Ok(None);
+        }
+        let ptr_word = root
+            .word_index()
+            .checked_add(root.data_size_words())
+            .ok_or(Error::BuildFailed("result root has no pointer section"))?;
+        match capnp::wire::capability_index(&reader, root.segment_id(), ptr_word) {
+            Ok(Some(_)) => Err(Error::BuildFailed(
+                "a capability result cannot be returned without its capability table",
+            )),
+            // `None` means the slot is null; a data pointer where a capability was
+            // expected means the result is a struct. Neither is a capability.
+            Ok(None) | Err(_) => Ok(None),
         }
     }
 
@@ -481,6 +563,112 @@ mod tests {
             content.get_u32(0),
             0xfeed,
             "the capability's value survives the copy"
+        );
+    }
+
+    /// The point of pipelining: a call addressed to a promised answer reaches the
+    /// capability the answer returned.
+    ///
+    /// The server answers a bootstrap question and exports its capability. The client
+    /// then addresses a call to *that answer* — before it has even read the return —
+    /// and the call reaches the same capability.
+    #[test]
+    fn pipelined_call_reaches_the_bootstrap_capability() {
+        let server = Connection::new(Some(Arc::new(Answerer { value: 0xcafe })));
+        let client = Connection::new(None);
+
+        // The bootstrap question: the server answers and records the export.
+        let (bootstrap_question, request) = client.start_bootstrap().unwrap();
+        let _ = server.handle(&request).unwrap();
+        assert_eq!(
+            server
+                .answers
+                .get(bootstrap_question)
+                .unwrap()
+                .unwrap()
+                .result_export(),
+            Some(0),
+            "the answer recorded the capability it returned"
+        );
+
+        // A call addressed to the bootstrap answer, empty transform: the level-0 form.
+        let call = wire::promised_answer_call_frame(1, bootstrap_question, 0).unwrap();
+        let replies = server.handle(&call).unwrap();
+        assert_eq!(replies.len(), 1);
+
+        let frame = wire::Frame::parse(replies[0].clone()).unwrap();
+        let reader = frame.reader().unwrap();
+        let mut budget = capnp::message::Budget::new(256);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        assert_eq!(ret.get_answer_id(), 1);
+        assert_eq!(
+            ret.which(),
+            Some(wire::rpc_capnp::r#return::ReturnWhich::Results),
+            "the pipelined call succeeded"
+        );
+        let payload = ret.get_results(&mut budget).unwrap();
+        let content = payload.reader.get_struct(0, &mut budget).unwrap();
+        assert_eq!(
+            content.get_u32(0),
+            0xcafe,
+            "the value came from the capability the answer returned"
+        );
+    }
+
+    /// A pipelined call before the answer exists is reported as pending, not
+    /// dispatched and not silently dropped.
+    #[test]
+    fn pipelined_call_before_the_return_is_pending() {
+        let server = Connection::new(Some(Arc::new(Answerer { value: 1 })));
+        // Open an answer without sending its return, which is the window a pipelined
+        // call is allowed to arrive in.
+        server.answers.open(8).unwrap();
+        let call = wire::promised_answer_call_frame(1, 8, 0).unwrap();
+        let error = server.handle(&call).unwrap_err();
+        assert!(
+            error.to_string().contains("has not resolved"),
+            "expected a pending report, got {error}"
+        );
+    }
+
+    /// A transform with steps addresses a capability nested in a result struct. That
+    /// needs the result bytes retained plus the peer's capability table, so it is
+    /// refused rather than resolved to the wrong capability.
+    #[test]
+    fn promised_answer_transform_is_refused() {
+        let server = Connection::new(Some(Arc::new(Answerer { value: 1 })));
+        server.answers.open(9).unwrap();
+        server.answers.send_return_with(9, Some(0)).unwrap();
+        let call = wire::promised_call_frame(1, 9, 0, 0).unwrap();
+        let error = server.handle(&call).unwrap_err();
+        assert!(
+            error.to_string().contains("transform"),
+            "expected a transform refusal, got {error}"
+        );
+    }
+
+    /// A `Finish` clears the promise record for that answer.
+    #[test]
+    fn finish_releases_the_pipeline_record() {
+        let server = Connection::new(Some(Arc::new(Answerer { value: 1 })));
+        let client = Connection::new(None);
+        let (bootstrap_question, request) = client.start_bootstrap().unwrap();
+        let replies = server.handle(&request).unwrap();
+
+        // Take a promise on the answer.
+        let call = wire::promised_answer_call_frame(1, bootstrap_question, 0).unwrap();
+        let _ = server.handle(&call).unwrap();
+        assert_eq!(server.pipeline.len().unwrap(), 1);
+
+        // The client finishes the bootstrap question.
+        let _ = client.handle(&replies[0]).unwrap();
+        let finish = wire::finish_frame(bootstrap_question).unwrap();
+        let _ = server.handle(&finish).unwrap();
+        assert!(
+            server.pipeline.is_empty().unwrap(),
+            "the finish cleared the promise record"
         );
     }
 

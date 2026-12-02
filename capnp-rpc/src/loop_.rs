@@ -261,16 +261,25 @@ fn read_call(
                 // `transform` is a list of ops; only `getPointerField` carries a
                 // value. Keeping just the field indices is enough to rediscover the
                 // capability once pipelining exists.
-                let ops = promised.get_transform(budget)?;
-                let mut transform = Vec::with_capacity(ops.len());
-                for i in 0..ops.len() {
-                    let op = ops.get(i, budget)?;
-                    // `noop` contributes no step, so only `getPointerField` matters.
-                    if let Some(
-                        wire::rpc_capnp::promised_answer::op::OpWhich::GetPointerField,
-                    ) = op.which()
-                    {
-                        transform.push(op.get_get_pointer_field());
+                //
+                // A null `transform` *is* the empty transform, which is the level-0
+                // form (the answer's result is the capability). Calling the list
+                // getter on it would fail with `NotAList`, turning a valid message
+                // into an error, so the absence is handled first.
+                let mut transform = Vec::new();
+                if promised.has_transform() {
+                    let ops = promised.get_transform(budget)?;
+                    transform.reserve(ops.len());
+                    for i in 0..ops.len() {
+                        let op = ops.get(i, budget)?;
+                        // `noop` contributes no step, so only `getPointerField`
+                        // matters.
+                        if let Some(
+                            wire::rpc_capnp::promised_answer::op::OpWhich::GetPointerField,
+                        ) = op.which()
+                        {
+                            transform.push(op.get_get_pointer_field());
+                        }
                     }
                 }
                 Target::PromisedAnswer {

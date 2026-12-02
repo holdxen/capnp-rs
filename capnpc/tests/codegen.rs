@@ -33,6 +33,7 @@ mod support;
 /// data words (the union discriminant in word 0, `typeId` in word 1) and one
 /// pointer (`list.elementType`).
 fn build_request() -> Vec<u8> {
+
     let builder = Builder::new_default();
     // CodeGeneratorRequest: 1 data word (holds capnpVersion), 4 pointers.
     let req = builder.init_root_struct(1, 4).unwrap();
@@ -120,6 +121,15 @@ fn generates_readers_from_a_self_built_request() {
         source.contains("pub fn get_child(self, budget: &mut ::capnp::message::Budget)"),
         "{source}"
     );
+    // Every pointer field needs a presence check, list fields included: a null
+    // pointer and an empty list both read as "no elements", and without it a caller
+    // cannot tell a missing list from an empty one.
+    for name in ["name", "child"] {
+        assert!(
+            source.contains(&format!("pub fn has_{name}(&self) -> bool")),
+            "missing presence check for {name}:\n{source}"
+        );
+    }
 }
 
 #[test]

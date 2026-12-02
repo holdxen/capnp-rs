@@ -254,6 +254,43 @@ pub fn bootstrap_return(question_id: u32, export_id: u32) -> Result<Arc<Vec<u8>>
     encode(&builder)
 }
 
+/// Builds a `Call` addressed to a promised answer with an **empty** transform.
+///
+/// This is the level-0 form the protocol requires: the answer's result *is* the
+/// capability, which is what a `Bootstrap` answer is. A transform with steps addresses
+/// a capability nested inside a result struct, and is what
+/// [`promised_call_frame`] builds.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn promised_answer_call_frame(
+    question_id: u32,
+    promise_question: u32,
+    method: u16,
+) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+
+        let call = root.init_struct(0, 3, 3)?;
+        call.set_u32(0, question_id)?;
+        call.set_u16(2, method)?;
+        call.set_u16(3, 0)?; // sendResultsTo.caller
+
+        // `target.promisedAnswer` is discriminant 1; `PromisedAnswer` has 1 data word
+        // and 1 pointer (`transform`, left null for the empty transform).
+        let target = call.init_struct(0, 1, 1)?;
+        target.set_u16(2, 1)?;
+        let promised = target.init_struct(0, 1, 1)?;
+        promised.set_u32(0, promise_question)?;
+
+        let payload = call.init_struct(1, 0, 2)?;
+        payload.init_list(0, capnp::wire::ElementSize::Byte, 1)?;
+    }
+    encode(&builder)
+}
+
 /// Builds a `Call` addressed to a promised answer of `promise_question`.
 ///
 /// A promised-answer target names a result that does not exist yet: the transform

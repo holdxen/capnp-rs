@@ -536,6 +536,14 @@ fn write_list_accessor(
                     );
                     let _ = writeln!(out, "            Ok({list_path}::Reader {{ inner }})");
                     let _ = writeln!(out, "        }}");
+                    // Presence check, as for every other pointer field: a null
+                    // pointer and an empty list both read as no elements, so without
+                    // this there is no way to distinguish them.
+                    let presence = format!("has_{name}");
+                    let _ = writeln!(out, "        #[must_use]");
+                    let _ = writeln!(out, "        pub fn {presence}(&self) -> bool {{");
+                    let _ = writeln!(out, "            self.reader.is_pointer_non_null({offset})");
+                    let _ = writeln!(out, "        }}");
                     } else {
                         // No emitted module: the raw struct-list view is still usable.
                         typed_list(out, &method, offset, "get_struct_list", "wire::StructList");
@@ -625,6 +633,14 @@ fn typed_list(out: &mut String, method: &str, offset: u32, getter: &str, ty: &st
         "            let body = self.reader.{getter}({offset}, budget)?;"
     );
     let _ = writeln!(out, "            {ty}::new(body, self.reader.message())");
+    let _ = writeln!(out, "        }}");
+    // A list field needs a presence check just like a text or struct field: a null
+    // pointer and an empty list are both "no elements"; the getter returns an empty
+    // view either way, so without this there is no way to tell the two apart.
+    let presence = escape_keyword(&format!("has_{}", method.trim_start_matches("get_")));
+    let _ = writeln!(out, "        #[must_use]");
+    let _ = writeln!(out, "        pub fn {presence}(&self) -> bool {{");
+    let _ = writeln!(out, "            self.reader.is_pointer_non_null({offset})");
     let _ = writeln!(out, "        }}");
 }
 

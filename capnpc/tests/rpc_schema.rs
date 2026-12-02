@@ -88,6 +88,23 @@ fn generated_code_compiles_for_the_rpc_schema() {
         "a union selector is generated"
     );
 
+    // A list field needs a presence check. `PromisedAnswer.transform` is a list whose
+    // null form is meaningful (it is the empty transform), so dispatch code has to be
+    // able to tell "absent" from "empty" -- and it cannot without this.
+    assert!(
+        source.contains("pub fn has_transform(&self) -> bool"),
+        "list fields must expose a presence check"
+    );
+
+    // An enum field is read from the data section, not followed as a pointer:
+    // `Exception.type` is a u16 code. Reading it as a struct would walk a slot the
+    // writer never wrote.
+    assert!(
+        source.contains("pub fn get_type(self) -> Option<self::r#type::Type>")
+            || source.contains("pub fn get_type(self) -> Option<"),
+        "an enum field gets a code-decoding getter"
+    );
+
     let dir = std::env::temp_dir().join("capnpc_rpcschema_compile");
     std::fs::create_dir_all(dir.join("src")).unwrap();
     let manifest = format!(

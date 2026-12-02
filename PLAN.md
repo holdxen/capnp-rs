@@ -940,10 +940,10 @@ RPC 层，从不进入 `capnp`。
 
 仍未实现（按阻塞关系排列）：
 
-1. **promise pipelining**。`Call.target.promisedAnswer` 现在被**忠实解码**为
-   `Target::PromisedAnswer { question_id, transform }`，信息没有丢失；但派发时
-   仍然拒绝，因为解析它需要一张 pipeline 表。把合法的 pipelined 调用当成「未知
-   capability」会误报，所以它单独有一个变体。
+1. **pipeline 的等待队列**。空 transform 的 `PromisedAnswer` 已经能派发（这正是
+   协议要求 level 0 支持的形式，因为 bootstrap 结果是裸 capability）；非空
+   transform 与「答案尚未返回」两种情况都明确报告，而不是猜。要支持前者需要保留
+   结果字节 + 对端能力表，要支持后者需要任务集。
 2. **真正的异步**：`Connection::handle` 是同步的，一次一帧。一个会真正等待的
    future 目前报 `Pending` 而不是被静默丢弃。要让连接并发，需要把传输层做成
    可交错的。

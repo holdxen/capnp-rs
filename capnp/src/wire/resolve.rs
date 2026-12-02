@@ -191,6 +191,29 @@ pub fn as_struct(msg: &Reader<'_>, segment_id: usize, word_index: usize) -> Resu
     })
 }
 
+/// The capability-table index a pointer names, read from anywhere in the message.
+///
+/// `Payload.content` and similar `AnyPointer` slots are located by their raw
+/// `(segment, word)` coordinates rather than through a struct field index, and a
+/// layered protocol that carries capabilities needs to read one directly. This keeps
+/// that read in the wire layer instead of each caller decoding the pointer itself.
+///
+/// # Errors
+/// - [`Error::NotACapability`] when the pointer is present but not a capability.
+/// - [`Error::OutOfBounds`] when the word does not exist.
+pub fn capability_index(
+    msg: &Reader<'_>,
+    segment_id: usize,
+    word_index: usize,
+) -> Result<Option<u32>> {
+    let ptr = Pointer::decode(msg.word(segment_id, word_index)?);
+    match ptr.kind() {
+        Kind::Other => Ok(Some(ptr.cap_index())),
+        _ if ptr.is_null() => Ok(None),
+        _ => Err(Error::NotACapability),
+    }
+}
+
 /// A resolved struct body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StructBody {

@@ -245,6 +245,10 @@ pub mod exception {
             let inner = ::capnp::wire::StructList::new(body, self.reader.message())?;
             Ok(self::detail_list::Reader { inner })
         }
+        #[must_use]
+        pub fn has_details(&self) -> bool {
+            self.reader.is_pointer_non_null(2)
+        }
     }
     pub mod r#type {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1205,6 +1209,10 @@ pub mod payload {
             let inner = ::capnp::wire::StructList::new(body, self.reader.message())?;
             Ok(super::cap_descriptor_list::Reader { inner })
         }
+        #[must_use]
+        pub fn has_cap_table(&self) -> bool {
+            self.reader.is_pointer_non_null(1)
+        }
     }
 }
 pub mod payload_list {
@@ -1249,6 +1257,10 @@ pub mod promised_answer {
             let body = self.reader.get_struct_list(0, budget)?;
             let inner = ::capnp::wire::StructList::new(body, self.reader.message())?;
             Ok(self::op_list::Reader { inner })
+        }
+        #[must_use]
+        pub fn has_transform(&self) -> bool {
+            self.reader.is_pointer_non_null(0)
         }
     }
     pub mod op {
