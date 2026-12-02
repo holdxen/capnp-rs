@@ -1677,6 +1677,50 @@ example**——它有 `read_message_bytes`、`read_message_bytes_future`、
 **顺带修掉自己的一处不一致**：`capnp-futures` 的文档示例里我第一版写了无界的
 `loop { poll }`，正是上一轮刚批评过的模式。改为有界 1000 次并附注释。
 
+### 11.6.21 运行时 API 与生成器的错位
+
+审计「公开函数没有调用方」时发现一条具体的：运行时有 `get_u8_masked` /
+`get_u16_masked` / `get_u32_masked` / `get_u64_masked` 与对应的 `set_*`，但**生成器一个
+都不用**——整数字段的掩码读写是生成器自己拼的 `^ mask` 与 `set_*_masked`，只有 float
+走了运行时访问器。
+
+原因是有符号字段：`get_u16_masked` 返回 `u16`，而字段可能是 `i16`，所以生成器要自己
+做 `as` 转换。但这个理由只对有符号成立，无符号那支完全可以直接用运行时的：
+
+```rust
+// 之前
+self.reader.get_u16(1) ^ 1000u16
+// 之后
+self.reader.get_u16_masked(1, 1000u16)
+```
+
+两处都改成了运行时访问器（有符号那支变成 `get_u64_masked(..) as i64`）。好处是掩码
+语义只在一个地方实现：运行时是 `value ^ mask`，生成器不再重复拼这个表达式。之前
+「运行时有 `_masked` 却没人用」本身就是这个重复的信号。
+
+### 11.6.22 一次没有完成的补测，以及为什么撤掉
+
+这轮还想给 `struct_reader::get_capability` / `get_capability_list` 补直接单测（它们
+只被生成代码调用）。写了 6 条，其中 4 条失败，全部**因为我的手算布局错了**：
+
+- `message(pointers)` helper 把 slot 0 的 word 算成 `2`，实际应是 `1`（body 起点）；
+- `cap(i)` 一度写成 `ptr(2, i)`，而 `Pointer::Kind::Other` 是 **3**，于是 capability 被
+  当成 far 指针读；
+- 列表指针的 body 偏移反复算错。
+
+我在一个临时 example 里逐项探查，花的时间超过了测试本身的价值。**决定撤掉**，理由是：
+`get_capability` 的单字段行为已有 `shapes.rs` 的 `an_interface_field_round_trips_its_index`
+端到端覆盖，`CapabilityList` 在 `list_types.rs` 有 6 条直接单测（含 null、越界、非
+capability 元素）。再补一份手写布局的测试，如果布局算错，测的是布局而不是访问器——
+这正是我刚刚踩的坑。
+
+记录在这里而不是默默删掉，是因为「哪些地方**有**覆盖」和「哪些地方我尝试过但判断不值得」
+是两件不同的事，后者不该看起来像遗漏。
+
+**教训**：Cap'n Proto 的手写布局有三个容易错的常量（body 从「指针后一个 word」起、
+`Other = 3`、list 的 `size | count << 3`），每一条我都错过至少一次。需要手写布局时，
+先用一个临时 example 打印解码结果，再写测试——或者干脆从已验证的布局复制。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是

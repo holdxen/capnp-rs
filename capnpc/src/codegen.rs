@@ -1992,10 +1992,15 @@ fn write_accessors(
                 if signed {
                     let _ = writeln!(
                         out,
-                        "            (self.reader.{accessor}({offset}) ^ {mask}) as {rust}"
+                        "            self.reader.{accessor}_masked({offset}, {mask}) as {rust}"
                     );
                 } else {
-                    let _ = writeln!(out, "            self.reader.{accessor}({offset}) ^ {mask}");
+                    // An unsigned field is exactly the runtime accessor's signature,
+                    // so the XOR happens there rather than being spelled out here.
+                    let _ = writeln!(
+                        out,
+                        "            self.reader.{accessor}_masked({offset}, {mask})"
+                    );
                 }
             } else {
                 let cast = if signed {
