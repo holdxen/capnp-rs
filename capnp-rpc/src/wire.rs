@@ -1368,6 +1368,27 @@ mod tests {
         );
     }
 
+    /// A `bootstrap_return`'s capability table is readable through the generated reader.
+    ///
+    /// This is the frame a server sends when a client asks for its bootstrap capability.
+    /// The reader path had been avoided in a test that originally used it, on the grounds
+    /// that it failed with `NotAList` — worth pinning down here rather than leaving the
+    /// workaround in place.
+    #[test]
+    fn a_bootstrap_return_carries_a_readable_capability_table() {
+        let frame = bootstrap_return(5, 3).unwrap();
+        with_return(&frame, |ret, budget| {
+            let payload = ret.get_results(budget)?;
+            assert!(payload.has_cap_table(), "the table slot is not null");
+            let table = payload.get_cap_table(budget)?;
+            assert_eq!(table.len(), 1, "one descriptor");
+            let descriptor = table.get(0, budget)?;
+            assert_eq!(descriptor.get_sender_hosted(), 3, "names the export");
+            Ok(())
+        })
+        .expect("the frame reads back");
+    }
+
     #[test]
     fn payload_pointer_is_none_when_null() {
         let bytes = encode_kind(MessageKind::Bootstrap, 1).expect("encode");
