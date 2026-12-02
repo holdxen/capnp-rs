@@ -6,6 +6,57 @@
 
 ---
 
+## 0. 结论（2026-12-03）
+
+这份文档最初是计划书，现在是结论书。**下面的内容按文档顺序记录设计与实证，本节是
+唯一需要先读的部分。**
+
+### 0.1 做到了什么
+
+| 判据 | 结果 |
+|---|---|
+| 全 safe Rust | `unsafe_code = "forbid"` 于 workspace 级；四个 crate 零 `unsafe` |
+| 消息读写无锁 | `capnp` 全 crate 零 `Mutex`/`RwLock`/`Atomic`；预算由调用方持有 |
+| 读侧 `Send + Sync` | 编译期断言覆盖全部公开读句柄；多线程共享读有测试 |
+| 零拷贝读取 | text / data / u8 list 直接返回 segment 切片，不分配 |
+| wire 格式互通 | **与 C++ 官方向两个方向都跑通** `Hello, Rust!`；8 个 C++ 布局字节级对照测试 |
+| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 79 个测试） |
+| RPC | level 1 完整，含 pipelining、双向 capability、参数回调、tail call |
+| 代码生成 | reader / builder / client / server + `capnp` 插件，真实 schema 全绿 |
+| `no_std` | `no_std + alloc` 与纯 `no_alloc` 读侧两条轨道都通过 |
+| 性能 | 混合读 1.06x 上游；RPC 往返 11.7 µs（本地）/ 33.5 µs（socket） |
+
+规模：345 个 workspace 测试，4 个 crate，全部 clippy `--all-targets` 零警告。
+
+### 0.2 边界在哪
+
+| 边界 | 性质 |
+|---|---|
+| RPC 只到 **level 1** | 协议允许；`Provide`/`Accept`/`Join` 与 `Disembargo.accept` 回 unimplemented |
+| builder 句柄非 `Send` | **语义不可能**：写侧句柄带 arena 引用（§8.2） |
+| 多字节 list 无零拷贝 | safe Rust 无法表达 `&[u8] -> &[T]` 的对齐断言（§1.3） |
+| RPC 层有锁 | 由用户显式授权的例外（D8），且锁从不跨 `.await`（§11.10.1） |
+| Miri 覆盖不含 tokio 测试 | Miri 构造不出 I/O reactor（§11.9） |
+| 纯常量索引读 4.8x 上游 | 那衡量优化器能删多少工作；safe 读不可折叠（§12） |
+
+**前四项是范围，不是欠账。** 每一条在设计期就写下了理由，不是事后解释。
+
+### 0.3 这个项目最值得记的一件事
+
+计划书列了 9 个阶段、30 项判据。**真正发现的问题，绝大多数不在计划里**——它们
+只在「用真实对端、真实字节、真实运行」时才暴露：
+
+- C++ 发的 `Disembargo` 只有一个数据 word，`context` 是 group 共享父存储——按 schema
+  行的位置推断偏移会写到段外（§15）。
+- `releaseParamCaps` 默认 true 且 `value XOR default` 编码，写逻辑 `false` 会被读成
+  `true`，导致每次带回调的调用泄漏一个 export（§11.10.2）。
+- null 指针读成 list 时，**五个访问器各自报 `NotAList`**——因为每个都写了自己的宽度
+  检查，没有一个考虑「空」的情况（§11.10.5）。
+- `next_outbound` 从排空结果里只取第一个帧，其余丢弃——单帧测试全绿，突发时静默丢数据。
+
+共同形状：**代码各自正确、放在一起才显出错**。计划书的判据抓不住它们，因为判据是
+「这个功能有没有」，而缺陷在「两个功能相遇时」。
+
 ## 1. 目标与非目标
 
 ### 1.1 要达成的（按优先级排序）
@@ -995,6 +1046,15 @@ RPC 特有的，而是任何 schema 都会遇到：
    引用兄弟模块时两者叠加。现在拆成 `path_to`（产出模块表达式）与
    `list_module_path`（把 `<T>_list` 放在元素模块旁边）。
 
+### 11.9 Miri 覆盖的边界
+
+`capnp` 整个在 Miri 下跑。`capnp-rpc` 里依赖 tokio runtime 的测试不行：Miri 构造不出
+tokio 的 I/O reactor（macOS 上报 `kqueue` 为不可用的外部函数）。因此那两个测试模块在
+Miri 下按 `cfg(all(test, not(miri)))` 编译排除，而不是逐个加 `ignore`——前者会让整个
+模块悄悄消失，后者至少每条都报「ignored」。字节层面的逻辑（framing、表、wire 构造）
+都在不需要 runtime 的测试里，Miri 仍然覆盖它们。注意 `#[tokio::test]` 本身就会构造
+runtime（调用 `kqueue`），所以哪怕测试体只做纯流操作，Miri 下也跑不了。
+
 ### 11.10.1 为什么用 `std::sync::Mutex` 而不是 `tokio::sync::Mutex`
 
 结论：**库内的 `std::sync::Mutex` guard 从不跨越 `.await`**，所以它不会「持锁等 I/O」。
@@ -1045,9 +1105,9 @@ RPC 特有的，而是任何 schema 都会遇到：
 守护测试：`a_burst_of_frames_is_delivered_in_order`（五帧按序送达）与
 `a_frame_queued_before_waiting_is_not_lost`（无人等待时先入队的帧仍能取到）。
 
-### 11.4.2 「null 一律等于默认值」这条规则
+### 11.10.3 「null 一律等于默认值」这条规则
 
-list 那五处缺陷（§11.4.1）的根因是一条没有写下来的规则：**null 指针表示字段未设置，
+list 那五处缺陷（§11.10.5）的根因是一条没有写下来的规则：**null 指针表示字段未设置，
 读它应得该类型的默认值**。这条规则对每个访问器都成立，不只是 list。
 
 各访问器当前的实现都**恰好**正确，写法却各不相同：
@@ -1057,14 +1117,14 @@ list 那五处缺陷（§11.4.1）的根因是一条没有写下来的规则：*
 | `get_struct` | 空 struct | 靠 `from_pointer` 内部的 null 检查 |
 | `get_text` / `get_data` | 空字节串 | 各自显式检查 `is_null()` |
 | `get_capability` | 索引 0 | 显式检查，并注明 0 同时表示「无能力」 |
-| list 各访问器 | 空列表 | §11.4.1 统一到 `is_pointer_list` / 空列表豁免 |
+| list 各访问器 | 空列表 | §11.10.5 统一到 `is_pointer_list` / 空列表豁免 |
 
 「恰好正确」到「有意如此」之间的空白，正是 list 那个缺陷存活的原因。所以规则现在
 有测试：`every_pointer_accessor_reads_a_null_slot_as_its_default` 逐个读 null 槽并断言
 默认值；`a_slot_beyond_the_pointer_section_is_a_default` 覆盖**槽本身不存在**的情形
 （与「槽存在但为 null」不同，但对外表现必须一致）。
 
-### 11.4.3 深嵌套的 copy 由 nesting budget 兜住
+### 11.10.4 深嵌套的 copy 由 nesting budget 兜住
 
 `copy` 是递归的：跟一个 struct 指针，复制它的 body，再递归进下一层。一条没有深度
 限制的链会**爆栈**——那不是可恢复的错误，进程会 abort，调用方拿不到 `Err`。
@@ -1077,7 +1137,7 @@ list 那五处缺陷（§11.4.1）的根因是一条没有写下来的规则：*
 读路径早有 `nesting_limit_bounds_pointer_chains` 一类测试，但 **copy 的多层 struct
 嵌套从未被测过**——而 copy 是 RPC 回传结果与 `unimplemented` 回显的必经路径。
 
-### 11.4.1 null 指针读成空列表（已修）
+### 11.10.5 null 指针读成空列表（已修）
 
 Cap'n Proto 里 null 指针表示「字段未设置」。对 list 字段，那是**空列表**，不是畸形
 消息。`as_list` 曾经不特判 null：null 的 kind 是 `Struct`（bits 0-1 为 0），
@@ -1103,7 +1163,7 @@ Cap'n Proto 里 null 指针表示「字段未设置」。对 list 字段，那�
 `a_null_capability_table_is_absent_not_invalid` 只断言「指针是 null」——**没有测读它**，
 所以这个缺陷一直没被发现。
 
-### 11.10.3 `select!` 的取消安全性
+### 11.10.6 `select!` 的取消安全性
 
 `Transport::run` 用 `select!` 在「读下一帧」与「写出站帧」之间切换，每次切换都会取消
 另一条分支。两条分支都必须可安全取消：
@@ -1122,28 +1182,7 @@ Cap'n Proto 里 null 指针表示「字段未设置」。对 list 字段，那�
 完成配额就停止服务并 drop transport，另一侧还在等答复。真实的 server 服务到对端关闭
 为止，所以正确形状是「一侧持续服务，另一侧发固定次数」。
 
-### 11.11 RPC 的性能画像（2026-12-03 实测）
-
-`bench/src/rpc_bench.rs` 测一次完整 call（best of 5，每次 1000 轮，release，
-本机 Apple silicon）：
-
-| 场景 | 每 call |
-|---|---|
-| `encode`：只构造 params 消息 | ~180 ns |
-| `framing`：写一帧 + 读一帧，无连接状态 | ~90 ns |
-| `local`：两端在内存 pipe 上，走真实 `Transport::run` | ~11.7 µs |
-| `roundtrip`：两端走 loopback socket | ~33.5 µs |
-
-**读法**：`framing` 是地板。`local` 比它高两个数量级，差距不在字节处理——消息只有
-一百多字节——而在每次 call 跨任务调度数次（客户端写、服务端读、服务端答、客户端读），
-每次唤醒都要过一次 scheduler。`roundtrip` 与 `local` 的差就是两次 socket 往返。
-
-**已试过但没用的优化**：同步能力不 spawn，先 poll 一次直接在同一帧完成（`dispatch`
-里的快路径）。它确实省掉了一次 spawn 和一次唤醒，但 `local` 从 10.7 µs 到 11.7 µs
-没有可辨变化——瓶颈在传输层的 `select!` 与 pipe 调度，不在任务数量。这个快路径保留
-下来了（省资源是真的，语义也一致），但**不能声称它改善了延迟**。
-
-### 11.10.1 framing 算术的单一实现
+### 11.10.7 framing 算术的单一实现
 
 `capnp-futures` 与 `capnp-rpc::Transport` 都需要「从首字算出这条消息有多少字节」。
 之前各写一份，且细节已经分歧：一个硬编码 `SEGMENT_LIMIT = 512`，另一个用
@@ -1181,14 +1220,26 @@ Cap'n Proto 里 null 指针表示「字段未设置」。对 list 字段，那�
 `capnp-futures` 全部 14 个测试可在 Miri 下跑（它不建 runtime），`Transport` 的测试
 不能——这是两者依赖不同的直接证据。
 
-### 11.9 Miri 覆盖的边界
+### 11.11 RPC 的性能画像（2026-12-03 实测）
 
-`capnp` 整个在 Miri 下跑。`capnp-rpc` 里依赖 tokio runtime 的测试不行：Miri 构造不出
-tokio 的 I/O reactor（macOS 上报 `kqueue` 为不可用的外部函数）。因此那两个测试模块在
-Miri 下按 `cfg(all(test, not(miri)))` 编译排除，而不是逐个加 `ignore`——前者会让整个
-模块悄悄消失，后者至少每条都报「ignored」。字节层面的逻辑（framing、表、wire 构造）
-都在不需要 runtime 的测试里，Miri 仍然覆盖它们。注意 `#[tokio::test]` 本身就会构造
-runtime（调用 `kqueue`），所以哪怕测试体只做纯流操作，Miri 下也跑不了。
+`bench/src/rpc_bench.rs` 测一次完整 call（best of 5，每次 1000 轮，release，
+本机 Apple silicon）：
+
+| 场景 | 每 call |
+|---|---|
+| `encode`：只构造 params 消息 | ~180 ns |
+| `framing`：写一帧 + 读一帧，无连接状态 | ~90 ns |
+| `local`：两端在内存 pipe 上，走真实 `Transport::run` | ~11.7 µs |
+| `roundtrip`：两端走 loopback socket | ~33.5 µs |
+
+**读法**：`framing` 是地板。`local` 比它高两个数量级，差距不在字节处理——消息只有
+一百多字节——而在每次 call 跨任务调度数次（客户端写、服务端读、服务端答、客户端读），
+每次唤醒都要过一次 scheduler。`roundtrip` 与 `local` 的差就是两次 socket 往返。
+
+**已试过但没用的优化**：同步能力不 spawn，先 poll 一次直接在同一帧完成（`dispatch`
+里的快路径）。它确实省掉了一次 spawn 和一次唤醒，但 `local` 从 10.7 µs 到 11.7 µs
+没有可辨变化——瓶颈在传输层的 `select!` 与 pipe 调度，不在任务数量。这个快路径保留
+下来了（省资源是真的，语义也一致），但**不能声称它改善了延迟**。
 
 ## 12. P9 — 稳定化
 
@@ -1258,10 +1309,10 @@ runtime（调用 `kqueue`），所以哪怕测试体只做纯流操作，Miri �
 
 ---
 
-## 15. 当前总状态（2026-12-02 收尾）
+## 15. 阶段明细（2026-12-03 收尾）
 
-计划书是分阶段写的，早期章节里的「⬜ 待 Px」反映的是写作时的状态。本节是唯一
-的权威清单；上面各章的标记已按实际结果更正。
+**结论见 §0**，那里是给读者的摘要。本节是逐阶段的验收明细，供追溯用：计划书是按
+阶段写的，早期章节里的「⬜ 待 Px」反映的是写作时的状态，这里的标记已按实际结果更正。
 
 | 阶段 | 状态 | 验收证据 |
 |---|---|---|
