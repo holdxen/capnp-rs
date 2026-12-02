@@ -112,6 +112,10 @@ pub fn read_message_from_slice(bytes: &[u8]) -> Result<Reader<'_>> {
 }
 
 /// Future type for [`read_message_bytes`], named so callers can assert `Send`.
+///
+/// # Errors
+/// Resolves to [`Error::Truncated`] when the source ends before the message does, or
+/// [`Error::LimitExceeded`] when it exceeds `word_limit`.
 #[allow(clippy::elidable_lifetime_names, clippy::manual_async_fn)]
 pub fn read_message_bytes_future<R>(
     read: R,

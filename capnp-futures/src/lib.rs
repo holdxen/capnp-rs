@@ -20,6 +20,10 @@ use std::future::Future;
 ///
 /// Returned as `impl Future + Send` rather than `async fn` so the `Send` guarantee is
 /// part of the public signature instead of an inferred, silently-changeable property.
+///
+/// # Errors
+/// The future resolves to whatever [`capnp::message::Reader::new`] returns:
+/// [`capnp::error::Error::Truncated`] or [`capnp::error::Error::BadSegmentCount`].
 #[allow(clippy::elidable_lifetime_names, clippy::manual_async_fn)]
 pub fn read_message<'a>(
     bytes: &'a [u8],

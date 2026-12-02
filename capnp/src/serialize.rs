@@ -10,6 +10,10 @@ use crate::message::Reader;
 ///
 /// The slice may extend past the end of the message; on success it is advanced to
 /// the first byte after the message.
+///
+/// # Errors
+/// - [`Error::Truncated`] when the slice is shorter than the declared table or bodies.
+/// - [`Error::BadSegmentCount`] when the declared segment count is out of range.
 pub fn read_message_from_flat_slice<'a>(
     slice: &mut &'a [u8],
     budget_words: usize,

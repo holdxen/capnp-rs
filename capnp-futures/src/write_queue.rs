@@ -68,6 +68,11 @@ impl<M> Sender<M> {
     ///
     /// Dropping the returned future does not cancel the write; the queue task keeps
     /// the message until it is done with it.
+    ///
+    /// # Errors
+    /// Resolves to the write error that ended the queue, or to
+    /// [`Error::BuildFailed`] when the queue task has already stopped. The message is
+    /// returned in the error so the caller keeps its buffer.
     pub fn send(&self, message: M) -> impl Future<Output = Result<M>> + Send + 'static
     where
         M: Send + 'static,
@@ -110,7 +115,11 @@ impl<M> Sender<M> {
 /// Creates a write queue around `writer`.
 ///
 /// Returns the sender and the task that performs the writes. The task finishes when
-/// every sender is dropped, or when [`Sender::terminate`] is used.
+/// every sender is dropped.
+///
+/// # Errors
+/// The returned task resolves to the first error from `writer`, after which no further
+/// messages are accepted.
 pub fn write_queue<W, M>(writer: W) -> (Sender<M>, impl Future<Output = Result<()>> + Send)
 where
     W: AsyncWrite + Unpin + Send,

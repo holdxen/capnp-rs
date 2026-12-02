@@ -163,7 +163,7 @@ impl Frame {
 
 /// Builds a `Message` envelope with the given kind.
 ///
-/// Returns the [`Builder`] so the caller can fill in the variant's payload before
+/// Returns the [`capnp::message::Builder`] so the caller can fill in the variant's payload before
 /// serializing. `Message` has one data word (the discriminant) and one pointer per
 /// variant that carries a payload, which is why the shape has to be supplied.
 ///

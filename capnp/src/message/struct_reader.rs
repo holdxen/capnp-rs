@@ -240,7 +240,8 @@ impl<'m, 'a> StructReader<'m, 'a> {
     /// Follows pointer field `i` as a nested struct.
     ///
     /// # Errors
-    /// Propagates errors from [`Self::from_pointer`].
+    /// Propagates resolution errors: a non-struct pointer, an out-of-bounds body, or a
+    /// budget that cannot cover the nested body.
     pub fn get_struct(&self, i: usize, budget: &mut Budget) -> Result<Self> {
         let Some(ptr_word) = self.body.pointer_word(i) else {
             return Ok(Self::null(self.msg));

@@ -56,6 +56,10 @@ impl<'m, 'a> Cursor<'m, 'a> {
     }
 
     /// Parses the root struct, charging the traversal budget.
+    ///
+    /// # Errors
+    /// Propagates resolution errors from the underlying reader: a root that is not a
+    /// struct pointer, an out-of-bounds body, or a budget that cannot cover it.
     pub fn root(&mut self) -> Result<StructReader<'m, 'a>> {
         self.msg.root(self.budget)
     }

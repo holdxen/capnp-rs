@@ -30,6 +30,13 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # Broken intra-doc links are a documentation defect, and the crate's claims live
+      # in its docs: a link to a method that was renamed or removed silently misleads.
+      - name: Docs
+        run: cargo doc --workspace --no-deps --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings
+
       # The runtime supports `no_std + alloc`; a `std` leak would fail here.
       - name: Test without std
         run: |

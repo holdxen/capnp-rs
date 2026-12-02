@@ -2,7 +2,7 @@
 //!
 //! Owning the arena makes [`Builder`] itself `Send` (a `RefCell` is `Send` when its
 //! contents are), though never `Sync`. Handles borrowed from it are neither, as
-//! documented in [`super::struct_builder`].
+//! documented on [`super::StructBuilder`].
 
 use super::arena::Arena;
 use super::struct_builder::StructBuilder;

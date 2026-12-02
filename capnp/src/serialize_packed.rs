@@ -135,7 +135,7 @@ fn pack_word(word: [u8; BYTES_PER_WORD]) -> (u8, [u8; BYTES_PER_WORD]) {
 /// The whole stream is decoded first, then the segment table is read from the result.
 /// Decoding incrementally and stopping at the table's declared size sounds tidier but
 /// couples two concerns and is easy to get wrong; unpacking is cheap, and a decoded
-/// message is validated anyway once the [`Reader`] parses it.
+/// message is validated anyway once the [`crate::message::Reader`] parses it.
 ///
 /// # Errors
 /// - [`Error::Truncated`] when the packed stream ends mid-block.

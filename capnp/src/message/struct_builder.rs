@@ -346,8 +346,9 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
 
     /// Initializes pointer field `i` as text of exactly `len` bytes (plus NUL).
     ///
-    /// The string content is written through [`Self::text_bytes_mut`]; a leading write
-    /// helper is provided by [`Self::set_text`] for the common case.
+    /// The text is written by [`Self::set_text`], which allocates and fills the list in
+    /// one step. This method exists for callers that need the element count established
+    /// before the bytes are known.
     ///
     /// # Errors
     /// - [`Error::OutOfBounds`] when the field index is out of range.

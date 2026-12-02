@@ -2,7 +2,8 @@
 //!
 //! A generated accessor knows its field offsets because they are baked into its code.
 //! Dynamic access needs the same information as *data*, so a message can be read by
-//! field name. This module supplies that description; [`super::dynamic`] uses it.
+//! field name. This module supplies that description for callers that resolve a field
+//! by name rather than by a generated accessor.
 //!
 //! The descriptions are plain `&'static` tables rather than anything registry-like:
 //! there is no global state, no `TypeId` lookup and no initialisation order to get

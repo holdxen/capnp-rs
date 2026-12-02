@@ -289,7 +289,7 @@ pub enum PromiseResult {
 /// transform addresses a capability nested inside a result struct; resolving it needs
 /// the result bytes retained past the return plus the peer's capability table,
 /// neither of which this level keeps. Such a call is reported as
-/// [`PromiseResult::NotACapability`] rather than guessed at.
+/// `PromiseResult::NoResult` rather than guessed at.
 #[derive(Clone, Debug, Default)]
 pub struct PipelineTable {
     /// Answer ids that had a promise taken on them, so `Finish` knows what to clear.

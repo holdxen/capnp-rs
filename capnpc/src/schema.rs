@@ -560,7 +560,7 @@ fn read_enumerant(
     Ok(Enumerant { name, code_order })
 }
 
-/// Reads `slot.defaultValue` as a [`Default`].
+/// Reads `slot.defaultValue` as a [`crate::schema::Default`].
 ///
 /// The `Value` union keeps its discriminant in data slot 0 and the value itself in slot
 /// 1 (or bit 0 for `bool`). The slot is absent when the default is the zero value, and

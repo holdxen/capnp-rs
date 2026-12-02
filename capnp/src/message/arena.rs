@@ -20,9 +20,10 @@
 //! ## Borrow discipline
 //!
 //! Every write takes the `RefCell` borrow for the duration of that one write and
-//! releases it before returning. The one exception is [`Arena::bytes_mut`], which
-//! hands out a `RefMut<[u8]>` view of message memory; writing anything else while
-//! that view is alive panics with `already borrowed`.
+//! releases it before returning. Callers pass their bytes in rather than receiving a
+//! mutable view, which is what removed the `&mut [u8]` handle this module used to
+//! expose: a borrow that outlived the call could not be reconciled with several live
+//! handles (decision D5).
 
 use alloc::vec::Vec;
 use core::cell::RefCell;

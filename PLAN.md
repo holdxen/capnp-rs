@@ -1010,7 +1010,11 @@ RPC 特有的，而是任何 schema 都会遇到：
     纯 safe 读无法被折叠成常量，这是 G1 的价格而非缺陷。
   - 生成器现在给每个 `pub fn` 发 `#[inline]`（上游同样如此，321 处）：跨 crate 调用
     不内联时，getter 是一次真实调用，实测曾使混合读从 1.06x 恶化到 1.14x。
-- 文档：每个公开 API 的 `# Errors`、`# Panics` 齐全（仓库已开 `missing_docs = "warn"`）
+- **文档：已完成。** `cargo doc --workspace --no-deps --document-private-items` 在
+  `RUSTDOCFLAGS=-D warnings` 下零警告；所有公开的 `Result` 函数都有 `# Errors`。
+  修掉了 9 处失效的 intra-doc 链接——它们指向改成 safe 写 API 时已移除的
+  `Arena::bytes_mut` / `StructBuilder::text_bytes_mut`，以及一个拼错的变体名。
+  CI 增加了这一步，否则失效链接会在没有任何提示的情况下积累。
 - 发布流程：`capnp` → `capnpc` → `capnp-futures` → `capnp-rpc` 全路径版本锁定（用 `{ version = "x.y", path = ... }` 形式，与上游 CI 的 `--all` 一致）
 
 ---
