@@ -58,7 +58,6 @@ fn groups_are_flagged() {
 }
 
 #[test]
-#[ignore = "known limitation: unions nested inside groups (see PLAN.md 10.3)"]
 fn generated_code_compiles_for_the_full_schema() {
     let msg = Reader::new(SCHEMA_REQUEST).unwrap();
     let req = request(&msg);
@@ -109,12 +108,8 @@ capnp = {{ path = "{}" }}
     std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
     std::fs::write(dir.join("src/lib.rs"), &source).unwrap();
 
-    // Known limitation: `schema.capnp` contains nested unions inside groups
-    // (`Field.ordinal`), and the discriminant of those currently reads as 65528
-    // because `Field.discriminantValue` and `Field.slot.offset` share data slot 1 at
-    // different widths. Generated code for that construct does not compile, so this
-    // test is marked `#[ignore]` until the group-union case is handled.
-    // See PLAN.md section 10.3.
+    // `-D warnings`: unused imports, shadowed getters and mis-cased names all
+    // compiled cleanly once already; this keeps them from coming back.
     let status = std::process::Command::new(env!("CARGO"))
         .args(["build", "--quiet"])
         .env("RUSTFLAGS", "-D warnings")
@@ -150,35 +145,48 @@ fn generated_names_are_distinct_per_struct() {
     );
 }
 
-/// Pins the known group-union defect with concrete numbers.
+/// Union discriminants in `schema.capnp` must match the values upstream reports.
 ///
-/// `schema.capnp` has unions nested inside groups (`Field.ordinal`, `Node.struct`,
-/// ...). For those, `Field.discriminantValue` and `Field.slot.offset` share data slot 1
-/// at different widths, and the reader currently recovers the wrong discriminant.
-///
-/// This test asserts the *observed* wrong value so the defect is visible in test output
-/// rather than silently producing uncompilable code. When the defect is fixed, this
-/// test must be updated deliberately.
+/// These used to read garbage for unions nested inside groups, because list elements
+/// were assumed to share a segment with the struct holding the pointer. A far pointer
+/// can place the list body elsewhere, and the elements were then read out of the wrong
+/// segment — the values looked plausible enough that only the discriminant comparison
+/// exposed it.
 #[test]
-fn group_union_discriminant_is_currently_wrong() {
+fn union_discriminants_match_upstream() {
     let msg = Reader::new(SCHEMA_REQUEST).unwrap();
     let req = request(&msg);
     let nodes = req.nodes().unwrap();
 
-    let ty = nodes
-        .iter()
-        .find(|n| n.display_name == "schema.capnp:Type")
-        .expect("Type node exists");
+    let by_name = |name: &str| -> capnpc::schema::Node {
+        nodes
+            .iter()
+            .find(|n| n.display_name == name)
+            .unwrap_or_else(|| panic!("{name} exists"))
+            .clone()
+    };
 
-    // Expected (from upstream's generated bindings): void = 0, bool = 1, int8 = 2.
-    // Observed: the first member reads a garbage value derived from the wrong slot.
-    let first = &ty.fields[0];
-    assert_eq!(first.name, "void", "the first Type member is `void`");
-    assert_eq!(
-        first.discriminant_value, 65528,
-        "KNOWN DEFECT: discriminant reads as 0xfff8 instead of 0; \
-         update this assertion when the group-union case is fixed"
-    );
-    // The fields and their count are correct; only the discriminant is affected.
-    assert_eq!(ty.fields.len(), 19);
+    // `Type` is a 19-member union whose members are 0..=18 in declaration order.
+    let ty = by_name("schema.capnp:Type");
+    assert_eq!(ty.fields.len(), 19, "Type has nineteen members");
+    for (i, field) in ty.fields.iter().enumerate() {
+        assert_eq!(
+            field.discriminant_value, u16::try_from(i).unwrap(),
+            "Type.{} must have discriminant {i}, got {}",
+            field.name, field.discriminant_value
+        );
+    }
+
+    // A union nested inside a group: `Field.ordinal` holds `implicit`/`explicit`.
+    let ordinal = by_name("schema.capnp:Field.ordinal");
+    assert_eq!(ordinal.fields.len(), 2);
+    assert_eq!(ordinal.fields[0].name, "implicit");
+    assert_eq!(ordinal.fields[0].discriminant_value, 0);
+    assert_eq!(ordinal.fields[1].name, "explicit");
+    assert_eq!(ordinal.fields[1].discriminant_value, 1);
+
+    // Non-union fields keep the documented sentinel.
+    let node = by_name("schema.capnp:Node");
+    let id = node.fields.iter().find(|f| f.name == "id").unwrap();
+    assert_eq!(id.discriminant_value, u16::MAX);
 }

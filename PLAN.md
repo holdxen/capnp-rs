@@ -755,23 +755,23 @@ getter 与动态 `Value` 路径，逐字段比较 id/count/float/bool/text/data/
 
 ---
 
-### 10.3 已知缺陷：group 内嵌套的 union
+### 10.3 已修复：group 内嵌套的 union（段错位）
 
-`Field.discriminantValue` 与 `Field.slot.offset` **共享数据槽 1**（`slot` 是 group，
-共享父存储），但宽度不同（u16 vs u32）。上游用
-`get_data_field_mask::<u16>(1, 0xffff)` 在 16 位粒度读取，`slot.offset` 用
-`get_data_field::<u32>(1)` 在 32 位粒度读取——两者读的是**不同字节**。
+**症状**：`schema.capnp` 里 group 内嵌套的 union 判别值读错（`Type.void` 得到
+65528 而非 0），生成代码出现重复判别值、无法编译。
 
-我们的实现对普通 struct 的 union 是正确的（`Node.which` 读出 0-5，与上游一致），
-但对 **group 内嵌套的 union**（`Field.ordinal`、`Node.struct` 等）判别值读错
-（`Type.void` 得到 65528 而非 0）。
+**真实原因与 union 无关。** `list 的元素与持有指针的 struct 并不保证同段`：
+far pointer 可以把列表体放到另一个段。而我在性能优化时让
+`get_struct_from_list` 复用父句柄缓存的段切片，于是从**错误的段**读元素。
 
-影响：`schema.capnp` 生成的代码中，这类 union 的 `which` 枚举出现重复判别值，
-**无法编译**。
+判别值恰好是最先暴露的症状（它依赖具体字节），而普通字段读取得到的值
+「看起来合理」，所以只有与已知答案对照才能发现。
 
-状态：`capnpc/tests/schema_self.rs::group_union_discriminant_is_currently_wrong`
-用具体数值钉住缺陷；`generated_code_compiles_for_the_full_schema` 标记 `#[ignore]`。
-修复时需故意更新这两处。
+**修复**：按 `list.segment_id` 重新取段。代价为零（重新测过性能，无变化）。
+
+**回归测试**：`capnp/tests/lists.rs::struct_list_elements_in_another_segment`
+构造父子分处两段的列表。已验证它有鉴别力——把修复回退后该测试失败
+（读到 4294967298 而非 111）。
 
 ### 10.4 性能基准（`bench/`）
 

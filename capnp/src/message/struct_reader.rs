@@ -424,11 +424,16 @@ impl<'m, 'a> StructReader<'m, 'a> {
             pointer_count: list.struct_pointer_count,
         };
         budget.charge(element.data_words + element.pointer_count)?;
-        // Elements live in the same segment as the list, so the cached slice is reused.
+        // The list and its elements are *not* guaranteed to share a segment: a far
+        // pointer can place the list body in a different one from the struct that
+        // holds the pointer. Re-fetch by `list.segment_id` rather than reusing the
+        // parent's slice -- reusing it silently reads the wrong segment, which is
+        // invisible until two segments happen to hold plausible data at the same word.
+        let segment = self.msg.segment(list.segment_id)?;
         Ok(Self {
             msg: self.msg,
             body: element,
-            segment: self.segment,
+            segment,
         })
     }
 

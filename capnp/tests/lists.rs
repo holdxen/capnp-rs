@@ -4,6 +4,9 @@
 //! Pointers are built with the typed helpers in `support` so the kind bits cannot
 //! be forgotten (a mistake that silently turns a list into a struct).
 
+// Test fixtures use small hand-built word counts.
+#![allow(clippy::cast_possible_truncation)]
+
 use capnp::error::Error;
 use capnp::message::{Budget, Reader, StructReader};
 use capnp::wire::{ElementSize, PrimitiveListReader};
@@ -171,4 +174,59 @@ fn handles_remain_send_and_sync() {
     assert_send_sync::<StructReader<'static, 'static>>();
     assert_send_sync::<PrimitiveListReader<'static, 'static, u8>>();
     assert_send_sync::<PrimitiveListReader<'static, 'static, u64>>();
+}
+
+/// A struct list whose body lives in a *different segment* from its parent struct.
+///
+/// This is the shape that made every discriminant in `schema.capnp` read garbage: a
+/// far pointer can place a list body in another segment, and a reader that reuses the
+/// parent's segment slice then reads the wrong words. The values stay plausible, so
+/// only a cross-check against a known answer catches it.
+#[test]
+fn struct_list_elements_in_another_segment() {
+    // Two segments.
+    //   Segment 0: [root struct ptr, root data, far pointer -> seg 1]
+    //   Segment 1: [struct-list ptr, tag, element 0 data, element 1 data]
+    let seg0 = [struct_ptr(0, 1, 1), 0, far_ptr(1, 0, false)];
+    let seg1 = [
+        list_ptr(0, 7, 2),   // inline composite, 2 words of elements
+        struct_ptr(2, 1, 0), // tag: 2 elements, 1 data word each
+        111u64,
+        222u64,
+    ];
+
+    let bytes = two_segments(&seg0, &seg1);
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(256);
+    let root = reader.root(&mut budget).unwrap();
+
+    // The parent struct is in segment 0.
+    assert_eq!(root.segment_id(), 0);
+
+    let list = root.get_struct_list(0, &mut budget).unwrap();
+    assert_eq!(list.segment_id, 1, "the list body is in segment 1");
+    assert_eq!(list.element_count, 2);
+
+    let e0 = root.get_struct_from_list(list, 0, &mut budget).unwrap();
+    let e1 = root.get_struct_from_list(list, 1, &mut budget).unwrap();
+    // Elements must be read from segment 1, not from the parent's segment 0.
+    assert_eq!(e0.segment_id(), 1);
+    assert_eq!(e0.get_u64(0), 111, "element 0 comes from segment 1");
+    assert_eq!(e1.get_u64(0), 222, "element 1 comes from segment 1");
+}
+
+/// Wraps two segment bodies into a two-segment message.
+fn two_segments(seg0: &[u64], seg1: &[u64]) -> Vec<u8> {
+    let mut bytes = vec![0u8; 8];
+    bytes[0..4].copy_from_slice(&1u32.to_le_bytes()); // 2 segments
+    bytes[4..8].copy_from_slice(&u32::try_from(seg0.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&u32::try_from(seg1.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&[0u8; 4]); // pad the table to a word boundary
+    for w in seg0 {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    for w in seg1 {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    bytes
 }
