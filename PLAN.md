@@ -628,13 +628,17 @@ pub struct SegmentBuf { words: Vec<Word> }   // 或 into_raw 的 safe 封装
 
 ## 9. P5 — 代码生成
 
+> **状态（2026-12-02）：已打通「请求 → 生成 → 编译」全链路，无需 C++ 二进制。**
+
 ### 9.1 范围
 
 `capnpc` 需要产出与上游**不同的** Rust 代码（因为 API 形状不同），但必须解析**同一个** `CodeGeneratorRequest`。
 
 | 组件 | 上游 | 新项目 |
 |---|---|---|
-| `CompilerCommand`（build.rs 入口） | `lib.rs:391` 行 | 已有骨架，需补 `capnp compile` 调用 |
+| 请求解析（`schema.capnp`） | — | ✅ `capnpc/src/schema.rs` |
+| 代码生成 | 3,051 行 | ✅ `capnpc/src/codegen.rs`（struct reader 部分） |
+| `CompilerCommand`（build.rs 入口） | 391 行 | ⬜ 待 `capnp` 二进制 |
 | `codegen.rs` | 3,051 行 | 重写，预计 2,200–2,600 行 |
 | `codegen_types.rs` | 445 行 | 重写 |
 | `pointer_constants.rs` | 124 行 | 重写 |
@@ -669,6 +673,33 @@ pub fn get_params(self, budget: &mut Budget) -> Result<payload::Reader<'a>> { ..
 **这是一次全量 API 变更**，意味着生成代码不能与上游共用（可以借鉴结构，不能复制输出）。但变更范围比初稿预估的小得多：**只有指针 getter 的签名变了，标量与 `has_*` 保持原样**，因此风险 R2 的样板量可控。
 
 产出的权威参照是 `capnp/tests/codegen_shape.rs`——它手写了生成器应产出的代码，P5 完成时应能逐字形对上。
+
+### 9.2.1 关键洞察：请求本身就是消息
+
+`CodeGeneratorRequest` 是普通的 Cap'n Proto 数据，所以可以用**本项目的运行时**解析它。
+这让整条链路可以在没有 C++ `capnp` 二进制的情况下端到端测试：测试用**写侧**构造一份请求，
+用**读侧**解析，再交给生成器。
+
+`capnpc/tests/codegen.rs` 的五个测试：
+
+| 测试 | 验证 |
+|---|---|
+| `generates_readers_from_a_self_built_request` | 节点/字段被正确解析，生成代码形态符合 D2 |
+| `generated_code_actually_compiles` | **把生成的源码写成独立 crate 并用 cargo 编译** |
+| `generated_code_compiles_against_the_runtime` | 结构性质（括号平衡、指针 getter 必须带 budget） |
+| `rejects_unsupported_types_rather_than_emitting_broken_code` | 不支持的类型报错而非产出坏代码 |
+| `generated_source_is_inspectable` | 输出可人读，getter 在 `impl` 内 |
+
+最后一条 `generated_code_actually_compiles` 是最强的验证：它真的调用 `cargo build`。
+
+### 9.2.2 一个必须分清的概念：字段 ordinal ≠ 段内偏移
+
+`schema.capnp` 里每个字段序号（`@0`、`@13`）只是**声明顺序**；实际读写位置由编译器的
+`offset` 决定，是所在 section（data 或 pointer）内的**槽位下标**。
+
+我最初的常量表把二者混用，导致 `fields @13` 被当成指针槽 13，读出了 `OutOfBounds`。
+修正后：`Node.fields` 是指针槽 3，`Field.slot.type` 是指针槽 2，`Type.typeId` 是数据槽 1。
+这类错误不会给出编译错误，只会给出错误的读取结果或越界报错，所以只能靠端到端测试发现。
 
 ### 9.3 实现顺序建议
 

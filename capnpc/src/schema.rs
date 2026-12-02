@@ -1,0 +1,375 @@
+//! A minimal, read-only model of `schema.capnp`'s `CodeGeneratorRequest`.
+//!
+//! `capnpc` receives a serialized `CodeGeneratorRequest` from the `capnp` tool. That
+//! message is ordinary Cap'n Proto data, so this crate parses it with its own runtime
+//! rather than depending on generated bindings — which is also what makes the whole
+//! pipeline testable without the C++ binary: a request can be built by hand.
+//!
+//! Only the parts code generation needs are modelled: node identity, struct layout,
+//! field slot offsets and types.
+
+use capnp::error::{Error, Result};
+use capnp::message::{Budget, Reader};
+
+/// A budget with no word limit and a nesting limit deep enough for schema graphs.
+///
+/// Schema structures nest several levels (request -> node list -> node -> field list
+/// -> field -> type -> element type -> ...), so the reader's default 64 is not
+/// enough headroom for arbitrary schemas.
+fn budget() -> Budget {
+    Budget::with_nesting(usize::MAX, 1000)
+}
+use capnp::wire::ElementSize;
+
+/// A parsed `CodeGeneratorRequest`.
+///
+/// Borrows the message it was parsed from. Callers keep the [`Reader`] and this
+/// view side by side:
+///
+/// ```ignore
+/// let reader = Reader::new(bytes)?;
+/// let request = Request::read(&reader)?;
+/// ```
+pub struct Request<'m, 'a> {
+    /// Retained so the handle below stays valid, and as the entry point for schema
+    /// fields this stage does not read yet.
+    #[allow(dead_code)]
+    msg: &'m Reader<'a>,
+    root: capnp::message::StructReader<'m, 'a>,
+}
+
+/// Field ordinal slots in `CodeGeneratorRequest`, from `schema.capnp`.
+#[allow(dead_code)] // documents the full wire layout; not every slot is read yet
+mod request_field {
+    pub const NODES: usize = 0;
+    pub const REQUESTED_FILES: usize = 1;
+    pub const CAPNP_VERSION: usize = 2;
+    pub const SOURCE_INFO: usize = 3;
+}
+
+/// Data- and pointer-section slots of `Node`.
+///
+/// These are **section offsets**, not field ordinals. `schema.capnp` gives each field
+/// a `offset` in the section it lives in; the ordinals (`@0`, `@13`, ...) are only
+/// declaration order. Mixing them up reads the wrong slot.
+#[allow(dead_code)] // documents the full wire layout; not every slot is read yet
+mod node_field {
+    /// Data slot 0 (low half): the node id.
+    pub const ID: usize = 0;
+    /// Data slot 0 (next 32 bits): `displayNamePrefixLength`.
+    pub const DISPLAY_NAME_PREFIX_LENGTH: usize = 2;
+    /// Data slot 1 (low half): `scopeId`.
+    pub const SCOPE_ID: usize = 3;
+    /// Union discriminant of `Node.which`, in data slot 0.
+    pub const WHICH: usize = 0;
+    /// Data slot 3.
+    pub const DATA_WORD_COUNT: usize = 7;
+    /// Data slot 4.
+    pub const POINTER_COUNT: usize = 8;
+
+    /// Pointer slot 0: `displayName`.
+    pub const DISPLAY_NAME: usize = 0;
+    /// Pointer slot 1: `nestedNodes`.
+    pub const NESTED_NODES: usize = 1;
+    /// Pointer slot 2: `annotations`.
+    pub const ANNOTATIONS: usize = 2;
+    /// Pointer slot 3: `struct.fields`.
+    pub const FIELDS: usize = 3;
+    /// Pointer slot 4: `enum.enumerants`.
+    pub const ENUMERANTS: usize = 4;
+}
+
+/// Data- and pointer-section slots of `Field`.
+#[allow(dead_code)] // documents the full wire layout; not every slot is read yet
+mod field_field {
+    /// Data slot 0 (low half).
+    pub const CODE_ORDER: usize = 1;
+    /// Data slot 2 (low half): default `0xffff` when not in a union.
+    pub const DISCRIMINANT_VALUE: usize = 3;
+    /// Data slot 3 (low half): `slot.offset`.
+    pub const OFFSET: usize = 4;
+
+    /// Pointer slot 0: `name`.
+    pub const NAME: usize = 0;
+    /// Pointer slot 1: `annotations`.
+    pub const ANNOTATIONS: usize = 1;
+    /// Pointer slot 2: `slot.type`.
+    pub const TYPE: usize = 2;
+    /// Pointer slot 3: `slot.defaultValue`.
+    pub const DEFAULT_VALUE: usize = 3;
+}
+
+/// Data- and pointer-section slots of `Type`.
+#[allow(dead_code)] // documents the full wire layout; not every slot is read yet
+mod type_field {
+    // Slots below mirror `schema.capnp` even where codegen does not read them yet;
+    // they are the reference for the next stage rather than dead weight.
+    /// Data slot 0: union discriminant selecting the type.
+    pub const WHICH: usize = 0;
+    /// Pointer slot 0: `list.elementType`.
+    pub const ELEMENT_TYPE: usize = 0;
+    /// Data slot 1: `struct.typeId` / `enum.typeId` / `interface.typeId`.
+    pub const TYPE_ID: usize = 1;
+}
+
+/// The kind of a `Node`, from the union discriminant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeKind {
+    /// A `.capnp` file.
+    File,
+    /// A struct declaration.
+    Struct,
+    /// An enum declaration.
+    Enum,
+    /// An interface declaration.
+    Interface,
+    /// A constant.
+    Const,
+    /// An annotation declaration.
+    Annotation,
+}
+
+impl NodeKind {
+    /// Maps a `Node.which()` discriminant to a kind.
+    #[must_use]
+    pub fn from_discriminant(value: u16) -> Option<Self> {
+        // Ordinals from `schema.capnp`: file @6, struct @7, enum @8,
+        // interface @9, const @10, annotation @11. These are union member
+        // ordinals, which become discriminant values in declaration order.
+        match value {
+            0 => Some(Self::File),
+            1 => Some(Self::Struct),
+            2 => Some(Self::Enum),
+            3 => Some(Self::Interface),
+            4 => Some(Self::Const),
+            5 => Some(Self::Annotation),
+            _ => None,
+        }
+    }
+}
+
+/// A `Node` relevant to code generation.
+#[derive(Debug, Clone)]
+pub struct Node {
+    /// The node's unique id.
+    pub id: u64,
+    /// Fully-qualified name, e.g. `foo.capnp:Person`.
+    pub display_name: String,
+    /// How much of `display_name` is scope prefix.
+    pub display_name_prefix_length: u32,
+    /// Parent scope id, or 0 for a file.
+    pub scope_id: u64,
+    /// What kind of declaration this is.
+    pub kind: NodeKind,
+    /// Struct data-section size, in words (structs only).
+    pub data_word_count: u16,
+    /// Struct pointer-section size (structs only).
+    pub pointer_count: u16,
+    /// Fields of a struct.
+    pub fields: Vec<Field>,
+}
+
+/// A struct field's slot information.
+#[derive(Debug, Clone)]
+pub struct Field {
+    /// Field name as written in the schema.
+    pub name: String,
+    /// Position in the source code.
+    pub code_order: u16,
+    /// Position in the data section, in units of the field's size.
+    pub offset: u32,
+    /// The field's type.
+    pub ty: Type,
+    /// Union discriminant value, or `u16::MAX` when not in a union.
+    pub discriminant_value: u16,
+}
+
+/// A type reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Type {
+    /// A `Void` field.
+    Void,
+    /// A `Bool` field (bit-packed).
+    Bool,
+    /// A signed or unsigned integer of the given width.
+    Int(u32),
+    /// A `Float32`/`Float64`.
+    Float(u32),
+    /// `Text`.
+    Text,
+    /// `Data`.
+    Data,
+    /// A list of `element`.
+    List(Box<Type>),
+    /// A reference to a struct or enum node.
+    Ref(u64),
+    /// Something this generator does not handle.
+    Unsupported(u16),
+}
+
+impl<'m, 'a> Request<'m, 'a> {
+    /// Reads a request's root from an already-parsed message.
+    ///
+    /// # Errors
+    /// Propagates traversal errors.
+    pub fn read(msg: &'m Reader<'a>) -> Result<Self> {
+        let mut budget = budget();
+        let root = msg.root(&mut budget)?;
+        Ok(Self { msg, root })
+    }
+
+    /// Every node in the request.
+    ///
+    /// # Errors
+    /// Propagates traversal errors.
+    pub fn nodes(&self) -> Result<Vec<Node>> {
+        let mut budget = budget();
+        let list = self
+            .root
+            .get_struct_list(request_field::NODES, &mut budget)?;
+        let mut nodes = Vec::with_capacity(list.element_count);
+        for i in 0..list.element_count {
+            let reader = self.root.get_struct_from_list(list, i, &mut budget)?;
+            nodes.push(read_node(reader, &mut budget)?);
+        }
+        Ok(nodes)
+    }
+
+    /// Names of the files the compiler was asked to process.
+    ///
+    /// # Errors
+    /// Propagates traversal errors.
+    pub fn requested_files(&self) -> Result<Vec<(u64, String)>> {
+        let mut budget = budget();
+        let list = self
+            .root
+            .get_struct_list(request_field::REQUESTED_FILES, &mut budget)?;
+        let mut out = Vec::with_capacity(list.element_count);
+        for i in 0..list.element_count {
+            let file = self.root.get_struct_from_list(list, i, &mut budget)?;
+            let id = file.get_u64(0);
+            let name = text(&file, 1, &mut budget)?;
+            out.push((id, name));
+        }
+        Ok(out)
+    }
+}
+
+/// Reads one `Node`.
+fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> Result<Node> {
+    let id = node.get_u64(node_field::ID);
+    let display_name = text(&node, node_field::DISPLAY_NAME, budget)?;
+    let prefix_len = node.get_u32(node_field::DISPLAY_NAME_PREFIX_LENGTH);
+    let scope_id = node.get_u64(node_field::SCOPE_ID);
+
+    // The node-kind is a union discriminant over the first data words.
+    let which = node.get_u16(node_field::WHICH);
+    let kind = NodeKind::from_discriminant(which).unwrap_or(NodeKind::File);
+
+    let data_word_count = node.get_u16(node_field::DATA_WORD_COUNT);
+    let pointer_count = node.get_u16(node_field::POINTER_COUNT);
+
+    let fields = if kind == NodeKind::Struct {
+        let list = node.get_struct_list(node_field::FIELDS, budget)?;
+        let mut fields = Vec::with_capacity(list.element_count);
+        for i in 0..list.element_count {
+            let f = node.get_struct_from_list(list, i, budget)?;
+            fields.push(read_field(f, budget)?);
+        }
+        fields
+    } else {
+        Vec::new()
+    };
+
+    Ok(Node {
+        id,
+        display_name,
+        display_name_prefix_length: prefix_len,
+        scope_id,
+        kind,
+        data_word_count,
+        pointer_count,
+        fields,
+    })
+}
+
+/// Reads one `Field`.
+fn read_field(f: capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> Result<Field> {
+    let name = text(&f, field_field::NAME, budget)?;
+    let code_order = f.get_u16(field_field::CODE_ORDER);
+    let discriminant_value = f.get_u16(field_field::DISCRIMINANT_VALUE);
+    let offset = f.get_u32(field_field::OFFSET);
+
+    // `Field.type` is a pointer field; read the union discriminant from it.
+    let ty = read_type_at(&f, field_field::TYPE, budget)?;
+
+    Ok(Field {
+        name,
+        code_order,
+        offset,
+        ty,
+        discriminant_value,
+    })
+}
+
+/// Reads a `Type` located in pointer slot `field` of `container`.
+fn read_type_at(
+    container: &capnp::message::StructReader<'_, '_>,
+    field: usize,
+    budget: &mut Budget,
+) -> Result<Type> {
+    let ty = container.get_struct(field, budget)?;
+    let which = ty.get_u16(type_field::WHICH);
+    Ok(match which {
+        0 => Type::Void,
+        1 => Type::Bool,
+        2 | 6 => Type::Int(8),
+        3 | 7 => Type::Int(16),
+        4 | 8 => Type::Int(32),
+        5 | 9 => Type::Int(64),
+        10 => Type::Float(32),
+        11 => Type::Float(64),
+        12 => Type::Text,
+        13 => Type::Data,
+        14 => {
+            // `list`: the element type lives in a pointer slot of the list group.
+            let element = read_type_at(&ty, type_field::ELEMENT_TYPE, budget)?;
+            Type::List(Box::new(element))
+        }
+        15 | 16 => Type::Ref(ty.get_u64(type_field::TYPE_ID)),
+        _ => Type::Unsupported(which),
+    })
+}
+
+/// Reads a `Text` field as a `String`.
+fn text(
+    container: &capnp::message::StructReader<'_, '_>,
+    field: usize,
+    budget: &mut Budget,
+) -> Result<String> {
+    let bytes = container.get_text(field, budget)?;
+    String::from_utf8(bytes.to_vec()).map_err(|_| Error::BuildFailed("text is not UTF-8"))
+}
+
+/// Element size the reader expects for a primitive type, for cross-checking.
+#[must_use]
+pub fn element_size_of(ty: &Type) -> Option<ElementSize> {
+    match ty {
+        Type::Void => Some(ElementSize::Void),
+        Type::Bool => Some(ElementSize::Bit),
+        Type::Int(width) => match width {
+            8 => Some(ElementSize::Byte),
+            16 => Some(ElementSize::TwoBytes),
+            32 => Some(ElementSize::FourBytes),
+            64 => Some(ElementSize::EightBytes),
+            _ => None,
+        },
+        Type::Float(width) => match width {
+            32 => Some(ElementSize::FourBytes),
+            64 => Some(ElementSize::EightBytes),
+            _ => None,
+        },
+        Type::Ref(_) | Type::List(_) | Type::Text | Type::Data => Some(ElementSize::Pointer),
+        Type::Unsupported(_) => None,
+    }
+}

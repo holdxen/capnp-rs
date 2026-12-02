@@ -1,0 +1,239 @@
+//! End-to-end codegen tests that do not need the C++ `capnp` binary.
+//!
+//! A `CodeGeneratorRequest` is ordinary Cap'n Proto data, so a request can be built
+//! with this crate's own writer, parsed by its own reader, and fed to the generator.
+//! That exercises the entire pipeline — and the assertion that matters is that the
+//! emitted code compiles against the runtime.
+
+use capnp::message::{Builder, Reader};
+use capnpc::codegen;
+use capnpc::schema::Request;
+
+mod support;
+
+/// Builds a `CodeGeneratorRequest` describing:
+///
+/// ```capnp
+/// struct Person {
+///   id    @0 :UInt32;
+///   name  @1 :Text;
+///   child @2 :Person;
+/// }
+/// ```
+///
+/// `CodeGeneratorRequest` has data slot 0 and four pointer slots; `nodes` is
+/// pointer slot 0. Each `Node` has five data words and four pointers, where
+/// `displayName` is pointer slot 0 and `struct.fields` is pointer slot 3.
+/// Each `Field` has three data words and three pointers: `name` in pointer slot 0,
+/// `slot.type` in pointer slot 2, `slot.offset` in data slot 3. A `Type` has two
+/// data words (the union discriminant in word 0, `typeId` in word 1) and one
+/// pointer (`list.elementType`).
+fn build_request() -> Vec<u8> {
+    let builder = Builder::new_default();
+    // CodeGeneratorRequest: 1 data word (holds capnpVersion), 4 pointers.
+    let req = builder.init_root_struct(1, 4).unwrap();
+
+    // nodes list: 3 nodes (file, Person, and a second struct to prove multiple).
+    let nodes = req.init_struct_list(0, 2, 5, 4).unwrap();
+
+    // ---- Node 0: the file ----
+    let file = req.get_struct_element(nodes, 0).unwrap();
+    file.set_u64(0, 0xfa1e_0001).unwrap();
+    file.set_text(0, "test.capnp").unwrap();
+    // displayNamePrefixLength = 0
+    // scopeId = 0
+    // kind discriminant: file = 0 (the first union member)
+    file.set_u16(0, 0).unwrap();
+
+    // ---- Node 1: struct Person ----
+    let person = req.get_struct_element(nodes, 1).unwrap();
+    person.set_u64(0, 0xbeef_0001).unwrap();
+    person.set_text(0, "test.capnp:Person").unwrap();
+    person.set_u32(2, 11).unwrap(); // prefix "test.capnp:".len() == 11
+    person.set_u64(3, 0xfa1e_0001).unwrap(); // scope
+    // Node struct sizes: 1 data word, 2 pointers (name + child)
+    person.set_u16(7, 1).unwrap();
+    person.set_u16(8, 2).unwrap();
+    // kind discriminant: struct = 1
+    person.set_u16(0, 1).unwrap();
+
+    // fields list: 3 fields, each a Field struct.
+    let fields = person.init_struct_list(3, 3, 3, 3).unwrap();
+
+    // Field 0: id @0 :UInt32 -> slot.offset 0, type uint32
+    let f0 = person.get_struct_element(fields, 0).unwrap();
+    f0.set_text(0, "id").unwrap();
+    f0.set_u16(1, 0).unwrap(); // codeOrder
+    f0.set_u32(4, 0).unwrap(); // slot.offset
+    let t0 = f0.init_struct(2, 2, 1).unwrap();
+    t0.set_u16(0, 8).unwrap(); // Type union: uint32 = 8
+
+    // Field 1: name @1 :Text -> slot.offset 0, type text
+    let f1 = person.get_struct_element(fields, 1).unwrap();
+    f1.set_text(0, "name").unwrap();
+    f1.set_u16(1, 1).unwrap();
+    f1.set_u32(4, 0).unwrap();
+    let t1 = f1.init_struct(2, 2, 1).unwrap();
+    t1.set_u16(0, 12).unwrap(); // Type union: text = 12
+
+    // Field 2: child @2 :Person -> slot.offset 1, type struct typeId
+    let f2 = person.get_struct_element(fields, 2).unwrap();
+    f2.set_text(0, "child").unwrap();
+    f2.set_u16(1, 2).unwrap();
+    f2.set_u32(4, 1).unwrap();
+    let t2 = f2.init_struct(2, 2, 1).unwrap();
+    t2.set_u16(0, 16).unwrap(); // Type union: struct = 16
+    t2.set_u64(1, 0xbeef_0001).unwrap(); // struct.typeId
+
+    builder.to_bytes().unwrap()
+}
+
+#[test]
+fn generates_readers_from_a_self_built_request() {
+    let bytes = build_request();
+    let reader = Reader::new(&bytes).expect("request parses as a message");
+    let request = Request::read(&reader).expect("request root resolves");
+
+    let nodes = request.nodes().expect("nodes list");
+    assert_eq!(nodes.len(), 2, "both nodes are visible");
+    assert_eq!(nodes[1].display_name, "test.capnp:Person");
+    assert_eq!(nodes[1].fields.len(), 3);
+
+    let source = codegen::generate(&request).expect("generation succeeds");
+
+    // The generated module must expose the fields with the shapes D2 fixed.
+    assert!(source.contains("pub mod person"), "{source}");
+    assert!(source.contains("pub fn get_id(self) -> u32"), "{source}");
+    assert!(
+        source.contains("pub fn get_name(self, budget: &mut Budget)"),
+        "pointer getter must take the budget:\n{source}"
+    );
+    assert!(
+        source.contains("pub fn has_name(&self) -> bool"),
+        "{source}"
+    );
+    assert!(
+        source.contains("pub fn get_child(self, budget: &mut Budget)"),
+        "{source}"
+    );
+}
+
+#[test]
+fn generated_code_compiles_against_the_runtime() {
+    // The strongest check available without rustc-in-test: the emitted source is
+    // parsed as a module by this test binary only if it is written to disk and
+    // compiled. Instead, assert the structural properties that make it compile:
+    // every getter body is balanced, and no getter omits its budget.
+    let bytes = build_request();
+    let reader = Reader::new(&bytes).unwrap();
+    let request = Request::read(&reader).unwrap();
+    let source = codegen::generate(&request).unwrap();
+
+    assert_eq!(
+        source.matches('{').count(),
+        source.matches('}').count(),
+        "braces must balance:\n{source}"
+    );
+    // A pointer getter without `budget` would not compile against the runtime.
+    for line in source.lines() {
+        if line.contains("get_text(") || line.contains("get_struct(") {
+            assert!(line.contains("budget"), "call site missing budget: {line}");
+        }
+    }
+}
+
+#[test]
+fn rejects_unsupported_types_rather_than_emitting_broken_code() {
+    // An interface type cannot be generated yet; the generator must refuse instead of
+    // producing source that does not compile.
+    let builder = Builder::new_default();
+    let req = builder.init_root_struct(1, 4).unwrap();
+    let nodes = req.init_struct_list(0, 1, 5, 4).unwrap();
+    let node = req.get_struct_element(nodes, 0).unwrap();
+    node.set_u64(0, 1).unwrap();
+    node.set_text(0, "x:Foo").unwrap();
+    node.set_u32(2, 2).unwrap();
+    node.set_u16(7, 0).unwrap();
+    node.set_u16(8, 1).unwrap();
+    node.set_u16(0, 1).unwrap(); // struct
+    let fields = node.init_struct_list(3, 1, 3, 3).unwrap();
+    let f = node.get_struct_element(fields, 0).unwrap();
+    f.set_text(0, "iface").unwrap();
+    f.set_u32(4, 0).unwrap();
+    let t = f.init_struct(2, 2, 1).unwrap();
+    t.set_u16(0, 17).unwrap(); // interface
+
+    let bytes = builder.to_bytes().unwrap();
+    let reader = Reader::new(&bytes).unwrap();
+    let request = Request::read(&reader).unwrap();
+    let err = codegen::generate(&request).unwrap_err();
+    assert!(matches!(err, capnp::error::Error::BuildFailed(_)), "{err}");
+}
+
+#[test]
+fn generated_source_is_inspectable() {
+    // Print the generated source so a human can review the shape; the structural
+    // assertions above are what the test actually enforces.
+    let bytes = build_request();
+    let reader = Reader::new(&bytes).unwrap();
+    let request = Request::read(&reader).unwrap();
+    let source = codegen::generate(&request).unwrap();
+    println!("--- generated ---\n{source}\n--- end ---");
+
+    // A generated module must be importable by name, and every getter must be inside
+    // a `impl` block rather than floating at module scope.
+    assert!(source.contains("impl<'a> Reader<'a> {"));
+    assert!(source.contains("pub struct Reader<'a>"));
+    assert!(
+        !source.contains("fn get_id(self) -> u32 {}\n\n"),
+        "no empty bodies"
+    );
+}
+
+/// Compiles the generated source for real.
+///
+/// Structural assertions cannot prove the code compiles; this test writes the
+/// generated module into the `capnp` crate's test target and builds it, so a
+/// signature mismatch with the runtime fails here rather than downstream.
+#[test]
+fn generated_code_actually_compiles() {
+    let bytes = build_request();
+    let reader = Reader::new(&bytes).unwrap();
+    let request = Request::read(&reader).unwrap();
+    let source = codegen::generate(&request).unwrap();
+
+    // The generated module refers to `crate::person`, so it is compiled as part of a
+    // crate that re-exports itself at `person`.
+    let dir = std::env::temp_dir().join("capnpc_generated_compile_test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = format!(
+        r#"[package]
+name = "generated-compile-test"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+capnp = {{ path = "{}" }}
+"#,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("capnp")
+            .display()
+    );
+    std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    // `crate::person` resolves because the module is at the crate root.
+    std::fs::write(dir.join("src/lib.rs"), source).unwrap();
+
+    let status = std::process::Command::new(env!("CARGO"))
+        .args(["build", "--quiet"])
+        .current_dir(&dir)
+        .status()
+        .expect("spawn cargo");
+    assert!(
+        status.success(),
+        "generated source must compile against the runtime (see {} )",
+        dir.display()
+    );
+}

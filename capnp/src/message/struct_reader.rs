@@ -78,6 +78,31 @@ impl<'m, 'a> StructReader<'m, 'a> {
         Ok(Self { msg, body })
     }
 
+    /// Reads an 8-bit data field. Absent fields read as zero.
+    #[must_use]
+    pub fn get_u8(&self, field_index: usize) -> u8 {
+        self.data_field::<1>(field_index).map_or(0, |b| b[0])
+    }
+
+    /// Reads a single bit at `bit_index` within the data section.
+    ///
+    /// Bits are packed, so this is the one accessor that addresses a sub-byte
+    /// position rather than a whole element.
+    #[must_use]
+    pub fn get_bool_field(&self, bit_index: usize) -> bool {
+        // Bits live in the data section, word-aligned from its start.
+        let byte = bit_index / 8;
+        let bit = bit_index % 8;
+        if byte >= self.body.data_words * BYTES_PER_WORD {
+            return false; // absent bit reads as false
+        }
+        let chunk = self.data_field::<1>(byte);
+        match chunk {
+            Some(b) => b[0] & (1 << bit) != 0,
+            None => false,
+        }
+    }
+
     /// Reads a 16-bit data field. Absent fields read as zero.
     #[must_use]
     pub fn get_u16(&self, field_index: usize) -> u16 {

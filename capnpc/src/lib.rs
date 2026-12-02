@@ -1,12 +1,17 @@
-//! # Cap'n Proto code generator (skeleton)
+//! # Cap'n Proto code generator
 //!
-//! Invokes the C++ `capnp` executable to obtain a `CodeGeneratorRequest`, then emits
-//! Rust source. The codegen pipeline itself is not implemented yet; this crate only
-//! defines the entry points and the error type so `build.rs` wiring can be written.
+//! The `capnp` executable emits a serialized `CodeGeneratorRequest`; this crate parses
+//! it with the `capnp` runtime ([`schema`]) and emits Rust source ([`codegen`]).
+//!
+//! Because a request is ordinary Cap'n Proto data, the generation step can be
+//! exercised without the C++ binary by feeding it a hand-built request — which is
+//! what the tests do.
 
 #![forbid(unsafe_code)]
 
+pub mod codegen;
 pub mod command;
+pub mod schema;
 
 /// Errors surfaced by the code generator.
 pub use capnp::error::Error;
