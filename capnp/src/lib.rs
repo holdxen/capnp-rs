@@ -24,3 +24,4 @@ pub mod wire;
 
 #[cfg(feature = "std")]
 pub mod serialize;
+pub mod serialize_packed;

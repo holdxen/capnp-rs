@@ -171,9 +171,11 @@ fn union_discriminants_match_upstream() {
     assert_eq!(ty.fields.len(), 19, "Type has nineteen members");
     for (i, field) in ty.fields.iter().enumerate() {
         assert_eq!(
-            field.discriminant_value, u16::try_from(i).unwrap(),
+            field.discriminant_value,
+            u16::try_from(i).unwrap(),
             "Type.{} must have discriminant {i}, got {}",
-            field.name, field.discriminant_value
+            field.name,
+            field.discriminant_value
         );
     }
 
