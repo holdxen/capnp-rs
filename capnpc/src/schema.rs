@@ -60,16 +60,16 @@ mod node_field {
     pub const DISPLAY_NAME_PREFIX_LENGTH: usize = 2;
     /// Data slot 1 (low half): `scopeId`.
     pub const SCOPE_ID: usize = 3;
-    /// Union discriminant of `Node.which`, in data slot 0.
-    pub const WHICH: usize = 0;
+    /// Union discriminant of `Node.which`, in data slot 6.
+    pub const WHICH: usize = 6;
     /// Data slot 3.
     pub const DATA_WORD_COUNT: usize = 7;
-    /// Data slot 4.
-    pub const POINTER_COUNT: usize = 8;
-    /// Data slot 5 (low half): number of union discriminants.
-    pub const DISCRIMINANT_COUNT: usize = 11;
-    /// Data slot 6 (low half): discriminant offset, in `u16` units.
-    pub const DISCRIMINANT_OFFSET: usize = 12;
+    /// Data slot 6 (low half), as the compiler lays it out for this version.
+    pub const POINTER_COUNT: usize = 12;
+    /// Data slot 15 (low half): number of union discriminants.
+    pub const DISCRIMINANT_COUNT: usize = 15;
+    /// Data slot 8 (`u32`): discriminant offset, in `u16` units.
+    pub const DISCRIMINANT_OFFSET: usize = 8;
 
     /// Pointer slot 0: `displayName`.
     pub const DISPLAY_NAME: usize = 0;
@@ -79,19 +79,25 @@ mod node_field {
     pub const ANNOTATIONS: usize = 2;
     /// Pointer slot 3: `struct.fields`.
     pub const FIELDS: usize = 3;
-    /// Pointer slot 4: `enum.enumerants`.
-    pub const ENUMERANTS: usize = 4;
+    /// Pointer slot 3: `enum.enumerants`. It shares this slot with `struct.fields`:
+    /// `Node`'s kind-specific groups are a union, so both live in the same word.
+    pub const ENUMERANTS: usize = 3;
 }
 
 /// Data- and pointer-section slots of `Field`.
 #[allow(dead_code)] // documents the full wire layout; not every slot is read yet
 mod field_field {
-    /// Data slot 0 (low half).
-    pub const CODE_ORDER: usize = 1;
-    /// Data slot 2 (low half): default `0xffff` when not in a union.
-    pub const DISCRIMINANT_VALUE: usize = 3;
-    /// Data slot 3 (low half): `slot.offset`.
-    pub const OFFSET: usize = 4;
+    /// Data slot 0, read as `u16`: the first 16-bit element of word 0.
+    pub const CODE_ORDER: usize = 0;
+    /// Data slot 1 read as `u16` with a `0xffff` default mask. Reading it *as u16*
+    /// addresses the first 16-bit element of that word, which is what the compiler
+    /// emits for this field.
+    pub const DISCRIMINANT_VALUE: usize = 1;
+    /// Data slot 1 read as `u32`: `slot.offset`.
+    ///
+    /// `slot` is a group, so its members are addressed relative to `Field` itself;
+    /// `offset` shares slot 1 with the `u16` view used by `discriminantValue`.
+    pub const OFFSET: usize = 1;
 
     /// Pointer slot 0: `name`.
     pub const NAME: usize = 0;
@@ -278,7 +284,7 @@ impl<'m, 'a> Request<'m, 'a> {
         for i in 0..list.element_count {
             let file = self.root.get_struct_from_list(list, i, &mut budget)?;
             let id = file.get_u64(0);
-            let name = text(&file, 1, &mut budget)?;
+            let name = text(&file, 0, &mut budget)?;
             out.push((id, name));
         }
         Ok(out)
@@ -354,7 +360,9 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
 fn read_field(f: capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> Result<Field> {
     let name = text(&f, field_field::NAME, budget)?;
     let code_order = f.get_u16(field_field::CODE_ORDER);
-    let discriminant_value = f.get_u16(field_field::DISCRIMINANT_VALUE);
+    // The wire value is masked with 0xffff; the accessor applies the mask so a
+    // non-union field reports the documented 0xffff rather than garbage high bits.
+    let discriminant_value = f.get_u16_masked(field_field::DISCRIMINANT_VALUE, 0xffff);
     let offset = f.get_u32(field_field::OFFSET);
 
     // `Field.type` is a pointer field; read the union discriminant from it.

@@ -103,6 +103,16 @@ impl<'m, 'a> StructReader<'m, 'a> {
         }
     }
 
+    /// Reads a 16-bit data field with a default-value masks.
+    ///
+    /// Cap'n Proto stores `value ^ default` on the wire for fields with a nonzero
+    /// default, so reading applies XOR rather than AND. Passing the default as `mask`
+    /// recovers the logical value (`0 ^ 0xffff == 0xffff` for the absent case).
+    #[must_use]
+    pub fn get_u16_masked(&self, field_index: usize, mask: u16) -> u16 {
+        self.get_u16(field_index) ^ mask
+    }
+
     /// Reads a 16-bit data field. Absent fields read as zero.
     #[must_use]
     pub fn get_u16(&self, field_index: usize) -> u16 {

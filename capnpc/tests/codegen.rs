@@ -47,7 +47,7 @@ fn build_request() -> Vec<u8> {
     // displayNamePrefixLength = 0
     // scopeId = 0
     // kind discriminant: file = 0 (the first union member)
-    file.set_u16(0, 0).unwrap();
+    file.set_u16(6, 0).unwrap(); // WHICH = file
 
     // ---- Node 1: struct Person ----
     let person = req.get_struct_element(nodes, 1).unwrap();
@@ -57,9 +57,9 @@ fn build_request() -> Vec<u8> {
     person.set_u64(3, 0xfa1e_0001).unwrap(); // scope
     // Node struct sizes: 1 data word, 2 pointers (name + child)
     person.set_u16(7, 1).unwrap();
-    person.set_u16(8, 2).unwrap();
+    person.set_u16(12, 2).unwrap();
     // kind discriminant: struct = 1
-    person.set_u16(0, 1).unwrap();
+    person.set_u16(6, 1).unwrap(); // WHICH = struct
 
     // fields list: 3 fields, each a Field struct.
     let fields = person.init_struct_list(3, 3, 3, 3).unwrap();
@@ -67,24 +67,24 @@ fn build_request() -> Vec<u8> {
     // Field 0: id @0 :UInt32 -> slot.offset 0, type uint32
     let f0 = person.get_struct_element(fields, 0).unwrap();
     f0.set_text(0, "id").unwrap();
-    f0.set_u16(1, 0).unwrap(); // codeOrder
-    f0.set_u32(4, 0).unwrap(); // slot.offset
+    f0.set_u16(0, 0).unwrap(); // codeOrder
+    f0.set_u32(1, 0).unwrap(); // slot.offset
     let t0 = f0.init_struct(2, 2, 1).unwrap();
     t0.set_u16(0, 8).unwrap(); // Type union: uint32 = 8
 
     // Field 1: name @1 :Text -> slot.offset 0, type text
     let f1 = person.get_struct_element(fields, 1).unwrap();
     f1.set_text(0, "name").unwrap();
-    f1.set_u16(1, 1).unwrap();
-    f1.set_u32(4, 0).unwrap();
+    f1.set_u16(0, 1).unwrap(); // codeOrder
+    f1.set_u32(1, 0).unwrap();
     let t1 = f1.init_struct(2, 2, 1).unwrap();
     t1.set_u16(0, 12).unwrap(); // Type union: text = 12
 
     // Field 2: child @2 :Person -> slot.offset 1, type struct typeId
     let f2 = person.get_struct_element(fields, 2).unwrap();
     f2.set_text(0, "child").unwrap();
-    f2.set_u16(1, 2).unwrap();
-    f2.set_u32(4, 1).unwrap();
+    f2.set_u16(0, 2).unwrap(); // codeOrder
+    f2.set_u32(1, 1).unwrap();
     let t2 = f2.init_struct(2, 2, 1).unwrap();
     t2.set_u16(0, 16).unwrap(); // Type union: struct = 16
     t2.set_u64(1, 0xbeef_0001).unwrap(); // struct.typeId
@@ -158,12 +158,12 @@ fn rejects_unsupported_types_rather_than_emitting_broken_code() {
     node.set_text(0, "x:Foo").unwrap();
     node.set_u32(2, 2).unwrap();
     node.set_u16(7, 0).unwrap();
-    node.set_u16(8, 1).unwrap();
-    node.set_u16(0, 1).unwrap(); // struct
+    node.set_u16(12, 1).unwrap();
+    node.set_u16(6, 1).unwrap(); // WHICH = struct
     let fields = node.init_struct_list(3, 1, 3, 3).unwrap();
     let f = node.get_struct_element(fields, 0).unwrap();
     f.set_text(0, "iface").unwrap();
-    f.set_u32(4, 0).unwrap();
+    f.set_u32(1, 0).unwrap();
     let t = f.init_struct(2, 2, 1).unwrap();
     t.set_u16(0, 17).unwrap(); // interface
 
@@ -253,10 +253,10 @@ fn generates_enum_from_a_self_built_request() {
     let e = req.get_struct_element(nodes, 0).unwrap();
     e.set_u64(0, 0xea7e_0001).unwrap();
     e.set_text(0, "PhoneType").unwrap();
-    e.set_u16(0, 2).unwrap(); // NodeKind::Enum
+    e.set_u16(6, 2).unwrap(); // WHICH = enum
 
     // enumerants list: 3 members.
-    let enums = e.init_struct_list(4, 3, 1, 2).unwrap();
+    let enums = e.init_struct_list(3, 3, 1, 2).unwrap();
     for (i, name) in ["mobile", "home", "work"].iter().enumerate() {
         let m = e.get_struct_element(enums, i).unwrap();
         m.set_text(0, *name).unwrap();
@@ -287,8 +287,8 @@ fn generated_enum_compiles_and_behaves() {
     let e = req.get_struct_element(nodes, 0).unwrap();
     e.set_u64(0, 0xea7e_0002).unwrap();
     e.set_text(0, "Shape").unwrap();
-    e.set_u16(0, 2).unwrap();
-    let enums = e.init_struct_list(4, 2, 1, 2).unwrap();
+    e.set_u16(6, 2).unwrap(); // WHICH = enum
+    let enums = e.init_struct_list(3, 2, 1, 2).unwrap();
     for (i, name) in ["circle", "square"].iter().enumerate() {
         let m = e.get_struct_element(enums, i).unwrap();
         m.set_text(0, *name).unwrap();
@@ -349,19 +349,19 @@ fn generates_union_and_compiles() {
     let s = req.get_struct_element(nodes, 0).unwrap();
     s.set_u64(0, 0xea7e_0003).unwrap();
     s.set_text(0, "Choice").unwrap();
-    s.set_u16(0, 1).unwrap(); // struct
+    s.set_u16(6, 1).unwrap(); // WHICH = struct
     s.set_u16(7, 1).unwrap(); // data words
-    s.set_u16(8, 2).unwrap(); // pointers
-    s.set_u16(11, 2).unwrap(); // discriminantCount
-    s.set_u32(12, 0).unwrap(); // discriminantOffset
+    s.set_u16(12, 2).unwrap(); // pointers
+    s.set_u16(15, 2).unwrap(); // discriminantCount
+    s.set_u32(8, 0).unwrap(); // discriminantOffset
 
     // Two union members: circle(radius) and square(size).
     let fields = s.init_struct_list(3, 2, 3, 3).unwrap();
     for (i, (name, disc)) in [("radius", 0u16), ("size", 1u16)].iter().enumerate() {
         let f = s.get_struct_element(fields, i).unwrap();
         f.set_text(0, *name).unwrap();
-        f.set_u16(1, i as u16).unwrap();
-        f.set_u16(3, *disc).unwrap(); // discriminantValue
+        f.set_u16(0, i as u16).unwrap();
+        f.set_u16(1, *disc ^ 0xffff).unwrap(); // discriminantValue is stored XOR default
         f.set_u32(4, 1).unwrap(); // offset
         let t = f.init_struct(2, 2, 1).unwrap();
         t.set_u16(0, 8).unwrap(); // uint32
