@@ -61,6 +61,23 @@ impl<'a> Reader<'a> {
     /// declared segment count is out of range.
     #[cfg(feature = "alloc")]
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
+        Self::with_word_limit(bytes, usize::MAX)
+    }
+
+    /// Parses the segment table, rejecting a message larger than `word_limit`.
+    ///
+    /// The limit is a *message size*, not a traversal budget: traversal limits are the
+    /// caller's `&mut Budget`, because only the caller knows how much work it wants to
+    /// authorize. A size limit exists to refuse a peer's claim before its bytes are
+    /// sliced, which is what [`crate::serialize::read_message_from_flat_slice`] takes
+    /// its parameter for.
+    ///
+    /// # Errors
+    /// - [`Error::Truncated`] when the input is shorter than the declared table or bodies.
+    /// - [`Error::BadSegmentCount`] when the declared segment count is out of range.
+    /// - [`Error::LimitExceeded`] when the declared bodies exceed `word_limit`.
+    #[cfg(feature = "alloc")]
+    pub fn with_word_limit(bytes: &'a [u8], word_limit: usize) -> Result<Self> {
         // Word 0: low 32 bits = segment_count - 1, high 32 bits = segment 0 size in words.
         // Splitting the fixed-size array gives infallible 4-byte chunks.
         let first: [u8; BYTES_PER_WORD] = bytes
@@ -94,6 +111,16 @@ impl<'a> Reader<'a> {
                 .try_into()
                 .map_err(|_| Error::Truncated)?;
             sizes.push(u32::from_le_bytes(raw) as usize);
+        }
+
+        // Reject an over-large claim before slicing the bodies: a peer that declares a
+        // huge message should not make the reader touch that many bytes first.
+        let declared_words: u64 = sizes
+            .iter()
+            .try_fold(0u64, |acc, &s| acc.checked_add(u64::try_from(s).ok()?))
+            .ok_or(Error::Truncated)?;
+        if declared_words > word_limit as u64 {
+            return Err(Error::LimitExceeded);
         }
 
         let mut cursor = table_bytes;

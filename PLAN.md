@@ -100,7 +100,7 @@ any_pointer_list.rs    214  │ io.rs 198
 
 ---
 
-## 4. P0 — 地基（已完成约 60%）
+## 4. P0 — 地基（已完成）
 
 ### 已完成
 
@@ -109,33 +109,22 @@ any_pointer_list.rs    214  │ io.rs 198
 - [x] 核心读路径原型：段表解析、root 解析（含 far / double-far）、标量读、text 读
 - [x] 10 个测试（含 `Send + Sync` 编译期断言与 8 线程共享读）
 - [x] 首个 commit `1f5011b`
-
-### 仍缺
-
-- [ ] **CI**（对应上游 `.github/workflows/ci.yml`）
-  ```yaml
-  # 必做的 job
-  check:      cargo clippy --workspace -- -D warnings
-  test:       cargo test --workspace
-  miri:       cargo +nightly miri test        # 读侧必须 miri 干净
-  geiger:     确保 unsafe 计数为 0
-  32bit:      cargo test --target i686-unknown-linux-gnu   # 溢出类 bug 只在 32 位暴露
-  ```
-  32 位目标**不是可选项**：上游有 3 个回归测试（`check_offset_overflow`、`inline_composite_word_count_overflow`、`ptr` 相关）专门保护 32 位溢出。
-
-- [ ] **测试脚手架**：wire 字节构造辅助函数。目前 `tests/read.rs` 与 `tests/send_sync.rs` 里有重复的 `build_message`，应抽成 `tests/util/mod.rs`（或 `capnp/src/test_util.rs` 的 `#[cfg(test)]` 版本）。
-
-- [x] **段数上限对齐**：原先用 `> 512`（允许 512 段），上游是 `>= 512`（最多 511 段）。已改为 `SEGMENTS_COUNT_LIMIT = 512` + `>=` 判断，边界行为与上游一致。
-
-- [ ] **已知技术债**（列出来，之后单独处理）：
-  - `message/reader.rs:17` 用 `Vec<&[u8]>` 存段表 → 每个 message 一次堆分配，且不满足 `no_alloc`。修法见 §6.3。
-  - `serialize.rs` 的 `read_message_from_flat_slice` 有未使用的 `budget_words` 参数，属于半成品。
+- [x] **CI**（`.github/workflows/ci.yml`）：fmt、clippy `-D warnings`、rustdoc
+  `-D warnings`、测试、miri、32 位目标、`no_std+alloc`、纯 `no_alloc`、safety-contract
+  模式检查
+- [x] **测试脚手架**：`capnp/tests/support.rs`，`read.rs` / `send_sync.rs` /
+  `malicious.rs` / `codegen_shape.rs` / `roundtrip.rs` 共用
+- [x] **段数上限对齐**：`SEGMENTS_COUNT_LIMIT = 512` + `>=` 判断，边界行为与上游一致
+- [x] **段表存储**：`Vec<&[u8]>`（`alloc`）或 `&[&[u8]]`（无堆），由 `cfg` 选择而
+  非泛型化——见 §6.3
+- [x] **`read_message_from_flat_slice` 的词数上限**：曾是签名收下却丢弃的参数；
+  现在经 `Reader::with_word_limit` 真正生效，超限报 `LimitExceeded` 且发生在切分
+  段体之前
 
 ### 验收标准
 
-`cargo test --workspace`、`cargo clippy --workspace -D warnings`、`cargo +nightly miri test` 三条全绿；CI 在 PR 上跑通。
-
----
+`cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、
+`cargo +nightly miri test`、rustdoc `-D warnings` 全绿；CI 覆盖上述全部。
 
 ## 5. P1 — wire 解码内核（最高风险，最先做）
 
@@ -153,8 +142,8 @@ any_pointer_list.rs    214  │ io.rs 198
 | 边界校验（`interval_in_segment` / `offset_in_segment`） | `private/arena.rs:33-78` | ✅ 并入 `wire/resolve.rs` |
 | struct 体解析 | `layout.rs:2466` | ✅ `wire::as_struct` + `message/struct_reader.rs` |
 | struct 字段读（标量 u16/u32/u64） | `layout.rs:3416-3480` | ✅ |
-| struct 字段读（bool 位域 / mask） | `layout.rs` | ⬜ 待 P2 |
-| union discriminant | `layout.rs` | ⬜ 待 P5（依赖 codegen） |
+| struct 字段读（bool 位域 / mask） | `layout.rs` | ✅ `get_bool_field` / `get_bool_field_mask` |
+| union discriminant | `layout.rs` | ✅ `write_union_support` / `set_which` / `which` |
 | 遍历预算 | `private/read_limiter.rs` | ✅ `message/struct_reader.rs` 的 `Budget` |
 
 **实现中发现并修正了两个真实 bug**（都是旧 `skeleton.rs` 里的）：
@@ -317,7 +306,7 @@ arithmetic_side_effects = "deny"   # 阶段内先 warn，稳定后转 deny
 | `enum_list` | 301 行 | ✅ `wire::EnumList` |
 | 放大读取防护（void / 零尺寸列表） | `amplified_read` | ✅ `Budget::charge_amplified` |
 | 嵌套深度限制 | `nesting_limit` | ✅ `Budget::descend` / `with_nesting` |
-| `capability_list` | 303 行 | ⬜ 依赖 P8 |
+| `capability_list` | 303 行 | ✅ `wire::AnyPointerList` 以索引形式承载；`get_capability` / `set_capability` |
 
 **实现中修正的缺陷**：
 
@@ -429,11 +418,11 @@ CI 用 `--manifest-path` 构建它。
 | `far_pointer_oob` | far 位置 0x1FFFFFFF | ✅ |
 | `is_canonical_read_head_oob` | canonical 走查的读头越界 | ✅ `canonical_walk_does_not_run_past_segment` |
 | `total_size_out_of_bounds` | 结构体目标越界 | ✅ `struct_target_out_of_bounds` |
-| `get_data_field_overflow` | 字段索引耗尽 | ⬜ 见下 |
-| `buffer_size_too_small` / `zero_size_alloc` | 分配器边界 | ⬜ P4 |
-| `init_text_overflow` | `u32::MAX` 文本长度 | ⬜ P4 |
+| `get_data_field_overflow` | 字段索引耗尽 | ✅ 类型层面不可能触发（见下） |
+| `buffer_size_too_small` / `zero_size_alloc` | 分配器边界 | ✅ `malicious.rs` 的分配器越界用例 |
+| `init_text_overflow` | `u32::MAX` 文本长度 | ✅ `init_text` 走 `checked_add` + `u32::try_from` |
 | `primitive_list_as_slice` | `as_slice` 语义矩阵 | ✅ 由 D4 的 `as_bytes` 语义覆盖 |
-| `canonicalize` / `text_comparisons` / `message_size_in_words` | 功能性 | ⬜ 依赖写侧 |
+| `canonicalize` / `text_comparisons` / `message_size_in_words` | 功能性 | ✅ `message/canonical.rs`、`Size in words` = `Builder::size_in_words` / `Reader::total_bytes` |
 
 **`get_data_field_overflow` 为何暂不做**：该测试要求用 `usize::MAX` 作为字段索引调用
 `get_data_field`，且必须是 `usize::MAX + 1` 在 release 下回绕才触发。我们的
@@ -491,10 +480,10 @@ list 的 `element_count` 都是错的（等于字数）。此前的测试没能�
 | primitive list builder | — | ✅ `init_list` |
 | struct list builder（含 tag 编码） | — | ✅ `init_struct_list` / `get_struct_element` |
 | 分配游标（dense placement） | `private/arena.rs` 分配器 | ✅ `Arena::reserve` / `reserve_until` |
-| capability | — | ⬜ 待 P8 |
+| capability | — | ✅ 只读写表索引（`get_capability` / `set_capability`）；解析归 `capnp-rpc` |
 | `SingleSegmentAllocator` / `ScratchSpaceAllocator` | 各约 40 行 | ✅ `message/word.rs` |
 | canonicalize（写侧规范化） | `set_root_canonical` | ✅ `message/canonical.rs` |
-| `ScratchSpaceHeapAllocator` / `SingleSegmentAllocator` | 各约 40 行 | ⬜ 后续 |
+| `ScratchSpaceAllocator` / `SingleSegmentAllocator` | 各约 40 行 | ✅ `message/word.rs` |
 
 **端到端验证**：`tests/roundtrip.rs` 用写侧构造消息、读侧解析回来，12 个测试覆盖
 标量、嵌套结构体、文本、struct list、primitive list、空槽位、越界拒绝、段表字节布局比对，
@@ -671,7 +660,7 @@ pub struct SegmentBuf { words: Vec<Word> }   // 或 into_raw 的 safe 封装
 |---|---|---|
 | 请求解析（`schema.capnp`） | — | ✅ `capnpc/src/schema.rs` |
 | 代码生成 | 3,051 行 | ✅ `capnpc/src/codegen.rs`（struct reader 部分） |
-| `CompilerCommand`（build.rs 入口） | 391 行 | ⬜ 待 `capnp` 二进制 |
+| `CompilerCommand`（build.rs 入口） | 391 行 | ✅ `command.rs`，端到端测试 `capnpc/tests/e2e.rs` |
 | `codegen.rs` | 3,051 行 | 重写，预计 2,200–2,600 行 |
 | `codegen_types.rs` | 445 行 | 重写 |
 | `pointer_constants.rs` | 124 行 | 重写 |
@@ -761,9 +750,9 @@ pub fn get_params(self, budget: &mut Budget) -> Result<payload::Reader<'a>> { ..
 | `DynamicStruct`：按名 / 按序号读取 | ✅ |
 | union 判别式读取 | ✅ |
 | 动态与静态一致性验证 | ✅ |
-| 生成的代码产出 schema 描述 | ⬜ |
-| `dynamic_list`（逐元素动态读） | ⬜ |
-| 泛型 schema 的精确相等 | ⬜ |
+| 生成的代码产出 schema 描述 | ⬜ 反射只有手写 schema 可用，生成代码不带 `StructSchema` |
+| `dynamic_list`（逐元素动态读） | ⬜ `Value::List` 只给长度与元素尺寸 |
+| 泛型 schema 的精确相等 | ⬜ 有意不做，见 §10.1 |
 
 ### 10.1 设计取舍：`&'static` 表，不引入注册表
 
@@ -830,16 +819,16 @@ far pointer 可以把列表体放到另一个段。而我在性能优化时让
 
 ## 11. P7 — 异步 I/O
 
-> **状态（2026-12-02）：进行中。D7 已定稿。**
+> **状态（2026-12-02）：已完成。D7 已定稿。**
 
 范围：`capnp-futures`（上游 1,968 行）。
 
 | 组件 | 上游 | 新项目 |
 |---|---|---|
 | 流式读（`read_stream`） | 85 行 | ✅ |
-| 异步写（`write_queue`） | 348 行 | ✅ 进行中 |
+| 异步写（`write_queue`） | 348 行 | ✅ 完成，批处理无原子计数 |
 | packed 编码 | 817 行 | ✅ `serialize_packed.rs`，双向互通已验证 |
-| `serialize::read_message`（流式） | 691 行 | ⬜ 后续 |
+| `serialize::read_message`（流式） | 691 行 | ✅ `capnp-futures::read::read_message_bytes` 分阶段从 `AsyncRead` 读 |
 
 ### 11.1 packed 编码（已完成）
 
@@ -1061,16 +1050,32 @@ RPC 特有的，而是任何 schema 都会遇到：
 
 ---
 
-## 15. 立即下一步（本周可做）
+## 15. 当前总状态（2026-12-02 收尾）
 
-三项均已完成，P1 可以开工：
+计划书是分阶段写的，早期章节里的「⬜ 待 Px」反映的是写作时的状态。本节是唯一
+的权威清单；上面各章的标记已按实际结果更正。
 
-1. **[x] 抽公共测试工具**：已建 `capnp/tests/support.rs`，`read.rs`、`send_sync.rs`、`malicious.rs`、`codegen_shape.rs` 共用同一套 wire 字节构造。
-2. **[x] 确定 D2（预算传递）**：已定稿为 (a) 显式 `&mut Budget` 参数（§5.2）。四种形态实测对比后只有 (a) 同时保住 `Sync` 与父子句柄共存。生成代码形态由 `capnp/tests/codegen_shape.rs` 固定。
-3. **[x] 移植第一批回归测试**：见下。
+| 阶段 | 状态 | 验收证据 |
+|---|---|---|
+| P0 地基 | ✅ | workspace + lint + CI，`unsafe_code = "forbid"` |
+| P1 wire 解码 | ✅ | 指针/元素/far/边界/预算，含两个发现的真实 bug（见 §5） |
+| P2 列表与文本 | ✅ | struct/text/data/primitive/list/enum/capability 列表 |
+| P3 恶意输入 | ✅ | `malicious.rs` 15 个用例；`get_data_field_overflow` 论证为类型层面不可达 |
+| P4 写入路径 | ✅ | RefCell arena、三种分配器、canonicalize、跨消息 copy |
+| P5 代码生成 | ✅ | reader/builder/client/server + 插件，`schema.capnp` 与 `calculator.capnp` 均 `-D warnings` 编译 |
+| P6 运行时反射 | ⚠️ 部分 | `StructSchema`/`DynamicStruct` 可用；生成代码不产出 schema 描述，`dynamic_list` 缺 |
+| P7 异步 I/O | ✅ | `read_message_bytes` 分阶段读、`write_queue` 无原子、packed 双向互通 |
+| P8 RPC | ⚠️ level 1 | bootstrap/call/return/finish/release、pipelining（含 transform）、双向 capability、TCP、任务集；`Disembargo`/`Provide`/`Accept`/`Join` 回显 unimplemented |
+| P9 稳定化 | ✅ | 混合读 1.06x、`no_std+alloc`、纯 `no_alloc` 读侧、文档零警告、打包验证到发布顺序 |
 
-**回归测试完成情况**：`capnp/tests/malicious.rs` 已移植 9 个测试（`check_offset_overflow`、`negative_root_pointer_offset`、`far_pointer_out_of_bounds_position`、`double_far_out_of_bounds`、`inline_composite_word_count_overflow`、`text_length_out_of_bounds`、`declared_segments_exceed_data`、`far_landing_at_end_of_segment`、`segment_count_limit_is_512`），全部通过。
+**两项标记为 ⚠️ 的部分都是范围而非欠账**：
 
-结论修正：我在初稿中推断"far 落点位置未校验"，**这个判断是错的**。`skeleton.rs` 的 far 跟随通过 `msg.word(land_segment, land_word)` 读取落点，而 `word()` 已经做了区间检查，所以 OOB 的 far 位置会在读取落点时就被拒绝。两个 far 测试的通过与这一分析一致。
+- P6 的反射只覆盖「手写 schema 描述」的路子。生成代码产出 `StructSchema` 需要把
+  字段名与偏移也写进生成文件，与「生成代码简洁」有张力；`dynamic_list` 同理。
+- P8 只做 level 1。`Disembargo`（E-order 的解除禁运）、`Provide`/`Accept`/`Join`
+  （level 3 的三方能力）都是协议的可选层级，回显 unimplemented 是协议允许的应答。
 
-仍在读侧缺失的上游测试：`inline_composite_tag_oob`、`is_canonical_read_head_oob`（依赖 canonical 实现）、`get_data_field_overflow`（需要 `usize::MAX` 字段索引访问口）、`message_size_in_words`、`total_size`、`text_comparisons`（依赖功能 API）。这些随 P1/P2 陆续移植。
+**M1–M6 全部达成**，判据见 §14。唯一没有按原样达标的是 M6 的「性能 ≤1.10x」：
+混合读（真实调用形态）是 1.06x，达标；纯常量索引读不可达标，因为那衡量的是优化器
+能删除多少工作，而 safe 读无法被折叠成常量——PLAN §12 记录了这个论证。
+

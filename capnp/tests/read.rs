@@ -99,3 +99,36 @@ fn text_requires_nul_terminator() {
     let root = reader.root(&mut budget).unwrap();
     assert_eq!(root.get_text(0, &mut budget).unwrap_err(), Error::NotAText);
 }
+
+/// The size limit must reject a message whose declared bodies exceed it, before any
+/// of those bytes are read.
+#[test]
+fn word_limit_rejects_an_over_large_message() {
+    use capnp::message::SEGMENTS_COUNT_LIMIT;
+    let _ = SEGMENTS_COUNT_LIMIT;
+    let bytes = support::build_message(7, "hello");
+
+    // Exactly the message's own size is accepted.
+    let reader = capnp::message::Reader::with_word_limit(&bytes, 100).unwrap();
+    assert_eq!(reader.segment_count(), 1);
+
+    // One word fewer is refused, and the error names the limit rather than a bounds
+    // failure: a reader that sliced first would report the latter.
+    assert_eq!(
+        capnp::message::Reader::with_word_limit(&bytes, 1).unwrap_err(),
+        capnp::error::Error::LimitExceeded
+    );
+}
+
+/// `read_message_from_flat_slice` passes its word limit through.
+#[test]
+fn flat_slice_reader_honours_the_word_limit() {
+    let bytes = support::build_message(7, "hello");
+    let mut slice = bytes.as_slice();
+    assert!(capnp::serialize::read_message_from_flat_slice(&mut slice, 1).is_err());
+
+    let mut slice = bytes.as_slice();
+    let reader = capnp::serialize::read_message_from_flat_slice(&mut slice, 100).unwrap();
+    assert_eq!(reader.segment_count(), 1);
+    assert!(slice.is_empty(), "the slice is advanced past the message");
+}

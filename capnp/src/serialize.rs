@@ -14,15 +14,15 @@ use crate::message::Reader;
 /// # Errors
 /// - [`Error::Truncated`] when the slice is shorter than the declared table or bodies.
 /// - [`Error::BadSegmentCount`] when the declared segment count is out of range.
+/// - [`Error::LimitExceeded`] when the message's bodies exceed `budget_words`.
 pub fn read_message_from_flat_slice<'a>(
     slice: &mut &'a [u8],
     budget_words: usize,
 ) -> Result<Reader<'a>> {
-    let reader = Reader::new(slice)?;
+    let reader = Reader::with_word_limit(slice, budget_words)?;
     // Recompute the consumed length so the caller can keep parsing subsequent messages.
     let consumed = reader.total_bytes();
     let rest = slice.get(consumed..).ok_or(Error::Truncated)?;
     *slice = rest;
-    let _ = budget_words; // wired up when traversal options land
     Ok(reader)
 }
