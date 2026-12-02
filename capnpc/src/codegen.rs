@@ -1144,7 +1144,13 @@ fn write_builder(
             }
             continue;
         }
-        write_mutators(out, field, modules, enums, path, all)?;
+        // A union member's setter has to select the member as well as write its value.
+        let discriminant = if field.discriminant_value == u16::MAX {
+            None
+        } else {
+            Some((node.discriminant_offset, field.discriminant_value))
+        };
+        write_mutators(out, field, modules, enums, path, all, discriminant)?;
     }
 
     let _ = writeln!(out, "    }}");
@@ -1161,12 +1167,21 @@ fn write_mutators(
     enums: &[(u64, String, String)],
     self_path: &[String],
     all: &[Node],
+    discriminant: Option<(u32, u16)>,
 ) -> Result<(), Error> {
     let raw_name = to_snake_case(&field.name);
     let name = &raw_name;
     let setter = format!("set_{name}");
     let init = format!("init_{name}");
     let offset = field.offset;
+
+    // A union member's setter must also select the member. Writing only the value leaves
+    // the discriminant at whatever it was, so the reader sees a different member than the
+    // one that was written — a silent, structurally valid misread.
+    let select = discriminant.map(|(discriminant_offset, value)| {
+        format!("            self.builder.set_u16({discriminant_offset}, {value})?;\n")
+    });
+    let select = select.as_deref().unwrap_or("");
 
     match &field.ty {
         Type::Int(width) | Type::UInt(width) => {
@@ -1205,6 +1220,9 @@ fn write_mutators(
             } else {
                 "value".to_string()
             };
+            // The selection goes before the branch: a defaulted member needs it just as
+            // much as a plain one, and the masked path is where a default lands.
+            let _ = writeln!(out, "{select}");
             match int_mask(&field.default, *width) {
                 Some(mask) => {
                     let _ = writeln!(
@@ -1235,6 +1253,7 @@ fn write_mutators(
                 out,
                 "        pub fn {setter}(&self, value: bool) -> ::capnp::error::Result<()> {{"
             );
+            let _ = writeln!(out, "{select}");
             let _ = writeln!(out, "            self.builder.{call}");
             let _ = writeln!(out, "        }}");
         }
@@ -1280,6 +1299,7 @@ fn write_mutators(
                 out,
                 "        pub fn {setter}(&self, value: &str) -> ::capnp::error::Result<()> {{"
             );
+            let _ = writeln!(out, "{select}");
             let _ = writeln!(out, "            self.builder.set_text({offset}, value)");
             let _ = writeln!(out, "        }}");
         }
@@ -1295,6 +1315,7 @@ fn write_mutators(
                 out,
                 "        pub fn {setter}(&self, value: &[u8]) -> ::capnp::error::Result<()> {{"
             );
+            let _ = writeln!(out, "{select}");
             let _ = writeln!(out, "            self.builder.set_data({offset}, value)");
             let _ = writeln!(out, "        }}");
         }
@@ -1314,6 +1335,7 @@ fn write_mutators(
                 out,
                 "        pub fn {setter}(&self, value: {rust}) -> ::capnp::error::Result<()> {{"
             );
+            let _ = writeln!(out, "{select}");
             match float_mask(&field.default, *width) {
                 // A float default is XORed as raw bits, so the mask is applied by the
                 // runtime rather than to the `f32`/`f64` value itself.
@@ -1356,6 +1378,7 @@ fn write_mutators(
                 "        pub fn {setter}(&self, value: {rust}) -> ::capnp::error::Result<()> {{"
             );
             if rust == "u16" {
+                let _ = writeln!(out, "{select}");
                 let _ = writeln!(out, "            self.builder.set_u16({offset}, value)");
             } else {
                 let _ = writeln!(
@@ -1385,6 +1408,7 @@ fn write_mutators(
                 out,
                 "        pub fn {init}(&self) -> ::capnp::error::Result<{target}::Builder<'a>> {{"
             );
+            let _ = writeln!(out, "{select}");
             let _ = writeln!(
                 out,
                 "            let inner = self.builder.init_struct({offset}, {data_words}, {pointer_count})?;"

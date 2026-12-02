@@ -427,6 +427,27 @@ fn generates_union_and_compiles() {
     assert!(source.contains("Radius = 0"), "{source}");
     assert!(source.contains("Size = 1"), "{source}");
 
+    // Each member's setter must select the member before writing its value. A setter
+    // that writes only the value leaves the discriminant where it was, so a reader
+    // reports a different member than the writer chose — structurally valid and
+    // silently wrong. `discriminantOffset` is 0 for this schema.
+    for setter in ["set_radius", "set_size"] {
+        let start = source
+            .find(&format!("pub fn {setter}("))
+            .unwrap_or_else(|| panic!("{setter} is generated:\n{source}"));
+        let body = &source[start..];
+        let selection = body.find("self.builder.set_u16(0, ");
+        let value = body.find("self.builder.set_u32(");
+        assert!(
+            selection.is_some(),
+            "{setter} must select its union member:\n{source}"
+        );
+        assert!(
+            selection.unwrap() < value.unwrap_or(usize::MAX),
+            "{setter} must select before writing the value:\n{source}"
+        );
+    }
+
     // Compile it: an impl block that opens and closes in the wrong order would fail.
     let dir = std::env::temp_dir().join("capnpc_union_compile_test");
     std::fs::create_dir_all(dir.join("src")).unwrap();
