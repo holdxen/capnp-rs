@@ -18,6 +18,7 @@
 
 pub mod connection;
 pub mod loop_;
+pub mod walk;
 pub mod tables;
 pub mod wire;
 

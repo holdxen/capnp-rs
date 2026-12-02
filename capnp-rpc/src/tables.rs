@@ -72,18 +72,38 @@ pub enum AnswerState {
     Finished,
 }
 
+/// A result this side sent, retained so a pipelined call can be resolved into it.
+///
+/// The protocol allows a call to address a capability *inside* an answer's result:
+/// `PromisedAnswer.transform` names pointer fields to follow. Resolving one therefore
+/// requires the result bytes to still exist, which is why they are kept until the
+/// peer's `Finish` arrives.
+///
+/// The `caps` vector is what makes the retained bytes interpretable: the content's
+/// capability indices address the payload's `capTable`, and this records which export
+/// each of those slots became. Without it the bytes would contain indices naming
+/// capabilities this side cannot identify.
+#[derive(Clone, Debug)]
+pub struct AnswerResult {
+    /// The result message whose root is the content the peer received.
+    pub bytes: Arc<Vec<u8>>,
+    /// Content capability index -> export id.
+    pub caps: Vec<ExportId>,
+}
+
 /// An entry in the answer table.
 #[derive(Clone, Debug)]
 pub struct Answer {
     state: AnswerState,
     /// The capability this answer's `Return` handed to the peer, if any.
     ///
-    /// A pipelined call names a question and expects its *result* to contain a
-    /// capability. Recording the export at return time is what lets a later call
-    /// resolve it: the alternative — reading the capability index out of the return
-    /// bytes — would yield an index into the **peer's** table, which this side cannot
-    /// interpret.
+    /// This is the result's **root** capability, which is what an empty transform
+    /// selects. Recording the export at return time is what lets a later call resolve
+    /// it: reading the capability index out of the return bytes would yield an index
+    /// into the peer's table, which this side cannot interpret.
     result_export: Option<ExportId>,
+    /// The result, retained until `Finish` so transforms can be resolved into it.
+    result: Option<AnswerResult>,
 }
 
 impl Answer {
@@ -97,6 +117,12 @@ impl Answer {
     #[must_use]
     pub fn result_export(&self) -> Option<ExportId> {
         self.result_export
+    }
+
+    /// The retained result, if this answer sent one that carried content.
+    #[must_use]
+    pub fn result(&self) -> Option<&AnswerResult> {
+        self.result.as_ref()
     }
 }
 
@@ -218,12 +244,18 @@ impl QuestionTable {
 }
 
 /// What a promised answer resolved to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// Not `Eq`: `Retained` carries message bytes, and comparing two results byte for byte
+/// is not what any caller wants — the identity is the export list.
+#[derive(Clone, Debug)]
 pub enum PromiseResult {
-    /// The answer returned a capability; this is the export naming it.
+    /// The answer's result root is a capability; this is the export naming it.
     Capability(ExportId),
-    /// The answer exists but its result is not a capability.
-    NotACapability,
+    /// The answer's result exists but its root is a struct, so a transform is needed to
+    /// find a capability inside it.
+    Retained(AnswerResult),
+    /// The answer exists but its result carries no content to resolve into.
+    NoResult,
     /// The answer has not returned yet.
     Pending,
     /// No such answer is open.
@@ -277,33 +309,37 @@ impl PipelineTable {
 
     /// Resolves a promised answer, given the answer table and the transform.
     ///
+    /// An empty transform selects the result's root capability directly. A transform
+    /// with steps needs the retained result, which is returned for the caller to walk:
+    /// this table deliberately does no message parsing.
+    ///
     /// # Errors
-    /// - [`Error::BuildFailed`] when a lock is poisoned.
-    /// - [`Error::BuildFailed`] when `transform` is non-empty, which is the case this
-    ///   level cannot resolve (see the type docs).
+    /// [`Error::BuildFailed`] when a lock is poisoned.
     pub fn resolve(
         &self,
         answers: &AnswerTable,
         question_id: QuestionId,
         transform: &[u16],
     ) -> Result<PromiseResult> {
-        // A transform with steps addresses a field inside the result struct. That
-        // needs the result bytes and the peer's capability table, so it is refused
-        // explicitly rather than resolved to the wrong thing.
-        if !transform.is_empty() {
-            return Err(Error::BuildFailed(
-                "promised-answer transforms are not supported yet",
-            ));
-        }
         match answers.get(question_id)? {
             Some(answer) => Ok(match answer.state() {
+                // A call may legitimately arrive before the return is sent.
                 AnswerState::Pending => PromiseResult::Pending,
-                // A result that was a capability names its export; one that was a
-                // struct has none.
-                _ => match answer.result_export() {
-                    Some(id) => PromiseResult::Capability(id),
-                    None => PromiseResult::NotACapability,
-                },
+                AnswerState::Finished => PromiseResult::UnknownAnswer,
+                AnswerState::ReturnSent => {
+                    if transform.is_empty() {
+                        // The level-0 form: the result root *is* the capability.
+                        match answer.result_export() {
+                            Some(id) => PromiseResult::Capability(id),
+                            None => PromiseResult::NoResult,
+                        }
+                    } else {
+                        match answer.result() {
+                            Some(result) => PromiseResult::Retained(result.clone()),
+                            None => PromiseResult::NoResult,
+                        }
+                    }
+                }
             }),
             None => Ok(PromiseResult::UnknownAnswer),
         }
@@ -374,6 +410,7 @@ impl AnswerTable {
             Answer {
                 state: AnswerState::Pending,
                 result_export: None,
+                result: None,
             },
         );
         Ok(())
@@ -393,6 +430,23 @@ impl AnswerTable {
         id: QuestionId,
         result_export: Option<ExportId>,
     ) -> Result<()> {
+        self.send_return_full(id, result_export, None)
+    }
+
+    /// Records a sent `Return` together with the result it carried.
+    ///
+    /// The result is retained until `Finish` because a pipelined call may address a
+    /// capability inside it, which requires the bytes to still exist.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the lock is poisoned.
+    /// - [`Error::BuildFailed`] when `id` has no open entry, or already returned.
+    pub fn send_return_full(
+        &self,
+        id: QuestionId,
+        result_export: Option<ExportId>,
+        result: Option<AnswerResult>,
+    ) -> Result<()> {
         let mut map = self
             .inner
             .lock()
@@ -405,6 +459,7 @@ impl AnswerTable {
         }
         entry.state = AnswerState::ReturnSent;
         entry.result_export = result_export;
+        entry.result = result;
         Ok(())
     }
 
@@ -786,24 +841,25 @@ mod tests {
         answers.open(4).unwrap();
         answers.send_return_with(4, Some(2)).unwrap();
 
-        assert_eq!(
-            pipeline.resolve(&answers, 4, &[]).unwrap(),
-            PromiseResult::Capability(2),
-            "an empty transform selects the returned capability"
-        );
+        match pipeline.resolve(&answers, 4, &[]).unwrap() {
+            PromiseResult::Capability(id) => {
+                assert_eq!(id, 2, "the empty transform selects the returned capability");
+            }
+            other => panic!("expected a capability, got {other:?}"),
+        }
     }
 
     /// An answer that returned a struct has no capability at the empty transform.
     #[test]
-    fn promise_on_a_struct_answer_is_not_a_capability() {
+    fn promise_on_a_struct_answer_has_no_root_capability() {
         let answers = AnswerTable::new();
         let pipeline = PipelineTable::new();
         answers.open(5).unwrap();
         answers.send_return(5).unwrap();
-        assert_eq!(
+        assert!(matches!(
             pipeline.resolve(&answers, 5, &[]).unwrap(),
-            PromiseResult::NotACapability
-        );
+            PromiseResult::NoResult
+        ));
     }
 
     /// A call may arrive before the return is sent; it is pending, not an error.
@@ -812,31 +868,58 @@ mod tests {
         let answers = AnswerTable::new();
         let pipeline = PipelineTable::new();
         answers.open(6).unwrap();
-        assert_eq!(
+        assert!(matches!(
             pipeline.resolve(&answers, 6, &[]).unwrap(),
             PromiseResult::Pending
-        );
+        ));
     }
 
-    /// A transform with steps is refused: resolving it needs the result bytes and the
-    /// peer's capability table, which this level does not keep.
+    /// A transform with steps needs the retained result, which the table hands back
+    /// for the caller to walk rather than parsing it here.
     #[test]
-    fn promised_answer_transform_is_refused_not_guessed() {
+    fn transform_resolution_hands_back_the_retained_result() {
         let answers = AnswerTable::new();
         let pipeline = PipelineTable::new();
         answers.open(7).unwrap();
-        answers.send_return_with(7, Some(1)).unwrap();
-        assert!(pipeline.resolve(&answers, 7, &[0]).is_err());
+        answers
+            .send_return_full(
+                7,
+                None,
+                Some(AnswerResult {
+                    bytes: Arc::new(vec![0u8; 16]),
+                    caps: vec![5],
+                }),
+            )
+            .unwrap();
+        match pipeline.resolve(&answers, 7, &[0]).unwrap() {
+            PromiseResult::Retained(result) => {
+                assert_eq!(result.caps, vec![5], "the export list comes along");
+            }
+            other => panic!("expected the retained result, got {other:?}"),
+        }
+    }
+
+    /// A transform against an answer with no retained result has nothing to walk.
+    #[test]
+    fn transform_without_a_retained_result_is_no_result() {
+        let answers = AnswerTable::new();
+        let pipeline = PipelineTable::new();
+        answers.open(8).unwrap();
+        answers.send_return(8).unwrap();
+        assert!(matches!(
+            pipeline.resolve(&answers, 8, &[0]).unwrap(),
+            PromiseResult::NoResult
+        ));
     }
 
     #[test]
     fn promise_on_an_unknown_answer_is_reported() {
         let answers = AnswerTable::new();
         let pipeline = PipelineTable::new();
-        assert_eq!(
+        assert!(matches!(
             pipeline.resolve(&answers, 9, &[]).unwrap(),
             PromiseResult::UnknownAnswer
-        );
+        ));
     }
 
     #[test]

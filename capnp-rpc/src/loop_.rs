@@ -43,7 +43,7 @@ pub enum Inbound {
     /// A return arrived for a question this side asked.
     Return(Return),
     /// A finish arrived, releasing the answer `id`.
-    Finish(QuestionId),
+    Finish(Finish),
     /// A bootstrap request: answer it with the bootstrap capability.
     Bootstrap(QuestionId),
     /// The connection is being torn down.
@@ -159,6 +159,19 @@ pub enum Return {
     },
 }
 
+/// A `Finish`: the peer is done with an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finish {
+    /// The answer being released.
+    pub question_id: QuestionId,
+    /// Whether the capabilities the result carried should be released too.
+    ///
+    /// `Finish.releaseResultCaps` defaults **true**. When it is set, the capabilities
+    /// the results carried are released, which is how the peer says it will not call
+    /// them again. Ignoring it would leak one export per returned capability.
+    pub release_result_caps: bool,
+}
+
 /// A connection teardown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Abort {
@@ -208,7 +221,10 @@ pub fn receive(frame: &wire::Frame, bytes: &[u8]) -> Result<Inbound> {
         }
         MessageKind::Finish => {
             let finish = msg.get_finish(&mut budget)?;
-            Ok(Inbound::Finish(finish.get_question_id()))
+            Ok(Inbound::Finish(Finish {
+                question_id: finish.get_question_id(),
+                release_result_caps: finish.get_release_result_caps(),
+            }))
         }
         MessageKind::Release => {
             let release = msg.get_release(&mut budget)?;
@@ -511,7 +527,14 @@ mod tests {
     #[test]
     fn finish_carries_its_question_id() {
         let bytes = wire::finish_frame(9).unwrap();
-        assert_eq!(receive_bytes(&bytes).unwrap(), Inbound::Finish(9));
+        assert_eq!(
+            receive_bytes(&bytes).unwrap(),
+            Inbound::Finish(Finish {
+                question_id: 9,
+                // `releaseResultCaps` defaults true and `finish_frame` writes it.
+                release_result_caps: true,
+            })
+        );
     }
 
     #[test]

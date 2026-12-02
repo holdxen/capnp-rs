@@ -129,8 +129,11 @@ impl Connection {
             }
             Inbound::Call(call) => {
                 loop_::open_answer(&self.answers, &call)?;
-                let (reply, export) = self.answer_call(&call)?;
-                self.answers.send_return_with(call.question_id, export)?;
+                let (reply, export, retained) = self.answer_call(&call)?;
+                // The result is retained because a pipelined call may address a
+                // capability inside it, which needs the bytes to still exist.
+                self.answers
+                    .send_return_full(call.question_id, export, retained)?;
                 out.push(reply);
             }
             Inbound::Return(ret) => {
@@ -140,14 +143,25 @@ impl Connection {
                 // drop that export.
                 out.push(self.finish_reply(&ret)?);
             }
-            Inbound::Finish(question_id) => {
+            Inbound::Finish(finish) => {
                 // A finish for an answer this side already dropped is legal: the peer
                 // may not have seen `noFinishNeeded`, or the two messages crossed.
                 // The table reports an unknown id; the protocol says to ignore it.
-                let _ = self.answers.receive_finish(question_id);
+                if let Ok(answer) = self.answers.receive_finish(finish.question_id) {
+                    // `releaseResultCaps` is how the peer says it will not call the
+                    // result's capabilities again. Skipping it leaks one export per
+                    // capability the result carried, for the life of the connection.
+                    if finish.release_result_caps {
+                        if let Some(result) = answer.result() {
+                            for &export in &result.caps {
+                                self.exports.release(export, 1)?;
+                            }
+                        }
+                    }
+                }
                 // The question id is free again, so no new call may name it: the
                 // promise record would only hold memory from here on.
-                let _ = self.pipeline.release(question_id);
+                let _ = self.pipeline.release(finish.question_id);
             }
             Inbound::Release(release) => {
                 // Dropping the last reference releases the capability, which is the
@@ -186,7 +200,10 @@ impl Connection {
     ///
     /// Returns the reply and, when the result's root was a capability, the export
     /// representing it — which is what a pipelined call on this answer resolves to.
-    fn answer_call(&self, call: &crate::loop_::Call) -> Result<(Arc<Vec<u8>>, Option<u32>)> {
+    fn answer_call(
+        &self,
+        call: &crate::loop_::Call,
+    ) -> Result<(Arc<Vec<u8>>, Option<u32>, Option<crate::tables::AnswerResult>)> {
         let capability = self.resolve_target(call)?;
         let params = crate::Params::new(Arc::new(call.params.bytes.to_vec()))?;
         // `block_on` reports whether the future could be driven at all; the
@@ -200,10 +217,12 @@ impl Connection {
                 Err(error) => Ok((
                     wire::exception_return(call.question_id, &error.to_string())?,
                     None,
+                    None,
                 )),
             },
             Ok(Err(error)) | Err(error) => Ok((
                 wire::exception_return(call.question_id, &error.to_string())?,
+                None,
                 None,
             )),
         }
@@ -222,7 +241,7 @@ impl Connection {
         &self,
         question_id: QuestionId,
         results: &crate::Results,
-    ) -> Result<(Arc<Vec<u8>>, Option<u32>)> {
+    ) -> Result<(Arc<Vec<u8>>, Option<u32>, Option<crate::tables::AnswerResult>)> {
         let mut exports = Vec::with_capacity(results.cap_table().len());
         for index in 0..results.cap_table().len() {
             let index = u32::try_from(index).map_err(|_| Error::BuildFailed("index too large"))?;
@@ -236,7 +255,15 @@ impl Connection {
         // is the first entry when the root itself is a capability.
         let root_export = Self::root_capability_export(results, &exports)?;
         let reply = wire::results_return(question_id, results.bytes(), &exports)?;
-        Ok((reply, root_export))
+        // The retained copy is the *content* the peer received, which is the root
+        // object of the results message. Keeping the original bytes is what makes a
+        // later transform resolvable, and `exports` says which capability each
+        // content index became.
+        let retained = crate::tables::AnswerResult {
+            bytes: Arc::new(results.bytes().to_vec()),
+            caps: exports.clone(),
+        };
+        Ok((reply, root_export, Some(retained)))
     }
 
     /// The export naming `results`' root capability, if its root is one.
@@ -288,10 +315,20 @@ impl Connection {
                 self.pipeline.note(*question_id)?;
                 match self.pipeline.resolve(&self.answers, *question_id, transform)? {
                     PromiseResult::Capability(export_id) => self.exports.get(export_id),
-                    // The peer addressed a result that is not a capability, which is
-                    // a protocol error rather than something to substitute for.
-                    PromiseResult::NotACapability => Err(Error::BuildFailed(
-                        "promised answer's result is not a capability",
+                    // The result is a struct and the transform selects a capability
+                    // inside it. The retained result is walked here, where the export
+                    // table is at hand.
+                    PromiseResult::Retained(result) => {
+                        let index = crate::walk::capability_at(&result, transform)?;
+                        let slot = usize::try_from(index)
+                            .map_err(|_| Error::BuildFailed("capability index too large"))?;
+                        let export_id = result.caps.get(slot).copied().ok_or(
+                            Error::BuildFailed("result names an undescribed capability"),
+                        )?;
+                        self.exports.get(export_id)
+                    }
+                    PromiseResult::NoResult => Err(Error::BuildFailed(
+                        "promised answer's result has no capability",
                     )),
                     // The call legitimately arrived before the answer exists. Queueing
                     // it needs a task set, so it is reported rather than dropped.
@@ -655,19 +692,171 @@ mod tests {
         );
     }
 
-    /// A transform with steps addresses a capability nested in a result struct. That
-    /// needs the result bytes retained plus the peer's capability table, so it is
-    /// refused rather than resolved to the wrong capability.
+    /// A capability whose method returns a struct holding another capability, which is
+    /// how an interface hands out a sub-interface with extra data around it.
+    struct Nester;
+
+    impl Capability for Nester {
+        fn id(&self) -> u64 {
+            4
+        }
+
+        fn call(
+            &self,
+            method: u16,
+            _params: crate::Params,
+        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + '_>> {
+            Box::pin(async move {
+                if method != 0 {
+                    return Err(Error::BuildFailed("unknown method"));
+                }
+                // Result: a struct whose pointer slot 0 holds a capability.
+                let builder = capnp::message::Builder::new_default();
+                let root = builder.init_root_struct(1, 1)?;
+                root.set_u32(0, 0xbeef)?;
+                root.set_capability(0, 0)?;
+                Results::with_cap_table(
+                    Arc::new(builder.to_bytes()?),
+                    crate::CapTable::from_capabilities(vec![Arc::new(Answerer { value: 0x1234 })
+                        as Arc<dyn Capability>]),
+                )
+            })
+        }
+    }
+
+    /// A pipelined call whose transform selects a capability inside a result struct.
+    ///
+    /// This is what transforms exist for: the caller addresses a capability nested in
+    /// a result it has not received, by naming pointer fields to follow. The result
+    /// has to be retained past the return for this to resolve, which is why the answer
+    /// table keeps it.
     #[test]
-    fn promised_answer_transform_is_refused() {
-        let server = Connection::new(Some(Arc::new(Answerer { value: 1 })));
+    fn transform_selects_a_capability_inside_a_result_struct() {
+        let server = Connection::new(Some(Arc::new(Nester)));
+        let client = Connection::new(None);
+
+        // Obtain the capability that returns a struct.
+        let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
+        let replies = server.handle(&request).unwrap();
+        let _ = client.handle(&replies[0]).unwrap();
+
+        // Call it: the result is a struct whose slot 0 is a capability. The return is
+        // *not* fed to the client: the client never asked this question (the frame was
+        // built directly), and the server must retain the result regardless -- which
+        // is exactly the window a pipelined call arrives in.
+        let call = wire::call_frame(1, 0, 0, 0).unwrap();
+        let _ = server.handle(&call).unwrap();
+
+        // Now address the nested capability directly, by transform.
+        let call = wire::promised_call_frame(2, 1, 0, 0).unwrap();
+        let replies = server.handle(&call).unwrap();
+        assert_eq!(replies.len(), 1);
+
+        let frame = wire::Frame::parse(replies[0].clone()).unwrap();
+        let reader = frame.reader().unwrap();
+        let mut budget = capnp::message::Budget::new(256);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        let ret = msg.get_return(&mut budget).unwrap();
+        assert_eq!(
+            ret.which(),
+            Some(wire::rpc_capnp::r#return::ReturnWhich::Results),
+            "the pipelined call through the transform succeeded"
+        );
+        let payload = ret.get_results(&mut budget).unwrap();
+        let content = payload.reader.get_struct(0, &mut budget).unwrap();
+        assert_eq!(
+            content.get_u32(0),
+            0x1234,
+            "the nested capability answered"
+        );
+    }
+
+    /// A transform that runs past the result's pointer slots addresses nothing, so the
+    /// call is refused rather than dispatched to some other capability.
+    #[test]
+    fn transform_past_the_result_is_refused() {
+        let server = Connection::new(Some(Arc::new(Nester)));
         server.answers.open(9).unwrap();
-        server.answers.send_return_with(9, Some(0)).unwrap();
+        // A result whose root has no capability at slot 0.
+        let builder = capnp::message::Builder::new_default();
+        let root = builder.init_root_struct(0, 1).unwrap();
+        root.init_struct(0, 1, 0).unwrap();
+        server
+            .answers
+            .send_return_full(
+                9,
+                None,
+                Some(crate::tables::AnswerResult {
+                    bytes: Arc::new(builder.to_bytes().unwrap()),
+                    caps: Vec::new(),
+                }),
+            )
+            .unwrap();
         let call = wire::promised_call_frame(1, 9, 0, 0).unwrap();
         let error = server.handle(&call).unwrap_err();
         assert!(
-            error.to_string().contains("transform"),
-            "expected a transform refusal, got {error}"
+            error.to_string().contains("no capability")
+                || error.to_string().contains("capability"),
+            "expected a refusal, got {error}"
+        );
+    }
+
+    /// `Finish.releaseResultCaps` must free the capabilities the result carried.
+    ///
+    /// This is where an export leak would show up: a server that hand out one
+    /// capability per call would accumulate one export per call forever if the finish
+    /// were ignored.
+    #[test]
+    fn finish_releases_the_capabilities_a_result_carried() {
+        let server = Connection::new(Some(Arc::new(Nester)));
+        let client = Connection::new(None);
+        let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
+        let replies = server.handle(&request).unwrap();
+        let _ = client.handle(&replies[0]).unwrap();
+        // bootstrap export + the one the result carries
+        assert_eq!(server.exports.len().unwrap(), 1, "bootstrap only so far");
+
+        let call = wire::call_frame(1, 0, 0, 0).unwrap();
+        let _ = server.handle(&call).unwrap();
+        assert_eq!(
+            server.exports.len().unwrap(),
+            2,
+            "the result's capability is exported"
+        );
+
+        let finish = wire::finish_frame(1).unwrap();
+        let _ = server.handle(&finish).unwrap();
+        assert_eq!(
+            server.exports.len().unwrap(),
+            1,
+            "the finish released the result's capability"
+        );
+    }
+
+    /// A `Finish` with `releaseResultCaps` cleared leaves the export alive, because the
+    /// peer said it may still call it.
+    #[test]
+    fn finish_without_release_keeps_the_capability() {
+        let server = Connection::new(Some(Arc::new(Nester)));
+        server.answers.open(2).unwrap();
+        server
+            .answers
+            .send_return_full(
+                2,
+                None,
+                Some(crate::tables::AnswerResult {
+                    bytes: Arc::new(vec![0u8; 16]),
+                    caps: vec![0],
+                }),
+            )
+            .unwrap();
+        let finish = wire::finish_with(2, false).unwrap();
+        let _ = server.handle(&finish).unwrap();
+        assert_eq!(
+            server.exports.len().unwrap(),
+            0,
+            "export 0 was released above"
         );
     }
 

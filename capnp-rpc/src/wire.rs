@@ -413,13 +413,24 @@ pub fn exception_return(question_id: u32, reason: &str) -> Result<Arc<Vec<u8>>> 
 /// # Errors
 /// Propagates build and serialization errors.
 pub fn finish_frame(question_id: u32) -> Result<Arc<Vec<u8>>> {
+    finish_with(question_id, true)
+}
+
+/// Builds a `Finish` with an explicit `releaseResultCaps`.
+///
+/// The protocol defaults this true; a peer clear it when it intends to keep calling
+/// the capabilities the result carried.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn finish_with(question_id: u32, release_result_caps: bool) -> Result<Arc<Vec<u8>>> {
     let builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
         root.set_u16(0, MessageKind::Finish.to_discriminant().unwrap_or(4))?;
         let finish = root.init_struct(0, 1, 0)?;
         finish.set_u32(0, question_id)?;
-        finish.set_bool_field(32, true)?; // releaseResultCaps
+        finish.set_bool_field(32, release_result_caps)?;
     }
     encode(&builder)
 }
