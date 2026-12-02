@@ -12,6 +12,7 @@ pub mod pointer;
 pub mod primitive;
 pub mod primitive_list;
 pub mod resolve;
+pub mod struct_list;
 
 pub use element::{
     BITS_PER_WORD, BITS_PER_WORD_U32, BITS_PER_WORD_U64, BYTES_PER_WORD, ElementSize,
@@ -23,3 +24,4 @@ pub use pointer::{Kind, Pointer, body_word_index};
 pub use primitive::Primitive;
 pub use primitive_list::Reader as PrimitiveListReader;
 pub use resolve::{StructBody, Target, as_struct, follow, list_body_words};
+pub use struct_list::StructList;

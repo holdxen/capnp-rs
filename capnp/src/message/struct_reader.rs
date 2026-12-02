@@ -389,6 +389,15 @@ impl<'m, 'a> StructReader<'m, 'a> {
         })
     }
 
+    /// The message this handle reads from.
+    ///
+    /// Generated list accessors need it to construct typed list views, which pair the
+    /// resolved body with the message.
+    #[must_use]
+    pub fn message(&self) -> &'m Reader<'a> {
+        self.msg
+    }
+
     /// The segment containing this struct's body.
     #[must_use]
     pub fn segment_id(&self) -> usize {

@@ -11,6 +11,8 @@
 // Loop counters are used as expected discriminants; the sets are tiny by design.
 #![allow(clippy::cast_possible_truncation)]
 
+use std::path::Path;
+
 use capnp::message::Reader;
 use capnpc::schema::{NodeKind, Request, Type};
 
@@ -138,4 +140,53 @@ fn generates_source_for_the_real_schema() {
     assert!(source.contains("pub fn get_id(self) -> u32"));
     assert!(source.contains("pub fn get_name(self, budget: &mut Budget)"));
     assert!(source.contains("pub fn get_email(self, budget: &mut Budget)"));
+}
+
+/// The generated module for a real schema must compile, including its list getters.
+#[test]
+fn real_schema_generated_code_compiles() {
+    let msg = Reader::new(REAL_REQUEST).unwrap();
+    let req = request(&msg);
+    let source = capnpc::codegen::generate(&req).unwrap();
+
+    // The schema has `List(Person)` and `List(PhoneNumber)`, so struct-list getters
+    // must be present and typed.
+    assert!(
+        source.contains("::capnp::wire::StructList"),
+        "struct list getter must be typed:\n{source}"
+    );
+
+    let dir = std::env::temp_dir().join("capnpc_realschema_compile");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let manifest = format!(
+        r#"[package]
+name = "realschema-compile-test"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+capnp = {{ path = "{}" }}
+"#,
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("capnp")
+            .display()
+    );
+    std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+    std::fs::write(dir.join("src/lib.rs"), &source).unwrap();
+
+    // `-D warnings` is part of the contract: unused imports, non-snake-case getters
+    // and mis-cased type names all used to slip through a plain build.
+    let status = std::process::Command::new(env!("CARGO"))
+        .args(["build", "--quiet"])
+        .env("RUSTFLAGS", "-D warnings")
+        .current_dir(&dir)
+        .status()
+        .expect("spawn cargo");
+    assert!(
+        status.success(),
+        "generated code must compile warning-free; see {}\n{source}",
+        dir.display()
+    );
 }
