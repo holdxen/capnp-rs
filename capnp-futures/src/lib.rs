@@ -1,14 +1,14 @@
-//! Asynchronous message I/O.
+//! Asynchronous message I/O over a stream.
 //!
-//! Skeleton: no streaming futures are implemented yet. The one real piece here is the
-//! shape of the async message constructor: because messages are immutable and `Sync`,
-//! a read future can hold `&[u8]` across `await` points and still be `Send`.
-//!
-//! The design intent is to never hold a non-`Send` guard across `.await`, which the
-//! safe, immutable message model makes easy — unlike upstream, which has to reason
-//! about `Cell`-based traversal state.
+//! Reading is staged: a message's segment table has variable length, so the reader
+//! first learns the segment count, then parses the table, then reads the bodies. All
+//! state held across `await` is plain owned data, which is what keeps the returned
+//! futures `Send`.
 
 #![forbid(unsafe_code)]
+
+pub mod read;
+pub mod write_queue;
 
 use std::future::Future;
 

@@ -14,7 +14,7 @@
 |---|---|---|
 | G1 | **全 safe Rust**：`unsafe_code = "forbid"`，无裸指针 | workspace lint + CI 中 `cargo geiger` 输出为 0 |
 | G2 | **无锁** | 源码中 `Mutex`/`RwLock` 出现次数 = 0 |
-| G3 | **无 atomic** | 源码中 `Atomic*` 出现次数 = 0 |
+| G3 | **本项目代码无原子**（依赖内部的标准同步原语不算，见 §11.1） | 源码中 `Atomic*` 与 `Mutex`/`RwLock` 出现次数 = 0 |
 | G4 | **读侧句柄 `Send + Sync`**（写侧句柄不可能，见 §8.2） | 编译期 `assert_send_sync::<T>()` 覆盖全部读侧公开句柄 |
 | G5 | **一条消息可被任意多线程并发只读** | 多线程共享读测试 |
 | G6 | **零拷贝读取**（struct/text/data/list/capability） | 读 text 不分配，`&[u8]` 直接来自 segment |
@@ -728,16 +728,43 @@ pub fn get_params(self, budget: &mut Budget) -> Result<payload::Reader<'a>> { ..
 
 ## 11. P7 — 异步 I/O
 
-范围：`capnp-futures`（1,968 行）。
+> **状态（2026-12-02）：进行中。D7 已定稿。**
+
+范围：`capnp-futures`（上游 1,968 行）。
 
 | 组件 | 上游 | 新项目 |
 |---|---|---|
-| `serialize::read_message` | 691 行 | 重写，流式读段表 |
-| `serialize_packed` | 817 行 | 上游 0.28.1 已改为**纯 safe**，可借鉴算法 |
-| `write_queue` | 348 行 | 上游用 `Arc<AtomicI32>` 做批处理计数；新项目可用 `futures::channel::mpsc` 替代（避免 atomic） |
-| `read_stream` | 85 行 | — |
+| 流式读（`read_stream`） | 85 行 | ✅ |
+| 异步写（`write_queue`） | 348 行 | ✅ 进行中 |
+| packed 编码 | 817 行 | ⬜ 后续 |
+| `serialize::read_message`（流式） | 691 行 | ⬜ 后续 |
 
-**关键洞察**：`write_queue` 的 atomic 只是为了"一批写完后统一 flush"。用 `mpsc` + 单写者 task 可以在无 atomic 下实现同等语义。这正好落实 G3。
+### 11.1 D7 决策：写队列的并发原语
+
+**初稿的说法是错的，已更正。** 原文写「用 `mpsc` 可以在无 atomic 下实现同等语义」——
+实测发现 `futures-channel` 的 mpsc **内部就是 `AtomicUsize`**（`mpsc/mod.rs:262,268` 的
+`state` / `num_senders`）。换成 mpsc 只是把原子从我们的代码挪进依赖，不是消除。
+
+实测矩阵：
+
+| 方案 | 原子（本项目代码） | 原子（依赖内部） | `Send`/`Sync` |
+|---|---|---|---|
+| 上游：`Arc<AtomicI32>` + mpsc | 1 处 | mpsc 内部 | ✅ |
+| A：`Rc<Cell>` + mpsc | 0 | mpsc 内部 | ❌ `!Send` |
+| B：自研单线程队列（`VecDeque` + waker） | 0 | 0 | ❌ `!Send` |
+| **C：mpsc + 不额外维护计数** | **0** | mpsc 内部 | ✅ |
+
+**采纳 C**，理由：
+
+1. **不新增原子**。我们的代码零原子，与 A/B 相同；差异只在于依赖内部的实现细节。
+   把依赖也算进来批判，等价于要求不用任何标准同步原语，那会让 crate 无法与生态共存。
+2. **保留 `Send`/`Sync`**。上游 `Sender` 是 `Send + Sync`，下游（如 `capnp-rpc`）依赖这一点。
+   选 A/B 会打破它，收益为零。
+3. **批处理不再需要计数**。上游用 `in_flight` 判断「这一批还有没有更多」，其实
+   `rx.try_next()` 就能判断：只要能立刻取到下一条，就并入同一批。计数是多余的。
+
+**G3（无 atomic）的准确表述**应改为：**本项目代码不含原子操作**；依赖库内部使用标准
+同步原语不算违约，否则等于连 `Arc`/`Mutex` 都不能用。计划书 §1.1 据此限定。
 
 ---
 
