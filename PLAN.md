@@ -1489,6 +1489,52 @@ macOS 上 `ld` 不认 `--as-needed`、`--eh-frame-hdr` 等 GNU 选项。所以 3
 **一个构造细节**：`AnswerResult` 没有实现 `PartialEq`，所以断言要写成
 `.is_none()` 而不是 `assert_eq!(.., None)`。这类小摩擦每次都要先看类型再写断言。
 
+### 11.6.16 反向检查（第八轮）：pipelining，以及一个让 CI 卡死的挂起
+
+这轮的目标是 pipelining 的「return 前 / return 后」两态。它在变异测试里暴露的却是另一件
+更基础的事。
+
+| 还原 | 结果 |
+|---|---|
+| 已返回的答案仍被 defer | CAUGHT |
+| 未知答案被 defer（`unwrap`） | 起初漏抓，补测试后 CAUGHT |
+| `drain_deferred` 不 open answer slot | **整套测试挂起**，改测试基建后 CAUGHT |
+
+**最重要的发现不是缺测试，是测试基建的缺陷。**
+
+### 挂起：`next_outbound().await` 没有截止时间
+
+把 `drain_deferred` 里的 `loop_::open_answer(...)` 删掉后，整套 125 个测试**永久挂起**。
+原因链条：不 open slot → `dispatch` 后 `send_return_with` 报「答案已结束」→ 任务不产出帧
+→ `next_outbound().await` 永远等不到 → 测试卡在那里。
+
+`capnp-rpc` 里 40 个 async 测试，**只有 2 处用了 `tokio::time::timeout`**。也就是说任何一个
+让「帧不再产生」的回归，都会以「CI 六小时后超时、报不出测试名」的方式出现，而不是一条
+失败的断言。
+
+修法两步：
+
+1. 加 `next_outbound_within(conn, what)`，5 秒截止，超时消息带上下文。
+2. **把那 11 处测试从 `flavor = "current_thread"` 改为 `multi_thread`**。这一步是关键：
+   在单线程 runtime 上，测试 future 被 await 阻塞时 timer 不会推进，`timeout` 本身也永远
+   不触发——我第一版只加了 timeout，第二次验证仍然挂起。
+
+改完后同一个变异产生 7 条清晰的失败，每条都写出「等的是什么帧」：
+
+```
+no frame: the parked call replied once woken
+no frame: the call was answered
+...
+```
+
+这比「等六小时」和「报不出名字」都有用得多。
+
+### 另一个缺口：未知答案的 pipelined call
+
+对端可能指向本侧从未打开的 question id（level-0 转发、或陈旧引用）。当前实现返回
+`Ok(false)` 交给普通路径；变异成 `unwrap()` 则**在来自网络的输入上 panic**——这是最不该
+panic 的位置。没有测试覆盖它，新增 `a_pipelined_call_to_an_unknown_answer_is_not_deferred`。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是

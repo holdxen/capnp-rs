@@ -1552,6 +1552,55 @@ mod tests {
 
     fn assert_send_sync<T: Send + Sync>() {}
 
+    /// A pipelined call naming an answer this side does not hold is not deferred.
+    ///
+    /// A peer may address a `PromisedAnswer` whose question the callee never saw: a
+    /// level-0 peer forwards whatever it was given, and a stale reference arrives after
+    /// the answer is gone. Treating those as "pending" would queue a call that nothing
+    /// will ever drain, and looking the answer up unguarded would panic on a message
+    /// from the network — the one place a panic must not happen.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_pipelined_call_to_an_unknown_answer_is_not_deferred() {
+        let connection = Connection::new(None);
+
+        // Question 99 was never opened on this side.
+        let bytes = wire::promised_call_frame(2, 99, 0, 0).unwrap();
+        let frame = wire::Frame::parse(bytes.clone()).unwrap();
+        let crate::loop_::Inbound::Call(call) = crate::loop_::receive(&frame, &bytes).unwrap()
+        else {
+            panic!("expected a call");
+        };
+
+        // The call must not be deferred, must not panic, and must not create an entry.
+        assert!(
+            !connection.defer_if_pending(&call).expect("no error"),
+            "an unknown answer must not be deferred"
+        );
+        assert!(
+            connection.answers.get(99).unwrap().is_none(),
+            "no answer entry may be created for a question this side never opened"
+        );
+    }
+
+    /// `next_outbound` with a deadline.
+    ///
+    /// `next_outbound` waits for the connection to produce a frame, and a regression
+    /// that stops producing one makes it wait forever — the suite then hangs instead of
+    /// failing, and a CI job reports a timeout six hours later with no test name. A
+    /// mutation sweep hit exactly that: dropping the answer-slot opening in
+    /// `drain_deferred` left this test blocked indefinitely.
+    ///
+    /// Five seconds is far beyond the microseconds these tests actually take, so a
+    /// timeout here means "no frame will ever arrive", not "the machine was busy".
+    async fn next_outbound_within(connection: &Connection, what: &str) -> Arc<Vec<u8>> {
+        tokio::time::timeout(std::time::Duration::from_secs(5), connection.next_outbound())
+            .await
+            .unwrap_or_else(|_| panic!("no frame: {what}"))
+            .expect(what)
+    }
+
+
+
     /// A capability that answers every method with a fixed exception, so a call round
     /// trip is observable without needing result values.
     struct Refuser;
@@ -1723,7 +1772,7 @@ mod tests {
 
     /// A call to an export is dispatched, and a capability that fails produces an
     /// exception return rather than silence.
-    #[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread")]
     async fn failing_call_returns_an_exception() {
         let server = Connection::new(Some(Arc::new(Refuser)));
         let client = Connection::new(None);
@@ -1734,7 +1783,7 @@ mod tests {
         // A call addressed to export 0.
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
         server.handle(&call).await.unwrap();
-        let replies = [server.next_outbound().await.expect("the call was answered")];
+        let replies = [next_outbound_within(&server, "the call was answered").await];
         assert_eq!(replies.len(), 1);
 
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
@@ -1789,7 +1838,7 @@ mod tests {
 
     /// A call's result value must arrive at the caller: the whole point of the
     /// cross-message copy this layer now performs.
-    #[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread")]
     async fn call_results_carry_their_values() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0xfeed })));
         let client = Connection::new(None);
@@ -1800,7 +1849,7 @@ mod tests {
 
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
         server.handle(&call).await.unwrap();
-        let replies = [server.next_outbound().await.expect("the call was answered")];
+        let replies = [next_outbound_within(&server, "the call was answered").await];
         assert_eq!(replies.len(), 1);
 
         // The return must carry the capability's value, not an empty shell.
@@ -1831,7 +1880,7 @@ mod tests {
     /// The server answers a bootstrap question and exports its capability. The client
     /// then addresses a call to *that answer* — before it has even read the return —
     /// and the call reaches the same capability.
-    #[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread")]
     async fn pipelined_call_reaches_the_bootstrap_capability() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0xcafe })));
         let client = Connection::new(None);
@@ -1853,7 +1902,7 @@ mod tests {
         // A call addressed to the bootstrap answer, empty transform: the level-0 form.
         let call = wire::promised_answer_call_frame(1, bootstrap_question, 0).unwrap();
         server.handle(&call).await.unwrap();
-        let replies = [server.next_outbound().await.expect("the call was answered")];
+        let replies = [next_outbound_within(&server, "the call was answered").await];
         assert_eq!(replies.len(), 1);
 
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
@@ -1911,10 +1960,7 @@ mod tests {
 
         // The queued call runs in its own task; its reply arrives through the queue.
         server.drain_deferred(8).unwrap();
-        let reply = server
-            .next_outbound()
-            .await
-            .expect("the queued call answered");
+        let reply = next_outbound_within(&server, "the queued call answered").await;
         let frame = wire::Frame::parse(reply).unwrap();
         let reader = frame.reader().unwrap();
         let mut budget = capnp::message::Budget::new(256);
@@ -1962,10 +2008,7 @@ mod tests {
             .export(Arc::new(Answerer { value: 0x5a5a }))
             .unwrap();
         server.drain_deferred(20).unwrap();
-        let reply = server
-            .next_outbound()
-            .await
-            .expect("the queued call answered");
+        let reply = next_outbound_within(&server, "the queued call answered").await;
         let frame = wire::Frame::parse(reply).unwrap();
         let reader = frame.reader().unwrap();
         let mut budget = capnp::message::Budget::new(256);
@@ -2002,10 +2045,7 @@ mod tests {
         server.drain_deferred(3).unwrap();
         // The first reply out belongs to the first call: the two queued calls still run
         // in arrival order, even though each now runs in its own task.
-        let reply = server
-            .next_outbound()
-            .await
-            .expect("the first call answered");
+        let reply = next_outbound_within(&server, "the first call answered").await;
         let first = wire::Frame::parse(reply).unwrap();
         let reader = first.reader().unwrap();
         let mut budget = capnp::message::Budget::new(128);
@@ -2055,7 +2095,7 @@ mod tests {
     /// a result it has not received, by naming pointer fields to follow. The result
     /// has to be retained past the return for this to resolve, which is why the answer
     /// table keeps it.
-    #[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread")]
     async fn transform_selects_a_capability_inside_a_result_struct() {
         let server = Connection::new(Some(Arc::new(Nester)));
         let client = Connection::new(None);
@@ -2073,15 +2113,12 @@ mod tests {
         server.handle(&call).await.unwrap();
         // The first call's own reply is queued; taking it now keeps the transform's
         // answer from being confused with it.
-        let _first = server
-            .next_outbound()
-            .await
-            .expect("the first call answered");
+        let _first = next_outbound_within(&server, "the first call answered").await;
 
         // Now address the nested capability directly, by transform.
         let call = wire::promised_call_frame(2, 1, 0, 0).unwrap();
         server.handle(&call).await.unwrap();
-        let replies = [server.next_outbound().await.expect("the call was answered")];
+        let replies = [next_outbound_within(&server, "the call was answered").await];
         assert_eq!(replies.len(), 1);
 
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
@@ -2246,7 +2283,7 @@ mod tests {
     /// A method that returns a capability: the caller learns an export it can then
     /// call. This is the case the capability table makes possible -- without it the
     /// result's index would name a slot the peer has no way to resolve.
-    #[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread")]
     async fn capability_result_is_exported_and_callable() {
         let server = Connection::new(Some(Arc::new(Parent)));
         let client = Connection::new(None);
@@ -2258,7 +2295,7 @@ mod tests {
 
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
         server.handle(&call).await.unwrap();
-        let replies = [server.next_outbound().await.expect("the call was answered")];
+        let replies = [next_outbound_within(&server, "the call was answered").await];
         assert_eq!(
             server.exports.len().unwrap(),
             2,
@@ -2291,7 +2328,7 @@ mod tests {
         // And the caller can call it.
         let call = wire::call_frame(2, export_id, 0, 0).unwrap();
         server.handle(&call).await.unwrap();
-        let replies = [server.next_outbound().await.expect("the call was answered")];
+        let replies = [next_outbound_within(&server, "the call was answered").await];
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
         let reader = frame.reader().unwrap();
         let mut budget = capnp::message::Budget::new(256);
@@ -2402,10 +2439,7 @@ mod tests {
             w.wake();
         }
 
-        let reply = server
-            .next_outbound()
-            .await
-            .expect("the parked call replied once woken");
+        let reply = next_outbound_within(&server, "the parked call replied once woken").await;
         let frame = wire::Frame::parse(reply).unwrap();
         let reader = frame.reader().unwrap();
         let mut budget = capnp::message::Budget::new(256);
@@ -2902,7 +2936,7 @@ mod tests {
     /// so calls arrive before the resolve does — those address the promise id. After the
     /// resolve, the same `Cap` has to address the export the peer named instead, or
     /// every later call would still name an id that was never a real export.
-    #[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread")]
     async fn a_resolved_promise_redirects_its_calls() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0xbeef })));
         let client = Connection::new(None);
@@ -2938,7 +2972,7 @@ mod tests {
             .handle(&frames[0])
             .await
             .expect("the call reaches the export");
-        let reply = server.next_outbound().await.expect("the call was answered");
+        let reply = next_outbound_within(&server, "the call was answered").await;
         // The client records the return so its question table closes; without this a
         // later call would be told the answer id is unknown.
         let _ = client
@@ -3030,10 +3064,7 @@ mod tests {
         }
 
         for (index, want) in expected.iter().enumerate() {
-            let got = connection
-                .next_outbound()
-                .await
-                .expect("the frame is still queued");
+            let got = next_outbound_within(&connection, "the frame is still queued").await;
             assert_eq!(&got, want, "frame {index} arrived in order");
         }
     }
@@ -3061,10 +3092,7 @@ mod tests {
         // Enqueued with no waiter in sight.
         connection.queue_outbound(frame.clone()).unwrap();
 
-        let got = connection
-            .next_outbound()
-            .await
-            .expect("the frame was waiting");
+        let got = next_outbound_within(&connection, "the frame was waiting").await;
         assert_eq!(got, frame);
     }
 }
