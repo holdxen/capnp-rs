@@ -275,6 +275,119 @@ fn dynamic_struct_is_send_and_sync() {
     assert_send_sync::<Budget>();
 }
 
+/// A schema whose fields declare non-zero defaults.
+///
+/// ```capnp
+/// struct Defaulted {
+///   small @0 :UInt16 = 1000;
+///   big   @1 :Int64  = -2;
+///   ratio @2 :Float64 = 1.5;
+///   flag  @3 :Bool   = true;
+/// }
+/// ```
+///
+/// The wire stores `value XOR default`, so a reader that skips the mask reports the
+/// default for every value — including the ones that were actually written.
+mod defaulted {
+    use super::{Budget, Builder, Field, FieldDefault, Reader, StructSchema, Type, Value, schema};
+
+    static FIELDS: &[Field] = &[
+        Field {
+            name: "small",
+            offset: 0,
+            ty: Type::UInt(16),
+            discriminant: None,
+            default: FieldDefault::Bits(1000),
+        },
+        Field {
+            name: "big",
+            offset: 1,
+            ty: Type::Int(64),
+            discriminant: None,
+            // -2 as a 64-bit pattern.
+            default: FieldDefault::Bits(18_446_744_073_709_551_614),
+        },
+        Field {
+            name: "ratio",
+            offset: 2,
+            ty: Type::Float(64),
+            discriminant: None,
+            // 1.5f64 is 0x3ff8000000000000.
+            default: FieldDefault::Bits(4_609_434_218_613_702_656),
+        },
+        Field {
+            name: "flag",
+            offset: 192,
+            ty: Type::Bool,
+            discriminant: None,
+            default: FieldDefault::Bits(1),
+        },
+    ];
+
+    static SCHEMA: StructSchema = StructSchema {
+        name: "Defaulted",
+        data_words: 4,
+        pointer_count: 0,
+        discriminant_offset: None,
+        fields: FIELDS,
+    };
+
+    #[test]
+    fn dynamic_reads_apply_the_declared_defaults() {
+        // A message with nothing written: every field must read as its declared
+        // default, which is what `value XOR default` means for a zero wire value.
+        let builder = Builder::new_default();
+        // The handle is not used: allocating the zeroed struct *is* the setup.
+        let _root = builder.init_root_struct(4, 0).unwrap();
+        let bytes = builder.to_bytes().unwrap();
+
+        let reader = Reader::new(&bytes).unwrap();
+        let mut budget = Budget::new(64);
+        let dynamic = schema::read_root(&reader, &SCHEMA, &mut budget).unwrap();
+
+        assert!(matches!(dynamic.get("small").unwrap(), Value::UInt(1000)));
+        assert!(matches!(dynamic.get("big").unwrap(), Value::Int(-2)));
+        // The wire round trip is exact, so the bits are compared rather than the value:
+        // a float comparison would raise `float_cmp` and, more importantly, would not
+        // say which of the two encodings disagreed.
+        assert!(matches!(
+            dynamic.get("ratio").unwrap(),
+            Value::Float(v) if v.to_bits() == 1.5f64.to_bits()
+        ));
+        assert!(matches!(dynamic.get("flag").unwrap(), Value::Bool(true)));
+    }
+
+    #[test]
+    fn dynamic_reads_apply_the_defaults_to_written_values() {
+        // Writing the logical value stores `value XOR default`, so a reader that skips
+        // the mask would report the default instead of what was written.
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(4, 0).unwrap();
+        root.set_u16_masked(0, 1000, 1000).unwrap();      // write the default: stores 0
+        root.set_u64_masked(1, 0u64, u64::MAX - 1).unwrap(); // write 0: stores 1
+        root.set_u64_masked(2, 0, 0x3ff8_0000_0000_0000).unwrap();
+        root.set_bool_field_mask(192, false, true).unwrap();
+        let bytes = builder.to_bytes().unwrap();
+
+        let reader = Reader::new(&bytes).unwrap();
+        let mut budget = Budget::new(64);
+        let dynamic = schema::read_root(&reader, &SCHEMA, &mut budget).unwrap();
+        assert!(
+            matches!(dynamic.get("small").unwrap(), Value::UInt(1000)),
+            "the default itself"
+        );
+        assert!(
+            matches!(dynamic.get("big").unwrap(), Value::Int(0)),
+            "zero XOR default"
+        );
+        assert!(matches!(
+            dynamic.get("ratio").unwrap(),
+            Value::Float(v) if v.to_bits() == 0.0f64.to_bits()
+        ));
+        assert!(matches!(dynamic.get("flag").unwrap(), Value::Bool(false)));
+    }
+}
+
 /// A schema with list fields, so the dynamic reader has to interpret elements rather
 /// than just report their count.
 ///

@@ -443,25 +443,54 @@ impl<'a> DynamicStruct<'a> {
     /// [`Error::OutOfBounds`] when a data slot or pointer slot is missing.
     pub fn get_field(&self, field: &'static Field) -> Result<Value<'a>> {
         let offset = usize::try_from(field.offset).map_err(|_| Error::OutOfBounds)?;
+        // `value XOR default` applies to every data field, so the mask travels with the
+        // read rather than with the type. A field with no default has a zero mask, and
+        // XOR with zero is the identity — so one accessor per width serves both cases.
+        let bits = field.default;
         match field.ty {
             Type::Void => Ok(Value::Void),
-            Type::Bool => Ok(Value::Bool(self.reader.get_bool_field(offset))),
-            Type::UInt(8) => Ok(Value::UInt(u64::from(self.reader.get_u8(offset)))),
-            Type::UInt(16) => Ok(Value::UInt(u64::from(self.reader.get_u16(offset)))),
-            Type::UInt(32) => Ok(Value::UInt(u64::from(self.reader.get_u32(offset)))),
-            Type::UInt(_) => Ok(Value::UInt(self.reader.get_u64(offset))),
+            Type::Bool => {
+                let default = matches!(bits, FieldDefault::Bits(b) if b != 0);
+                Ok(Value::Bool(
+                    self.reader.get_bool_field_mask(offset, default),
+                ))
+            }
+            Type::UInt(8) => Ok(Value::UInt(u64::from(self.reader.get_u8_masked(
+                offset,
+                u8::try_from(bits.bits()).unwrap_or(u8::MAX),
+            )))),
+            Type::UInt(16) => Ok(Value::UInt(u64::from(self.reader.get_u16_masked(
+                offset,
+                u16::try_from(bits.bits()).unwrap_or(u16::MAX),
+            )))),
+            Type::UInt(32) => Ok(Value::UInt(u64::from(self.reader.get_u32_masked(
+                offset,
+                u32::try_from(bits.bits()).unwrap_or(u32::MAX),
+            )))),
+            Type::UInt(_) => Ok(Value::UInt(self.reader.get_u64_masked(offset, bits.bits()))),
+            // A signed field is stored as the unsigned bit pattern of its width, so the
+            // mask applies at that width and the conversion happens afterwards.
             Type::Int(8) => Ok(Value::Int(i64::from(
-                self.reader.get_u8(offset).cast_signed(),
+                self.reader
+                    .get_u8_masked(offset, u8::try_from(bits.bits()).unwrap_or(u8::MAX))
+                    .cast_signed(),
             ))),
             Type::Int(16) => Ok(Value::Int(i64::from(
-                self.reader.get_u16(offset).cast_signed(),
+                self.reader
+                    .get_u16_masked(offset, u16::try_from(bits.bits()).unwrap_or(u16::MAX))
+                    .cast_signed(),
             ))),
             Type::Int(32) => Ok(Value::Int(i64::from(
-                self.reader.get_u32(offset).cast_signed(),
+                self.reader
+                    .get_u32_masked(offset, u32::try_from(bits.bits()).unwrap_or(u32::MAX))
+                    .cast_signed(),
             ))),
-            Type::Int(_) => Ok(Value::Int(self.reader.get_u64(offset).cast_signed())),
-            Type::Float(32) => Ok(Value::Float(f64::from(self.reader.get_f32(offset)))),
-            Type::Float(_) => Ok(Value::Float(self.reader.get_f64(offset))),
+            Type::Int(_) => Ok(Value::Int(self.reader.get_u64_masked(offset, bits.bits()).cast_signed())),
+            Type::Float(32) => Ok(Value::Float(f64::from(
+                self.reader
+                    .get_f32_masked(offset, u32::try_from(bits.bits()).unwrap_or(u32::MAX)),
+            ))),
+            Type::Float(_) => Ok(Value::Float(self.reader.get_f64_masked(offset, bits.bits()))),
             Type::Text => {
                 // `get_text` needs a budget, and dynamic reads have none of their own,
                 // so an unlimited one is used: the caller already chose how much to trust
