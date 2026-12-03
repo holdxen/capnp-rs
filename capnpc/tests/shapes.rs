@@ -779,14 +779,11 @@ mod tests {
             !printed.contains("plain"),
             "an inactive union member must not appear: {printed}"
         );
-        // A pointer field's declared default is *not* applied: `textDefault` declares
-        // "unset" but the schema table cannot hold a message, so the dynamic reader
-        // reports the empty string. That is a real difference from the generated
-        // accessor, which embeds the literal; keeping it asserted means it cannot
-        // silently become something else.
+        // A pointer field's declared default is applied, so the dynamic reader agrees
+        // with the generated accessor here too: both report "unset" for an unset slot.
         assert!(
-            printed.contains("textDefault: \"\""),
-            "a pointer default is not applied by the dynamic reader: {printed}"
+            printed.contains("textDefault: \"unset\""),
+            "the declared text default must be reported: {printed}"
         );
         // Internals must not leak: no segment ids, no word indexes.
         assert!(
@@ -873,13 +870,18 @@ mod tests {
         // An enum default is the enumerant's ordinal: `second` is code 1.
         assert_eq!(bits("kindDefault"), FieldDefault::Bits(1));
 
-        // A field with no declared default has none, and so does a pointer default:
-        // a text literal is an object the table cannot hold, so the generated accessor
-        // keeps handling it.
+        // A field with no declared default has none.
         assert_eq!(bits("u8Field"), FieldDefault::Zero);
         assert_eq!(bits("kindPlain"), FieldDefault::Zero);
-        assert_eq!(bits("textDefault"), FieldDefault::Zero);
-        assert_eq!(bits("dataDefault"), FieldDefault::Zero);
+        // A text or data default is embedded as its bytes: the table is `'static` data
+        // and cannot hold a message, so the literal travels with the field.
+        assert_eq!(
+            bits("textDefault"),
+            FieldDefault::Bytes(b"unset"),
+            "the declared text default travels with the field"
+        );
+        // `dataDefault` declares "\x01\x02".
+        assert_eq!(bits("dataDefault"), FieldDefault::Bytes(&[1, 2]));
     }
 
     /// A plain enum field (no declared default) must NOT be XORed: it stores the code

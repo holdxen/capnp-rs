@@ -971,10 +971,7 @@ fn write_schema_table(out: &mut String, node: &Node, path: &[String], modules: &
         // the same `value XOR default` rule the generated accessors bake into their
         // bodies. Pointer defaults (text, data) are not representable here and report
         // `Zero`; the generated accessor handles them with a literal.
-        let default = match default_bits(&field.default) {
-            Some(bits) => format!("::capnp::schema::FieldDefault::Bits({bits})"),
-            None => "::capnp::schema::FieldDefault::Zero".to_string(),
-        };
+        let default = default_expr(&field.default);
         let _ = writeln!(out, "            default: {default},");
         let _ = writeln!(out, "        }},");
     }
@@ -1831,15 +1828,17 @@ fn list_module_path(from: &[String], to: &[String], suffix: &str) -> Option<Stri
 ///
 /// `None` means the default is zero (no mask) or cannot be represented, and the plain
 /// accessor is emitted.
-/// The bits a field's default contributes, for the schema table's `FieldDefault`.
+/// The schema table's `FieldDefault` expression for a field.
 ///
-/// Separate from [`int_mask`], which formats a Rust literal for the generated body.
-/// This one returns the number, because the table states the default as data rather
-/// than as code — a dynamic reader applies it at run time.
+/// Separate from [`int_mask`], which formats a Rust literal for the generated *body*.
+/// This one produces a value the table holds as data, because a dynamic reader applies
+/// the default at run time.
 ///
-/// `None` means "no mask": either no default, a zero default, a float whose bits happen
-/// to be zero, or a default this stage cannot express (a pointer default such as text).
-fn default_bits(default: &crate::schema::Default) -> Option<u64> {
+/// Text and data defaults become `Bytes`: the bytes are embedded in the table the same
+/// way the generated accessor embeds them, since a `'static` table cannot hold a
+/// message. Every other kind with a non-zero default becomes `Bits`; anything with no
+/// default, or one whose bits are zero, becomes `Zero` (XOR with zero is the identity).
+fn default_expr(default: &crate::schema::Default) -> String {
     use crate::schema::Default;
     let bits: u64 = match *default {
         Default::Int8(v) => u64::from(v.cast_unsigned()),
@@ -1854,14 +1853,20 @@ fn default_bits(default: &crate::schema::Default) -> Option<u64> {
         Default::Bool(true) => 1,
         Default::Float32(v) => u64::from(v.to_bits()),
         Default::Float64(v) => v.to_bits(),
-        // `Zero` and pointer defaults need no bits: a zero mask is the identity, and a
-        // text or data default is an object the schema table cannot hold.
-        _ => return None,
+        Default::Text(ref bytes) | Default::Data(ref bytes) => {
+            return format!(
+                "::capnp::schema::FieldDefault::Bytes({})",
+                byte_string_literal(bytes)
+            );
+        }
+        // `Zero` needs no bits; anything else this stage cannot express stays zero
+        // rather than claiming a default the table would misreport.
+        _ => return "::capnp::schema::FieldDefault::Zero".to_string(),
     };
     if bits == 0 {
-        return None;
+        return "::capnp::schema::FieldDefault::Zero".to_string();
     }
-    Some(bits)
+    format!("::capnp::schema::FieldDefault::Bits({bits})")
 }
 
 fn int_mask(default: &crate::schema::Default, width: u32) -> Option<String> {

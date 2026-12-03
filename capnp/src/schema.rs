@@ -130,24 +130,41 @@ pub enum FieldDefault {
     Zero,
     /// A non-zero default, already narrowed to the field's width.
     Bits(u64),
+    /// A text or data default, as the bytes the schema declared.
+    ///
+    /// A pointer field's default is an object in another message, so it cannot ride in
+    /// the schema table as a pointer — the table is `'static` data, not a message. The
+    /// bytes are therefore embedded directly, which is what the generated accessors do
+    /// with a byte literal.
+    Bytes(&'static [u8]),
 }
 
 impl FieldDefault {
-    /// The bits, or `0` when there is no default.
+    /// The bits, or `0` when there is no data default.
     ///
     /// Lets a caller read a field without branching: XOR with zero is the identity.
+    /// A `Bytes` default is not a data default, so it contributes no mask.
     #[must_use]
     pub const fn bits(self) -> u64 {
         match self {
-            Self::Zero => 0,
+            Self::Zero | Self::Bytes(_) => 0,
             Self::Bits(bits) => bits,
         }
     }
 
-    /// Whether the default contributes a non-zero mask.
+    /// Whether the default contributes no mask.
     #[must_use]
     pub const fn is_zero(self) -> bool {
-        matches!(self, Self::Zero)
+        matches!(self, Self::Zero | Self::Bytes(_))
+    }
+
+    /// The default text or data bytes, for a pointer field that declares one.
+    #[must_use]
+    pub const fn bytes(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }
     }
 }
 
@@ -595,6 +612,13 @@ impl<'a> DynamicStruct<'a> {
             ))),
             Type::Float(_) => Ok(Value::Float(self.reader.get_f64_masked(offset, bits.bits()))),
             Type::Text => {
+                // An absent pointer means the declared default, not an empty string —
+                // the same rule the generated accessor follows.
+                if !self.reader.is_pointer_non_null(offset) {
+                    if let Some(bytes) = bits.bytes() {
+                        return Ok(Value::Text(bytes));
+                    }
+                }
                 // `get_text` needs a budget, and dynamic reads have none of their own,
                 // so an unlimited one is used: the caller already chose how much to trust
                 // the message by constructing the reader.
@@ -602,6 +626,11 @@ impl<'a> DynamicStruct<'a> {
                 Ok(Value::Text(self.reader.get_text(offset, &mut budget)?))
             }
             Type::Data => {
+                if !self.reader.is_pointer_non_null(offset) {
+                    if let Some(bytes) = bits.bytes() {
+                        return Ok(Value::Data(bytes));
+                    }
+                }
                 let mut budget = Budget::new(usize::MAX);
                 Ok(Value::Data(self.reader.get_data(offset, &mut budget)?))
             }

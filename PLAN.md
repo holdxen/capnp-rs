@@ -1889,6 +1889,31 @@ KJ_REQUIRE(totalWords <= options.traversalLimitInWords, "Message is too large.")
 重叠的调整只是把错误挪到别处）。最后改用生成器产出的 `shapes` schema，偏移由编译器算。
 **手写 schema 表来测动态读取，测的是我的算术，不是访问器。**
 
+### 11.6.29 指针默认值，让 dynamic 与 static 在每一类字段上一致
+
+上一轮结束时，动态读取与生成代码还有一处差异：`textDefault = "unset"`，动态读报告
+空字符串。原因是 schema 表是 `'static` 数据，装不下一条消息，而指针默认值是一个对象。
+
+修法是把**字面量**嵌进表，而不是把消息嵌进表：
+
+```rust
+pub enum FieldDefault {
+    Zero,
+    Bits(u64),
+    /// A text or data default, as the bytes the schema declared.
+    Bytes(&'static [u8]),
+}
+```
+
+生成器用既有的 `byte_string_literal` 发射它（含引号、反斜杠、非 UTF-8 字节的转义），
+动态读取在「指针为空」时返回它 —— 与生成访问器的 `if !is_pointer_non_null { return
+b"unset" }` 是同一条规则。
+
+至此 **dynamic 与 static 在每一类字段上都一致**：标量（含负数与 float 的位模式）、
+enum 的 ordinal、bool、以及 text/data 的指针默认值。
+
+`dataDefault = "\x01\x02"` 也验证了：`FieldDefault::Bytes(&[1, 2])`。
+
 ### 11.6.28 过时的生成代码，以及一次查错仓库
 
 重新生成 checked-in 的 `rpc_capnp.rs`（它比生成器落后好几代修复）暴露了一个真缺陷，也

@@ -12,8 +12,11 @@
 | `stringify` | ✅ 已做：`DynamicStruct` / `ListValue` 手写 `Debug`，打印字段而非 word 索引 |
 | union 处理 | ✅ 已做：`get_field` 检查判别式，非活跃成员报 `BuildFailed` |
 
-**未做**：指针默认值（text/data）。schema 表存不下一条消息，所以动态读取报告空字符串，
-而生成代码返回字面量。这是一处**已知且已用测试断言**的差异，见 §5。
+**指针默认值**（text/data）也已完成：`FieldDefault::Bytes(&'static [u8])` 把字节直接嵌
+进表 —— 表是 `'static` 数据，装不下一条消息，但装得下字面量。动态读取在指针为空时返回它，
+与生成代码的 `b"unset"` 行为一致。
+
+至此 **dynamic 与 static 在每一类字段上都一致**，包括默认值、union 与指针默认值。
 
 ## 0. 结论先行
 
