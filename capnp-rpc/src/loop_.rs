@@ -26,6 +26,8 @@
 //! reports what should happen; the caller applies that to the question/answer tables
 //! under their own locks (decision D8).
 
+use std::sync::Arc;
+
 use capnp::error::Result;
 use capnp::message::Budget;
 
@@ -113,7 +115,11 @@ pub struct Call {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParamsPayload {
     /// The message's bytes, including any segments the payload spans.
-    pub bytes: Box<[u8]>,
+    ///
+    /// An `Arc` rather than a `Box<[u8]>` so the callers that turn this into a
+    /// [`crate::Params`] or [`crate::Results`] can clone the handle instead of
+    /// copying the bytes a second time.
+    pub bytes: Arc<Vec<u8>>,
     /// The payload's capability table, resolved by the caller against its own tables.
     pub cap_slots: Vec<CapSlot>,
 }
@@ -605,7 +611,7 @@ fn read_payload(
     let content = builder.to_bytes()?;
 
     Ok(ParamsPayload {
-        bytes: content.into_boxed_slice(),
+        bytes: Arc::new(content),
         cap_slots,
     })
 }
@@ -898,7 +904,7 @@ mod tests {
             interface_id: 0,
             method: 0,
             params: ParamsPayload {
-                bytes: vec![0u8; 16].into_boxed_slice(),
+                bytes: Arc::new(vec![0u8; 16]),
                 cap_slots: Vec::new(),
             },
             results_to_caller: true,

@@ -917,7 +917,7 @@ impl Connection {
         // move into the params, because it needs their reference counts as a baseline.
         let retention = RetentionProbe::new(&call.params.cap_slots, &slots);
         let params = crate::Params::with_cap_table(
-            Arc::new(call.params.bytes.to_vec()),
+            Arc::clone(&call.params.bytes),
             crate::CapTable::from_slots(slots),
         )?;
         let question = call.question_id;
@@ -1354,7 +1354,7 @@ impl Connection {
             Return::Results { payload, .. } => {
                 let slots = self.resolve_cap_slots(&payload.cap_slots)?;
                 crate::Results::with_cap_table(
-                    Arc::new(payload.bytes.to_vec()),
+                    Arc::clone(&payload.bytes),
                     crate::CapTable::from_slots(slots),
                 )
             }
