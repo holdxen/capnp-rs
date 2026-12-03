@@ -24,7 +24,6 @@
 //! already synchronizes.
 
 use std::collections::{BTreeMap, HashMap};
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use capnp::error::{Error, Result};
@@ -318,6 +317,7 @@ impl Cap {
     }
 }
 
+#[async_trait::async_trait]
 impl Capability for Cap {
     fn id(&self) -> u64 {
         u64::from(self.export_id)
@@ -362,13 +362,13 @@ impl Capability for Cap {
     /// forwards to it rather than duplicating the logic: a `Params` that carries
     /// capabilities must work here too, because a callee holding a callback will call
     /// it back through exactly this path.
-    fn call(
+    async fn call(
         self: Arc<Self>,
         interface_id: u64,
         method: u16,
         params: crate::Params,
-    ) -> Pin<Box<dyn Future<Output = Result<crate::Results>> + Send + 'static>> {
-        Box::pin(async move { self.call_with_params(interface_id, method, params).await })
+    ) -> Result<crate::Results> {
+        self.call_with_params(interface_id, method, params).await
     }
 }
 
@@ -1720,18 +1720,19 @@ mod tests {
     /// trip is observable without needing result values.
     struct Refuser;
 
+    #[async_trait::async_trait]
     impl Capability for Refuser {
         fn id(&self) -> u64 {
             1
         }
 
-        fn call(
+        async fn call(
             self: Arc<Self>,
             _interface_id: u64,
             _method: u16,
             _params: crate::Params,
-        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
-            Box::pin(async { Err(Error::BuildFailed("refused")) })
+        ) -> Result<Results> {
+            Err(Error::BuildFailed("refused"))
         }
     }
 
@@ -1927,27 +1928,26 @@ mod tests {
         value: u32,
     }
 
+    #[async_trait::async_trait]
     impl Capability for Answerer {
         fn id(&self) -> u64 {
             2
         }
 
-        fn call(
+        async fn call(
             self: Arc<Self>,
             _interface_id: u64,
             method: u16,
             _params: crate::Params,
-        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
-            Box::pin(async move {
-                if method != 0 {
-                    return Err(Error::BuildFailed("unknown method"));
-                }
-                // A result message: one data word holding the value.
-                let builder = capnp::message::Builder::new_default();
-                let root = builder.init_root_struct(1, 0)?;
-                root.set_u32(0, self.value)?;
-                Results::new(Arc::new(builder.to_bytes()?))
-            })
+        ) -> Result<Results> {
+            if method != 0 {
+                return Err(Error::BuildFailed("unknown method"));
+            }
+            // A result message: one data word holding the value.
+            let builder = capnp::message::Builder::new_default();
+            let root = builder.init_root_struct(1, 0)?;
+            root.set_u32(0, self.value)?;
+            Results::new(Arc::new(builder.to_bytes()?))
         }
     }
 
@@ -2174,33 +2174,32 @@ mod tests {
     /// how an interface hands out a sub-interface with extra data around it.
     struct Nester;
 
+    #[async_trait::async_trait]
     impl Capability for Nester {
         fn id(&self) -> u64 {
             4
         }
 
-        fn call(
+        async fn call(
             self: Arc<Self>,
             _interface_id: u64,
             method: u16,
             _params: crate::Params,
-        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
-            Box::pin(async move {
-                if method != 0 {
-                    return Err(Error::BuildFailed("unknown method"));
-                }
-                // Result: a struct whose pointer slot 0 holds a capability.
-                let builder = capnp::message::Builder::new_default();
-                let root = builder.init_root_struct(1, 1)?;
-                root.set_u32(0, 0xbeef)?;
-                root.set_capability(0, 0)?;
-                Results::with_cap_table(
-                    Arc::new(builder.to_bytes()?),
-                    crate::CapTable::from_capabilities(vec![
-                        Arc::new(Answerer { value: 0x1234 }) as Arc<dyn Capability>
-                    ]),
-                )
-            })
+        ) -> Result<Results> {
+            if method != 0 {
+                return Err(Error::BuildFailed("unknown method"));
+            }
+            // Result: a struct whose pointer slot 0 holds a capability.
+            let builder = capnp::message::Builder::new_default();
+            let root = builder.init_root_struct(1, 1)?;
+            root.set_u32(0, 0xbeef)?;
+            root.set_capability(0, 0)?;
+            Results::with_cap_table(
+                Arc::new(builder.to_bytes()?),
+                crate::CapTable::from_capabilities(vec![
+                    Arc::new(Answerer { value: 0x1234 }) as Arc<dyn Capability>
+                ]),
+            )
         }
     }
 
@@ -2366,32 +2365,31 @@ mod tests {
     /// hands out a sub-interface.
     struct Parent;
 
+    #[async_trait::async_trait]
     impl Capability for Parent {
         fn id(&self) -> u64 {
             3
         }
 
-        fn call(
+        async fn call(
             self: Arc<Self>,
             _interface_id: u64,
             method: u16,
             _params: crate::Params,
-        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
-            Box::pin(async move {
-                if method != 0 {
-                    return Err(Error::BuildFailed("unknown method"));
-                }
-                // A result whose root is a capability: one pointer slot, no data.
-                let builder = capnp::message::Builder::new_default();
-                let root = builder.init_root_struct(0, 1)?;
-                root.set_capability(0, 0)?;
-                Results::with_cap_table(
-                    Arc::new(builder.to_bytes()?),
-                    crate::CapTable::from_capabilities(vec![
-                        Arc::new(Answerer { value: 0xd00d }) as Arc<dyn Capability>
-                    ]),
-                )
-            })
+        ) -> Result<Results> {
+            if method != 0 {
+                return Err(Error::BuildFailed("unknown method"));
+            }
+            // A result whose root is a capability: one pointer slot, no data.
+            let builder = capnp::message::Builder::new_default();
+            let root = builder.init_root_struct(0, 1)?;
+            root.set_capability(0, 0)?;
+            Results::with_cap_table(
+                Arc::new(builder.to_bytes()?),
+                crate::CapTable::from_capabilities(vec![
+                    Arc::new(Answerer { value: 0xd00d }) as Arc<dyn Capability>
+                ]),
+            )
         }
     }
 
@@ -2494,26 +2492,25 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl Capability for Slow {
         fn id(&self) -> u64 {
             5
         }
 
-        fn call(
+        async fn call(
             self: Arc<Self>,
             _interface_id: u64,
             _method: u16,
             _params: crate::Params,
-        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
+        ) -> Result<Results> {
             let allowed = self.allowed.clone();
             let waker = self.waker.clone();
-            Box::pin(async move {
-                WaitOnce { allowed, waker }.await;
-                let builder = capnp::message::Builder::new_default();
-                let root = builder.init_root_struct(1, 0)?;
-                root.set_u32(0, 0x600d)?;
-                Results::new(Arc::new(builder.to_bytes()?))
-            })
+            WaitOnce { allowed, waker }.await;
+            let builder = capnp::message::Builder::new_default();
+            let root = builder.init_root_struct(1, 0)?;
+            root.set_u32(0, 0x600d)?;
+            Results::new(Arc::new(builder.to_bytes()?))
         }
     }
 
@@ -2625,27 +2622,26 @@ mod tests {
             seen: Arc<Mutex<Option<(Option<wire::CapDescriptor>, u64)>>>,
         }
 
+        #[async_trait::async_trait]
         impl Capability for Collector {
             fn id(&self) -> u64 {
                 2
             }
 
-            fn call(
+            async fn call(
                 self: Arc<Self>,
                 _interface_id: u64,
                 _method: u16,
                 params: crate::Params,
-            ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
-                Box::pin(async move {
-                    // The callee's view of the params: index 0 must resolve to a
-                    // capability, or the params arrived without their table.
-                    let capability = params
-                        .cap_table()
-                        .get(0)
-                        .ok_or(Error::BuildFailed("the params carried no capability"))?;
-                    *self.seen.lock().unwrap() = Some((capability.describe(), capability.id()));
-                    Results::new(Arc::new(Vec::new()))
-                })
+            ) -> Result<Results> {
+                // The callee's view of the params: index 0 must resolve to a
+                // capability, or the params arrived without their table.
+                let capability = params
+                    .cap_table()
+                    .get(0)
+                    .ok_or(Error::BuildFailed("the params carried no capability"))?;
+                *self.seen.lock().unwrap() = Some((capability.describe(), capability.id()));
+                Results::new(Arc::new(Vec::new()))
             }
         }
 

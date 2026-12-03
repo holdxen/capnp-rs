@@ -1024,20 +1024,19 @@ mod tests {
     /// A capability that can be exported without doing anything.
     struct Noop;
 
+    #[async_trait::async_trait]
     impl crate::Capability for Noop {
         fn id(&self) -> u64 {
             1
         }
 
-        fn call(
+        async fn call(
             self: Arc<Self>,
             _interface_id: u64,
             _method: u16,
             _params: crate::Params,
-        ) -> core::pin::Pin<
-            Box<dyn core::future::Future<Output = Result<crate::Results>> + Send + 'static>,
-        > {
-            Box::pin(async { Err(Error::BuildFailed("noop")) })
+        ) -> Result<crate::Results> {
+            Err(Error::BuildFailed("noop"))
         }
     }
 

@@ -65,6 +65,7 @@ pub mod hello_world {
     ///
     /// An implementation sees only its own parameters and results: no ordinals,
     /// no envelopes, no question ids.
+    #[::capnp_rpc::async_trait]
     pub trait Server: Send + Sync + 'static {
         /// Handles `sayHello`.
         ///
@@ -74,16 +75,10 @@ pub mod hello_world {
         /// # Errors
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
-        fn say_hello(
+        async fn say_hello(
             self: ::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
-        ) -> ::std::pin::Pin<
-            Box<
-                dyn ::core::future::Future<
-                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
-                > + Send + 'static,
-            >,
-        >;
+        ) -> ::capnp::error::Result<::capnp_rpc::Results>;
     }
 
     /// Dispatches protocol calls to a [`Server`].
@@ -103,25 +98,19 @@ pub mod hello_world {
         }
     }
 
+    #[::capnp_rpc::async_trait]
     impl<S: Server> ::capnp_rpc::Capability for ServerDispatch<S> {
         fn id(&self) -> u64 {
             self.id
         }
         /// Matches the ordinal the peer sent, so a method number the
         /// schema does not declare is an exception rather than a panic.
-        fn call(
+        async fn call(
             self: ::std::sync::Arc<Self>,
             interface_id: u64,
             method: u16,
             params: ::capnp_rpc::Params,
-        ) -> ::std::pin::Pin<
-            Box<
-                dyn ::core::future::Future<
-                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
-                > + Send + 'static,
-            >,
-        > {
-            Box::pin(async move {
+        ) -> ::capnp::error::Result<::capnp_rpc::Results> {
                 if interface_id != 0x801072b8b640fa59 && interface_id != 0 {
                     return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
                 }
@@ -130,7 +119,6 @@ pub mod hello_world {
                     0 => <S as Server>::say_hello(server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
-            })
         }
     }
     pub mod hello_request {

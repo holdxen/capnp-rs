@@ -713,6 +713,7 @@ fn write_server(
         "    /// An implementation sees only its own parameters and results: no ordinals,"
     );
     let _ = writeln!(out, "    /// no envelopes, no question ids.");
+    let _ = writeln!(out, "    #[::capnp_rpc::async_trait]");
     let _ = writeln!(out, "    pub trait Server: Send + Sync + 'static {{");
     for method in &node.methods {
         let name = escape_keyword(&to_snake_case(&method.name));
@@ -733,19 +734,13 @@ fn write_server(
             out,
             "        /// caller sees the message instead of waiting forever."
         );
-        let _ = writeln!(out, "        fn {name}(");
+        let _ = writeln!(out, "        async fn {name}(");
         let _ = writeln!(out, "            self: ::std::sync::Arc<Self>,");
         let _ = writeln!(out, "            params: ::capnp_rpc::Params,");
-        let _ = writeln!(out, "        ) -> ::std::pin::Pin<");
-        let _ = writeln!(out, "            Box<");
-        let _ = writeln!(out, "                dyn ::core::future::Future<");
         let _ = writeln!(
             out,
-            "                    Output = ::capnp::error::Result<::capnp_rpc::Results>, "
+            "        ) -> ::capnp::error::Result<::capnp_rpc::Results>;"
         );
-        let _ = writeln!(out, "                > + Send + 'static,");
-        let _ = writeln!(out, "            >,");
-        let _ = writeln!(out, "        >;");
     }
     let _ = writeln!(out, "    }}\n");
 
@@ -773,6 +768,7 @@ fn write_server(
     let _ = writeln!(out, "            Self {{ server, id }}");
     let _ = writeln!(out, "        }}");
     let _ = writeln!(out, "    }}\n");
+    let _ = writeln!(out, "    #[::capnp_rpc::async_trait]");
     let _ = writeln!(
         out,
         "    impl<S: Server> ::capnp_rpc::Capability for ServerDispatch<S> {{"
@@ -788,22 +784,15 @@ fn write_server(
         out,
         "        /// schema does not declare is an exception rather than a panic."
     );
-    let _ = writeln!(out, "        fn call(");
+    let _ = writeln!(out, "        async fn call(");
     let _ = writeln!(out, "            self: ::std::sync::Arc<Self>,");
     let _ = writeln!(out, "            interface_id: u64,");
     let _ = writeln!(out, "            method: u16,");
     let _ = writeln!(out, "            params: ::capnp_rpc::Params,");
-    let _ = writeln!(out, "        ) -> ::std::pin::Pin<");
-    let _ = writeln!(out, "            Box<");
-    let _ = writeln!(out, "                dyn ::core::future::Future<");
     let _ = writeln!(
         out,
-        "                    Output = ::capnp::error::Result<::capnp_rpc::Results>, "
+        "        ) -> ::capnp::error::Result<::capnp_rpc::Results> {{"
     );
-    let _ = writeln!(out, "                > + Send + 'static,");
-    let _ = writeln!(out, "            >,");
-    let _ = writeln!(out, "        > {{");
-    let _ = writeln!(out, "            Box::pin(async move {{");
     // A call addressed to another interface is a caller error, not a method this
     // server implements. Reporting it as an exception is what a reference
     // implementation does, and it beats dispatching by ordinal alone: two interfaces
@@ -834,7 +823,6 @@ fn write_server(
         "                    _ => Err(::capnp::error::Error::BuildFailed(\"unknown method\")),"
     );
     let _ = writeln!(out, "                }}");
-    let _ = writeln!(out, "            }})");
     let _ = writeln!(out, "        }}");
     let _ = writeln!(out, "    }}");
     let _ = &path;

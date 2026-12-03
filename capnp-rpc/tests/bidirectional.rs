@@ -13,8 +13,6 @@
 //! back. Every link had to exist for this to pass, and each of them was added
 //! separately.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use capnp::message::Builder;
@@ -31,25 +29,26 @@ struct MyCallback {
     pings: Arc<std::sync::Mutex<u32>>,
 }
 
+#[capnp_rpc::async_trait]
 impl generated::callback::Server for MyCallback {
-    fn ping(
+    async fn ping(
         self: Arc<Self>,
         _params: capnp_rpc::Params,
-    ) -> Pin<Box<dyn Future<Output = capnp::error::Result<capnp_rpc::Results>> + Send + 'static>>
+    ) -> capnp::error::Result<capnp_rpc::Results>
     {
-        Box::pin(async move {
-            *self.pings.lock().expect("pings") += 1;
-            // An empty results message: `ping` declares no results.
-            let builder = Builder::new_default();
-            builder.init_root_struct(0, 0).expect("empty results");
-            capnp_rpc::Results::new(Arc::new(builder.to_bytes().expect("serialize")))
-        })
+        *self.pings.lock().expect("pings") += 1;
+        // An empty results message: `ping` declares no results.
+        let builder = Builder::new_default();
+        builder.init_root_struct(0, 0).expect("empty results");
+        capnp_rpc::Results::new(Arc::new(builder.to_bytes().expect("serialize")))
+
     }
 }
 
 /// A greeter that awaits the callback it was handed.
 struct Greeter;
 
+#[capnp_rpc::async_trait]
 impl generated::greeter::Server for Greeter {
     /// Calls the callback, waits for its answer, and reports it.
     ///
@@ -57,47 +56,46 @@ impl generated::greeter::Server for Greeter {
     /// caller's side, so its answer arrives as another frame. A synchronous `fn` would
     /// have to return before that frame existed — it could start the callback but never
     /// see what it said.
-    fn greet(
+    async fn greet(
         self: Arc<Self>,
         params: capnp_rpc::Params,
-    ) -> Pin<Box<dyn Future<Output = capnp::error::Result<capnp_rpc::Results>> + Send + 'static>>
+    ) -> capnp::error::Result<capnp_rpc::Results>
     {
-        Box::pin(async move {
-            // The callback is params table slot 0; the generated builder wrote index 0
-            // into the `replyTo` pointer slot.
-            let callback = params
-                .cap_table()
-                .get(0)
-                .ok_or(capnp::error::Error::BuildFailed(
-                    "params carried no callback",
-                ))?;
-
-            // Invoking it needs the interface id, which only the schema knows:
-            // `Callback` is not the interface this server implements.
-            let builder = Builder::new_default();
-            builder.init_root_struct(0, 0).expect("empty ping params");
-            let ping_params = capnp_rpc::Params::new(Arc::new(
-                builder.to_bytes().expect("serialize ping params"),
+        // The callback is params table slot 0; the generated builder wrote index 0
+        // into the `replyTo` pointer slot.
+        let callback = params
+            .cap_table()
+            .get(0)
+            .ok_or(capnp::error::Error::BuildFailed(
+                "params carried no callback",
             ))?;
 
-            // This parks until the caller answers, which the test's frame loop below
-            // makes happen.
-            let pong = capnp_rpc::Capability::call(
-                callback,
-                generated::callback::Client::TYPE_ID,
-                0,
-                ping_params,
-            )
-            .await?;
-            // The callback returned no fields, so its message root is an empty struct;
-            // that it arrived at all is what `greet` needed.
-            drop(pong);
+        // Invoking it needs the interface id, which only the schema knows:
+        // `Callback` is not the interface this server implements.
+        let builder = Builder::new_default();
+        builder.init_root_struct(0, 0).expect("empty ping params");
+        let ping_params = capnp_rpc::Params::new(Arc::new(
+            builder.to_bytes().expect("serialize ping params"),
+        ))?;
 
-            let builder = Builder::new_default();
-            let results = builder.init_root_struct(0, 1).expect("results root");
-            results.set_text(0, "greeted").expect("message");
-            capnp_rpc::Results::new(Arc::new(builder.to_bytes().expect("serialize")))
-        })
+        // This parks until the caller answers, which the test's frame loop below
+        // makes happen.
+        let pong = capnp_rpc::Capability::call(
+            callback,
+            generated::callback::Client::TYPE_ID,
+            0,
+            ping_params,
+        )
+        .await?;
+        // The callback returned no fields, so its message root is an empty struct;
+        // that it arrived at all is what `greet` needed.
+        drop(pong);
+
+        let builder = Builder::new_default();
+        let results = builder.init_root_struct(0, 1).expect("results root");
+        results.set_text(0, "greeted").expect("message");
+        capnp_rpc::Results::new(Arc::new(builder.to_bytes().expect("serialize")))
+
     }
 }
 
@@ -256,24 +254,24 @@ async fn many_calls_keep_one_connection_moving() {
     /// Answers every call with a distinct value so a wrong answer is visible.
     struct Counter;
 
+    #[capnp_rpc::async_trait]
     impl capnp_rpc::Capability for Counter {
         fn id(&self) -> u64 {
             1
         }
 
-        fn call(
+        async fn call(
             self: Arc<Self>,
             _interface_id: u64,
             _method: u16,
             _params: capnp_rpc::Params,
-        ) -> Pin<Box<dyn Future<Output = capnp::error::Result<capnp_rpc::Results>> + Send>>
+        ) -> capnp::error::Result<capnp_rpc::Results>
         {
-            Box::pin(async {
-                let builder = Builder::new_default();
-                let root = builder.init_root_struct(1, 0)?;
-                root.set_u32(0, 0x600d)?;
-                capnp_rpc::Results::new(Arc::new(builder.to_bytes()?))
-            })
+            let builder = Builder::new_default();
+            let root = builder.init_root_struct(1, 0)?;
+            root.set_u32(0, 0x600d)?;
+            capnp_rpc::Results::new(Arc::new(builder.to_bytes()?))
+
         }
     }
 

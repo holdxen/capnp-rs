@@ -66,20 +66,19 @@ impl Echo {
     }
 }
 
+#[capnp_rpc::async_trait]
 impl Capability for Echo {
     fn id(&self) -> u64 {
         1
     }
 
-    fn call(
+    async fn call(
         self: Arc<Self>,
         _interface_id: u64,
         _method: u16,
         _params: Params,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = capnp_rs::error::Result<Results>> + Send + 'static>,
-    > {
-        Box::pin(async move { Results::new(self.result.clone()) })
+    ) -> capnp_rs::error::Result<Results> {
+        Results::new(self.result.clone())
     }
 }
 

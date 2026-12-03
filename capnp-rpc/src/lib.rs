@@ -22,17 +22,16 @@
 //!
 //! // The peer's root capability. Real code implements `call`; this one refuses.
 //! struct Refuse;
+//! #[capnp_rpc::async_trait]
 //! impl Capability for Refuse {
 //!     fn id(&self) -> u64 { 1 }
-//!     fn call(
+//!     async fn call(
 //!         self: Arc<Self>,
 //!         _interface_id: u64,
 //!         _method: u16,
 //!         _params: Params,
-//!     ) -> std::pin::Pin<
-//!         Box<dyn std::future::Future<Output = capnp::error::Result<Results>> + Send + 'static>,
-//!     > {
-//!         Box::pin(async { Err(capnp::error::Error::RemoteRecurring) })
+//!     ) -> capnp::error::Result<Results> {
+//!         Err(capnp::error::Error::RemoteRecurring)
 //!     }
 //! }
 //!
@@ -73,9 +72,11 @@ pub mod tcp;
 pub mod walk;
 pub mod wire;
 
+// Re-exported so generated code can write `#[::capnp_rpc::async_trait]` without every
+// downstream crate taking a direct dependency on the macro.
+pub use async_trait::async_trait;
+
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use capnp::error::{Error, Result};
@@ -85,10 +86,10 @@ use capnp::message::Reader;
 ///
 /// Implementors decide their own method dispatch; the RPC layer only guarantees that a
 /// call reaches them with a params payload and gets a results payload back.
+#[async_trait::async_trait]
 pub trait Capability: Send + Sync {
     /// Provides a stable identifier for this capability within its owning message.
     fn id(&self) -> u64;
-
     /// How this capability should be described to the peer it is being sent to.
     ///
     /// `None` means "I am implemented locally": the sender exports me and names the
@@ -139,12 +140,12 @@ pub trait Capability: Send + Sync {
     /// `await` clones the `Arc` it was given.
     ///
     /// Everything is `Send` so a work-stealing executor can move a task between threads.
-    fn call(
+    async fn call(
         self: Arc<Self>,
         interface_id: u64,
         method: u16,
         params: Params,
-    ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>>;
+    ) -> Result<Results>;
 }
 
 /// The capabilities a payload's pointer indices refer to.
@@ -271,6 +272,7 @@ impl BrokenCap {
     }
 }
 
+#[async_trait::async_trait]
 impl Capability for BrokenCap {
     fn id(&self) -> u64 {
         // A stable id derived from the reason, so two broken capabilities with the same
@@ -283,18 +285,15 @@ impl Capability for BrokenCap {
         hash
     }
 
-    fn call(
+    async fn call(
         self: Arc<Self>,
         _interface_id: u64,
         _method: u16,
         _params: Params,
-    ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
-        let reason = self.reason.clone();
-        Box::pin(async move {
-            // The text travels here rather than through the error: `Error` is `Copy`.
-            eprintln!("broken capability called: {reason}");
-            Err(capnp::error::Error::RemoteRecurring)
-        })
+    ) -> Result<Results> {
+        // The text travels here rather than through the error: `Error` is `Copy`.
+        eprintln!("broken capability called: {}", self.reason);
+        Err(capnp::error::Error::RemoteRecurring)
     }
 }
 
@@ -536,29 +535,29 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future;
 
     /// A capability that returns its params unchanged, so a round trip is observable.
     struct Echo {
         id: u64,
     }
 
+    #[async_trait::async_trait]
     impl Capability for Echo {
         fn id(&self) -> u64 {
             self.id
         }
 
-        fn call(
+        async fn call(
             self: Arc<Self>,
             _interface_id: u64,
             method: u16,
             _params: Params,
-        ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
-            Box::pin(async move {
-                if method != 0 {
-                    return Err(Error::BuildFailed("unknown method"));
-                }
-                Err(Error::BuildFailed("echo has no payload to return"))
-            })
+        ) -> Result<Results> {
+            if method != 0 {
+                return Err(Error::BuildFailed("unknown method"));
+            }
+            Err(Error::BuildFailed("echo has no payload to return"))
         }
     }
 
@@ -626,24 +625,23 @@ mod tests {
             calls: Mutex<u32>,
         }
 
+        #[async_trait::async_trait]
         impl Capability for Counter {
             fn id(&self) -> u64 {
                 9
             }
 
-            fn call(
+            async fn call(
                 self: Arc<Self>,
                 _interface_id: u64,
                 method: u16,
                 _params: Params,
-            ) -> Pin<Box<dyn Future<Output = Result<Results>> + Send + 'static>> {
-                Box::pin(async move {
-                    *self.calls.lock().unwrap() += 1;
-                    if method != 0 {
-                        return Err(Error::BuildFailed("unknown method"));
-                    }
-                    Results::new(Arc::new(valid_payload()))
-                })
+            ) -> Result<Results> {
+                *self.calls.lock().unwrap() += 1;
+                if method != 0 {
+                    return Err(Error::BuildFailed("unknown method"));
+                }
+                Results::new(Arc::new(valid_payload()))
             }
         }
 

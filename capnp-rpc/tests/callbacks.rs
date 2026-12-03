@@ -132,24 +132,19 @@ async fn a_local_capability_has_no_self_description() {
     /// Answers every method with a fixed exception.
     struct Local;
 
+    #[capnp_rpc::async_trait]
     impl capnp_rpc::Capability for Local {
         fn id(&self) -> u64 {
             5
         }
 
-        fn call(
+        async fn call(
             self: Arc<Self>,
             _interface_id: u64,
             _method: u16,
             _params: capnp_rpc::Params,
-        ) -> std::pin::Pin<
-            Box<
-                dyn std::future::Future<Output = capnp::error::Result<capnp_rpc::Results>>
-                    + Send
-                    + 'static,
-            >,
-        > {
-            Box::pin(async { Err(capnp::error::Error::BuildFailed("not implemented")) })
+        ) -> capnp::error::Result<capnp_rpc::Results> {
+            Err(capnp::error::Error::BuildFailed("not implemented"))
         }
     }
 

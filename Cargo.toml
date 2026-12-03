@@ -19,6 +19,10 @@ authors = ["holdxen"]
 
 [workspace.dependencies]
 capnp = { version = "0.29.0", path = "capnp" }
+# `async fn` in the object-safe `Capability`/`Server` traits. The trait futures must be
+# boxed to keep `Arc<dyn Capability>` usable, and `async-trait` is the ergonomic way to
+# write that without spelling `Pin<Box<dyn Future>>` at every declaration and impl.
+async-trait = "0.1"
 # The RPC layer is asynchronous end to end: one socket carries reads and writes at the
 # same time, and a call's answer arrives on a frame the same task may be waiting for.
 tokio = { version = "1", default-features = false, features = ["sync", "rt", "macros", "net", "io-util", "time"] }

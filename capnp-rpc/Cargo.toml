@@ -12,6 +12,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+async-trait = { workspace = true }
 capnp.workspace = true
 tokio = { workspace = true }
 

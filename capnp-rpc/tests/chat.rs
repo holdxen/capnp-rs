@@ -16,8 +16,6 @@
 //! own call cannot leave while the server is reading. The earlier tests pump frames by
 //! hand, which cannot see that.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use capnp::message::{Builder, Budget, Reader};
@@ -141,102 +139,102 @@ struct ChatImpl {
     subscribers: Mutex<Vec<Arc<dyn Capability>>>,
 }
 
+#[capnp_rpc::async_trait]
 impl Capability for ChatImpl {
     fn id(&self) -> u64 {
         1
     }
 
-    fn call(
+    async fn call(
         self: Arc<Self>,
         interface_id: u64,
         method: u16,
         params: Params,
-    ) -> Pin<Box<dyn Future<Output = capnp::error::Result<Results>> + Send + 'static>> {
-        Box::pin(async move {
-            if interface_id != chat::Client::TYPE_ID {
-                return Err(capnp::error::Error::BuildFailed("not a Chat interface"));
-            }
+    ) -> capnp::error::Result<Results> {
+        if interface_id != chat::Client::TYPE_ID {
+            return Err(capnp::error::Error::BuildFailed("not a Chat interface"));
+        }
 
-            // A `post` needs the callback list, which the guard cannot outlive into an
-            // await. Everything the params lend is therefore read in a block whose
-            // result is owned, and the notification happens after the guards are gone.
-            match method {
-                // post
-                0 => {
-                    let stored = {
-                        let reader = params.reader()?;
-                        let mut budget = Budget::new(1 << 20);
-                        let root = reader.root(&mut budget)?;
-                        let post = chat::post_params::Reader { reader: root };
-                        decode(post.get_message(&mut budget)?, &mut budget)?
-                    };
-                    let (seq, subscribers) = {
-                        let mut messages = self
-                            .messages
-                            .lock()
-                            .map_err(|_| capnp::error::Error::BuildFailed("log is poisoned"))?;
-                        messages.push(stored.clone());
-                        let seq = u64::try_from(messages.len() - 1).unwrap_or(u64::MAX);
-                        let subscribers = self
-                            .subscribers
-                            .lock()
-                            .map_err(|_| capnp::error::Error::BuildFailed("subscribers poisoned"))?
-                            .iter()
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        (seq, subscribers)
-                    };
-                    // Outside the guards: a subscriber that waits would hold the log
-                    // for as long as its reply takes.
-                    for subscriber in subscribers {
-                        notify(&subscriber, seq, &stored).await?;
-                    }
-                    let builder = Builder::new_default();
-                    let root = builder.init_root_struct(1, 0)?;
-                    let out = chat::post_results::Builder { builder: root };
-                    out.set_seq(seq)?;
-                    Results::new(Arc::new(builder.to_bytes()?))
-                }
-                // history
-                1 => {
-                    let messages = self
+        // A `post` needs the callback list, which the guard cannot outlive into an
+        // await. Everything the params lend is therefore read in a block whose
+        // result is owned, and the notification happens after the guards are gone.
+        match method {
+            // post
+            0 => {
+                let stored = {
+                    let reader = params.reader()?;
+                    let mut budget = Budget::new(1 << 20);
+                    let root = reader.root(&mut budget)?;
+                    let post = chat::post_params::Reader { reader: root };
+                    decode(post.get_message(&mut budget)?, &mut budget)?
+                };
+                let (seq, subscribers) = {
+                    let mut messages = self
                         .messages
                         .lock()
                         .map_err(|_| capnp::error::Error::BuildFailed("log is poisoned"))?;
-                    let builder = Builder::new_default();
-                    let root = builder.init_root_struct(0, 1)?;
-                    let out = chat::history_results::Builder { builder: root };
-                    let elements = out.init_messages(messages.len())?;
-                    for (element, stored) in elements.into_iter().zip(messages.iter()) {
-                        encode(stored, element)?;
-                    }
-                    Results::new(Arc::new(builder.to_bytes()?))
-                }
-                // subscribe
-                2 => {
-                    let index = {
-                        let reader = params.reader()?;
-                        let mut budget = Budget::new(1024);
-                        let root = reader.root(&mut budget)?;
-                        let subscribe = chat::subscribe_params::Reader { reader: root };
-                        subscribe.get_callback()?
-                    };
-                    let capability = params.cap_table().get(index).ok_or(
-                        capnp::error::Error::BuildFailed("the callback slot is empty"),
-                    )?;
-                    self.subscribers
+                    messages.push(stored.clone());
+                    let seq = u64::try_from(messages.len() - 1).unwrap_or(u64::MAX);
+                    let subscribers = self
+                        .subscribers
                         .lock()
                         .map_err(|_| capnp::error::Error::BuildFailed("subscribers poisoned"))?
-                        .push(capability);
-                    let builder = Builder::new_default();
-                    let root = builder.init_root_struct(1, 0)?;
-                    let out = chat::subscribe_results::Builder { builder: root };
-                    out.set_subscription(1)?;
-                    Results::new(Arc::new(builder.to_bytes()?))
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    (seq, subscribers)
+                };
+                // Outside the guards: a subscriber that waits would hold the log
+                // for as long as its reply takes.
+                for subscriber in subscribers {
+                    notify(&subscriber, seq, &stored).await?;
                 }
-                _ => Err(capnp::error::Error::BuildFailed("no such method")),
+                let builder = Builder::new_default();
+                let root = builder.init_root_struct(1, 0)?;
+                let out = chat::post_results::Builder { builder: root };
+                out.set_seq(seq)?;
+                Results::new(Arc::new(builder.to_bytes()?))
             }
-        })
+            // history
+            1 => {
+                let messages = self
+                    .messages
+                    .lock()
+                    .map_err(|_| capnp::error::Error::BuildFailed("log is poisoned"))?;
+                let builder = Builder::new_default();
+                let root = builder.init_root_struct(0, 1)?;
+                let out = chat::history_results::Builder { builder: root };
+                let elements = out.init_messages(messages.len())?;
+                for (element, stored) in elements.into_iter().zip(messages.iter()) {
+                    encode(stored, element)?;
+                }
+                Results::new(Arc::new(builder.to_bytes()?))
+            }
+            // subscribe
+            2 => {
+                let index = {
+                    let reader = params.reader()?;
+                    let mut budget = Budget::new(1024);
+                    let root = reader.root(&mut budget)?;
+                    let subscribe = chat::subscribe_params::Reader { reader: root };
+                    subscribe.get_callback()?
+                };
+                let capability = params.cap_table().get(index).ok_or(
+                    capnp::error::Error::BuildFailed("the callback slot is empty"),
+                )?;
+                self.subscribers
+                    .lock()
+                    .map_err(|_| capnp::error::Error::BuildFailed("subscribers poisoned"))?
+                    .push(capability);
+                let builder = Builder::new_default();
+                let root = builder.init_root_struct(1, 0)?;
+                let out = chat::subscribe_results::Builder { builder: root };
+                out.set_subscription(1)?;
+                Results::new(Arc::new(builder.to_bytes()?))
+            }
+            _ => Err(capnp::error::Error::BuildFailed("no such method")),
+        }
+
     }
 }
 
@@ -269,42 +267,42 @@ struct Recorder {
     seen: Arc<Mutex<Vec<(u64, String)>>>,
 }
 
+#[capnp_rpc::async_trait]
 impl Capability for Recorder {
     fn id(&self) -> u64 {
         2
     }
 
-    fn call(
+    async fn call(
         self: Arc<Self>,
         interface_id: u64,
         method: u16,
         params: Params,
-    ) -> Pin<Box<dyn Future<Output = capnp::error::Result<Results>> + Send + 'static>> {
-        Box::pin(async move {
-            if interface_id != subscriber::Client::TYPE_ID || method != 0 {
-                return Err(capnp::error::Error::BuildFailed("not an onMessage call"));
-            }
-            let (seq, sender, text) = {
-                let reader = params.reader()?;
-                let mut budget = Budget::new(1 << 20);
-                let root = reader.root(&mut budget)?;
-                let call = subscriber::on_message_params::Reader { reader: root };
-                let seq = call.get_seq();
-                let stored = decode(call.get_message(&mut budget)?, &mut budget)?;
-                let text = match stored.body {
-                    Body::Text(text) => text,
-                    _ => String::from("<non-text>"),
-                };
-                Ok((seq, stored.sender, text))
-            }?;
-            self.seen
-                .lock()
-                .map_err(|_| capnp::error::Error::BuildFailed("recorder is poisoned"))?
-                .push((seq, format!("{sender}: {text}")));
-            let builder = Builder::new_default();
-            let _ = builder.init_root_struct(0, 0)?;
-            Results::new(Arc::new(builder.to_bytes()?))
-        })
+    ) -> capnp::error::Result<Results> {
+        if interface_id != subscriber::Client::TYPE_ID || method != 0 {
+            return Err(capnp::error::Error::BuildFailed("not an onMessage call"));
+        }
+        let (seq, sender, text) = {
+            let reader = params.reader()?;
+            let mut budget = Budget::new(1 << 20);
+            let root = reader.root(&mut budget)?;
+            let call = subscriber::on_message_params::Reader { reader: root };
+            let seq = call.get_seq();
+            let stored = decode(call.get_message(&mut budget)?, &mut budget)?;
+            let text = match stored.body {
+                Body::Text(text) => text,
+                _ => String::from("<non-text>"),
+            };
+            Ok((seq, stored.sender, text))
+        }?;
+        self.seen
+            .lock()
+            .map_err(|_| capnp::error::Error::BuildFailed("recorder is poisoned"))?
+            .push((seq, format!("{sender}: {text}")));
+        let builder = Builder::new_default();
+        let _ = builder.init_root_struct(0, 0)?;
+        Results::new(Arc::new(builder.to_bytes()?))
+
     }
 }
 

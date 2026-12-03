@@ -169,6 +169,7 @@ pub mod calculator {
     ///
     /// An implementation sees only its own parameters and results: no ordinals,
     /// no envelopes, no question ids.
+    #[::capnp_rpc::async_trait]
     pub trait Server: Send + Sync + 'static {
         /// Handles `evaluate`.
         ///
@@ -178,16 +179,10 @@ pub mod calculator {
         /// # Errors
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
-        fn evaluate(
+        async fn evaluate(
             self: ::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
-        ) -> ::std::pin::Pin<
-            Box<
-                dyn ::core::future::Future<
-                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
-                > + Send + 'static,
-            >,
-        >;
+        ) -> ::capnp::error::Result<::capnp_rpc::Results>;
         /// Handles `defFunction`.
         ///
         /// `params` is the caller's parameter message; the returned message must
@@ -196,16 +191,10 @@ pub mod calculator {
         /// # Errors
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
-        fn def_function(
+        async fn def_function(
             self: ::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
-        ) -> ::std::pin::Pin<
-            Box<
-                dyn ::core::future::Future<
-                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
-                > + Send + 'static,
-            >,
-        >;
+        ) -> ::capnp::error::Result<::capnp_rpc::Results>;
         /// Handles `getOperator`.
         ///
         /// `params` is the caller's parameter message; the returned message must
@@ -214,16 +203,10 @@ pub mod calculator {
         /// # Errors
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
-        fn get_operator(
+        async fn get_operator(
             self: ::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
-        ) -> ::std::pin::Pin<
-            Box<
-                dyn ::core::future::Future<
-                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
-                > + Send + 'static,
-            >,
-        >;
+        ) -> ::capnp::error::Result<::capnp_rpc::Results>;
     }
 
     /// Dispatches protocol calls to a [`Server`].
@@ -243,25 +226,19 @@ pub mod calculator {
         }
     }
 
+    #[::capnp_rpc::async_trait]
     impl<S: Server> ::capnp_rpc::Capability for ServerDispatch<S> {
         fn id(&self) -> u64 {
             self.id
         }
         /// Matches the ordinal the peer sent, so a method number the
         /// schema does not declare is an exception rather than a panic.
-        fn call(
+        async fn call(
             self: ::std::sync::Arc<Self>,
             interface_id: u64,
             method: u16,
             params: ::capnp_rpc::Params,
-        ) -> ::std::pin::Pin<
-            Box<
-                dyn ::core::future::Future<
-                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
-                > + Send + 'static,
-            >,
-        > {
-            Box::pin(async move {
+        ) -> ::capnp::error::Result<::capnp_rpc::Results> {
                 if interface_id != 0x97983392df35cc36 && interface_id != 0 {
                     return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
                 }
@@ -272,7 +249,6 @@ pub mod calculator {
                     2 => <S as Server>::get_operator(server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
-            })
         }
     }
     pub mod expression {
@@ -720,6 +696,7 @@ pub mod calculator {
     ///
     /// An implementation sees only its own parameters and results: no ordinals,
     /// no envelopes, no question ids.
+    #[::capnp_rpc::async_trait]
     pub trait Server: Send + Sync + 'static {
         /// Handles `read`.
         ///
@@ -729,16 +706,10 @@ pub mod calculator {
         /// # Errors
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
-        fn read(
+        async fn read(
             self: ::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
-        ) -> ::std::pin::Pin<
-            Box<
-                dyn ::core::future::Future<
-                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
-                > + Send + 'static,
-            >,
-        >;
+        ) -> ::capnp::error::Result<::capnp_rpc::Results>;
     }
 
     /// Dispatches protocol calls to a [`Server`].
@@ -758,25 +729,19 @@ pub mod calculator {
         }
     }
 
+    #[::capnp_rpc::async_trait]
     impl<S: Server> ::capnp_rpc::Capability for ServerDispatch<S> {
         fn id(&self) -> u64 {
             self.id
         }
         /// Matches the ordinal the peer sent, so a method number the
         /// schema does not declare is an exception rather than a panic.
-        fn call(
+        async fn call(
             self: ::std::sync::Arc<Self>,
             interface_id: u64,
             method: u16,
             params: ::capnp_rpc::Params,
-        ) -> ::std::pin::Pin<
-            Box<
-                dyn ::core::future::Future<
-                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
-                > + Send + 'static,
-            >,
-        > {
-            Box::pin(async move {
+        ) -> ::capnp::error::Result<::capnp_rpc::Results> {
                 if interface_id != 0xc3e69d34d3ee48d2 && interface_id != 0 {
                     return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
                 }
@@ -785,7 +750,6 @@ pub mod calculator {
                     0 => <S as Server>::read(server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
-            })
         }
     }
         pub mod read_params {
@@ -1187,6 +1151,7 @@ pub mod calculator {
     ///
     /// An implementation sees only its own parameters and results: no ordinals,
     /// no envelopes, no question ids.
+    #[::capnp_rpc::async_trait]
     pub trait Server: Send + Sync + 'static {
         /// Handles `call`.
         ///
@@ -1196,16 +1161,10 @@ pub mod calculator {
         /// # Errors
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
-        fn call(
+        async fn call(
             self: ::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
-        ) -> ::std::pin::Pin<
-            Box<
-                dyn ::core::future::Future<
-                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
-                > + Send + 'static,
-            >,
-        >;
+        ) -> ::capnp::error::Result<::capnp_rpc::Results>;
     }
 
     /// Dispatches protocol calls to a [`Server`].
@@ -1225,25 +1184,19 @@ pub mod calculator {
         }
     }
 
+    #[::capnp_rpc::async_trait]
     impl<S: Server> ::capnp_rpc::Capability for ServerDispatch<S> {
         fn id(&self) -> u64 {
             self.id
         }
         /// Matches the ordinal the peer sent, so a method number the
         /// schema does not declare is an exception rather than a panic.
-        fn call(
+        async fn call(
             self: ::std::sync::Arc<Self>,
             interface_id: u64,
             method: u16,
             params: ::capnp_rpc::Params,
-        ) -> ::std::pin::Pin<
-            Box<
-                dyn ::core::future::Future<
-                    Output = ::capnp::error::Result<::capnp_rpc::Results>, 
-                > + Send + 'static,
-            >,
-        > {
-            Box::pin(async move {
+        ) -> ::capnp::error::Result<::capnp_rpc::Results> {
                 if interface_id != 0xede83a3d96840394 && interface_id != 0 {
                     return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
                 }
@@ -1252,7 +1205,6 @@ pub mod calculator {
                     0 => <S as Server>::call(server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
-            })
         }
     }
         pub mod call_params {

@@ -487,61 +487,51 @@ mod in_memory {
 
         /// The client's callback: records that it was invoked.
         struct Recorder;
+        #[async_trait::async_trait]
         impl Capability for Recorder {
             fn id(&self) -> u64 {
                 2
             }
-            fn call(
+            async fn call(
                 self: Arc<Self>,
                 _interface_id: u64,
                 _method: u16,
                 _params: Params,
-            ) -> std::pin::Pin<
-                Box<
-                    dyn std::future::Future<Output = crate::Result<Results>> + Send + 'static,
-                >,
-            > {
-                Box::pin(async {
-                    let builder = capnp::message::Builder::new_default();
-                    let _root = builder.init_root_struct(0, 0)?;
-                    Results::new(std::sync::Arc::new(builder.to_bytes()?))
-                })
+            ) -> crate::Result<Results> {
+                let builder = capnp::message::Builder::new_default();
+                let _root = builder.init_root_struct(0, 0)?;
+                Results::new(std::sync::Arc::new(builder.to_bytes()?))
             }
         }
 
         /// The server: its only method calls the callback it was handed.
         struct Greeter;
+        #[async_trait::async_trait]
         impl Capability for Greeter {
             fn id(&self) -> u64 {
                 1
             }
-            fn call(
+            async fn call(
                 self: Arc<Self>,
                 _interface_id: u64,
                 _method: u16,
                 params: Params,
-            ) -> std::pin::Pin<
-                Box<
-                    dyn std::future::Future<Output = crate::Result<Results>> + Send + 'static,
-                >,
-            > {
-                Box::pin(async move {
-                    // Slot 0 of the params is the callback.
-                    let callback = params.cap_table().get(0).ok_or(
-                        capnp::error::Error::BuildFailed("the params carried no callback"),
-                    )?;
-                    // This is the whole point: the handler waits on a capability that
-                    // lives on the other side of the connection.
-                    // The params must be a well-formed message; an empty buffer is not
-                    // one, and `Params::new` rejects it before the call is made.
-                    let builder = capnp::message::Builder::new_default();
-                    let _root = builder.init_root_struct(0, 0)?;
-                    let empty = Params::new(std::sync::Arc::new(builder.to_bytes()?))?;
-                    let _ = callback.call(0, 0, empty).await?;
-                    let builder = capnp::message::Builder::new_default();
-                    let _root = builder.init_root_struct(0, 0)?;
-                    Results::new(std::sync::Arc::new(builder.to_bytes()?))
-                })
+            ) -> crate::Result<Results> {
+                // Slot 0 of the params is the callback.
+                let callback = params.cap_table().get(0).ok_or(
+                    capnp::error::Error::BuildFailed("the params carried no callback"),
+                )?;
+                // This is the whole point: the handler waits on a capability that
+                // lives on the other side of the connection.
+                // The params must be a well-formed message; an empty buffer is not
+                // one, and `Params::new` rejects it before the call is made.
+                let builder = capnp::message::Builder::new_default();
+                let _root = builder.init_root_struct(0, 0)?;
+                let empty = Params::new(std::sync::Arc::new(builder.to_bytes()?))?;
+                let _ = callback.call(0, 0, empty).await?;
+                let builder = capnp::message::Builder::new_default();
+                let _root = builder.init_root_struct(0, 0)?;
+                Results::new(std::sync::Arc::new(builder.to_bytes()?))
             }
         }
 
@@ -606,28 +596,21 @@ mod in_memory {
         /// Answers every call with a fixed value.
         struct Answerer;
 
+        #[async_trait::async_trait]
         impl crate::Capability for Answerer {
             fn id(&self) -> u64 {
                 1
             }
 
-            fn call(
+            async fn call(
                 self: std::sync::Arc<Self>,
                 _interface_id: u64,
                 _method: u16,
                 _params: crate::Params,
-            ) -> std::pin::Pin<
-                Box<
-                    dyn std::future::Future<Output = capnp::error::Result<crate::Results>>
-                        + Send
-                        + 'static,
-                >,
-            > {
-                Box::pin(async {
-                    let builder = capnp::message::Builder::new_default();
-                    builder.init_root_struct(0, 0)?;
-                    crate::Results::new(std::sync::Arc::new(builder.to_bytes()?))
-                })
+            ) -> capnp::error::Result<crate::Results> {
+                let builder = capnp::message::Builder::new_default();
+                builder.init_root_struct(0, 0)?;
+                crate::Results::new(std::sync::Arc::new(builder.to_bytes()?))
             }
         }
 
@@ -767,31 +750,28 @@ mod end_to_end {
     use super::*;
     use crate::connection::Connection;
     use crate::{Capability, Params, Results};
-    use std::future::Future;
-    use std::pin::Pin;
     use std::sync::Arc;
 
     /// Answers every method with a fixed value, so a round trip over a real socket has
     /// something to check.
     struct Answerer;
 
+    #[async_trait::async_trait]
     impl Capability for Answerer {
         fn id(&self) -> u64 {
             1
         }
 
-        fn call(
+        async fn call(
             self: Arc<Self>,
             _interface_id: u64,
             _method: u16,
             _params: Params,
-        ) -> Pin<Box<dyn Future<Output = capnp::error::Result<Results>> + Send + 'static>> {
-            Box::pin(async {
-                let builder = capnp::message::Builder::new_default();
-                let root = builder.init_root_struct(1, 0)?;
-                root.set_u32(0, 0xd00d)?;
-                Results::new(Arc::new(builder.to_bytes()?))
-            })
+        ) -> capnp::error::Result<Results> {
+            let builder = capnp::message::Builder::new_default();
+            let root = builder.init_root_struct(1, 0)?;
+            root.set_u32(0, 0xd00d)?;
+            Results::new(Arc::new(builder.to_bytes()?))
         }
     }
 
