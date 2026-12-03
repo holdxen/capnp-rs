@@ -1253,7 +1253,15 @@ impl Connection {
     /// - [`Error::BuildFailed`] when the export table's lock is poisoned.
     fn release_param_exports(&self, ret: &Return) -> Result<()> {
         let question_id = match ret {
+            // Both payload-carrying forms are the same rule: the flag says whether the
+            // callee let go, and a handler that kept a callback and then failed clears
+            // it just like one that returned results.
             Return::Results {
+                question_id,
+                release_param_caps,
+                ..
+            }
+            | Return::Exception {
                 question_id,
                 release_param_caps,
                 ..
@@ -1263,10 +1271,10 @@ impl Connection {
                 }
                 *question_id
             }
-            // An exception still had params, and the rule is the same: the sender
-            // released them, so this side may too.
-            Return::Exception { question_id, .. }
-            | Return::Canceled { question_id }
+            // These carry no `releaseParamCaps` of their own here: `canceled` and
+            // `resultsSentElsewhere` complete the question without a payload, and the
+            // remaining forms are answered elsewhere with their own lifetime rules.
+            Return::Canceled { question_id }
             | Return::ResultsSentElsewhere { question_id }
             | Return::TakeFromOtherQuestion { question_id, .. }
             | Return::AwaitFromThirdParty { question_id } => *question_id,
@@ -2855,6 +2863,81 @@ mod tests {
         assert!(
             connection.exports.is_empty().unwrap(),
             "an exception return must free the params' exports too"
+        );
+    }
+
+    /// An exception return that clears `releaseParamCaps` must keep the params' exports.
+    ///
+    /// A handler can retain a param capability and *then* fail: it stored the callback,
+    /// the next call on it failed, and it answers with an exception. `releaseParamCaps`
+    /// is a field of `Return`, outside its union, so the spec's rule applies unchanged —
+    /// "the receiver should act as if the sender had sent a release message ... for each
+    /// `CapDescriptor` in the original Call" holds only when the bit is set. Releasing on
+    /// every exception destroys the export the callee still holds, and its next call
+    /// comes back as "not a current export ID". The results path already honours the
+    /// bit; this pins the same behaviour on the exception path.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_exception_return_without_the_flag_keeps_its_params_exports() {
+        let connection = Connection::new(None);
+
+        let export = connection.exports.export(Arc::new(Refuser)).unwrap();
+        let question = connection.questions().allocate(true).unwrap();
+        connection
+            .questions()
+            .record_param_exports(question, vec![export])
+            .unwrap();
+
+        let bytes = wire::exception_return_with_release(question, "boom", false).unwrap();
+        let frame = wire::Frame::parse(bytes.clone()).unwrap();
+        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(&frame, &bytes).unwrap()
+        else {
+            panic!("expected a return");
+        };
+        connection
+            .release_param_exports(&ret)
+            .expect("the check succeeds");
+
+        assert_eq!(
+            connection.exports.len().unwrap(),
+            1,
+            "a cleared flag must leave the export in place, even on failure"
+        );
+        assert!(connection.exports.get(export).is_ok());
+    }
+
+    /// A handler that keeps a param capability and *then* fails still sends `false`.
+    ///
+    /// The two halves of the sender-side decision have to compose: the probe detects
+    /// retention, and `encode_outcome`'s error arm must honour it. Testing each
+    /// separately would leave the combination open — the results path could pass the
+    /// flag through while the exception path ignored it, and both sides would look
+    /// correct in isolation. This drives the error arm with a probe that reports retention.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_call_that_kept_a_param_capability_sends_the_flag_clear() {
+        let connection = Connection::new(None);
+        let question = connection.questions().allocate(true).unwrap();
+
+        let outcome = connection.complete_call(
+            question,
+            Err(Error::BuildFailed("the handler kept the callback, then failed")),
+            true,
+        );
+
+        let frame = wire::Frame::parse(outcome.reply.clone()).unwrap();
+        let crate::loop_::Inbound::Return(ret) =
+            crate::loop_::receive(&frame, &outcome.reply).unwrap()
+        else {
+            panic!("expected a return");
+        };
+        assert!(
+            matches!(
+                ret,
+                Return::Exception {
+                    release_param_caps: false,
+                    ..
+                }
+            ),
+            "a failure after retaining a capability must keep the caller's export"
         );
     }
 

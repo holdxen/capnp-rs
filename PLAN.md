@@ -2215,6 +2215,27 @@ export；被保留的那一个会和所有 import 一样活到连接关闭（本
 `exception_return_can_keep_or_release_its_params` 覆盖该布尔位的两个取值；`connection` 新增
 `the_retention_probe_sees_a_kept_param_capability` 覆盖探针两个方向。
 
+**验收时发现的另一半**：发送侧修好了，接收侧还漏着。`loop_::read_return` 把
+`Return::Exception` 解析成只有 `question_id / reason / retryable` 的变体，**根本没读**
+`release_param_caps`；`connection::release_param_exports` 的 exception 分支于是无条件释放。
+后果与原来那个 bug 同形，只是换了条触发路径：handler 存下回调、随后失败、回一个
+`releaseParamCaps=false` 的异常——调用方照样释放 export，被调方下一次调用仍是
+"unknown export id"。
+
+协议依据是这一位**在 union 之外**：`rpc.capnp` 里 `releaseParamCaps @1` 写在 `Return` 的
+公共区，`union { results / exception / ... }` 在它下面，所以它对失败同样成立。上游
+capnproto-rust 也是这么做的（`rpc.rs` 的异常返回分支显式 `set_release_param_caps(false)`）。
+
+已修：`Return::Exception` 增加 `release_param_caps` 字段，`read_return` 读取它，
+`release_param_exports` 在 exception 分支按它决定释放。新测试
+`an_exception_return_without_the_flag_keeps_its_params_exports` 先确认过它会失败
+（`exports.len()` 是 0 而不是 1），修复后通过。这是 §5 记过的那类错误的又一例：
+**同一个不变式在两条路径上各有一份实现，只测一条等于没测**。
+
+变异验证：把 `any_retained` 改成恒 `false`，`chat.rs` 在原来同一行
+（`post answers: Elapsed(())`）5 秒超时——说明该测试确实由这个探针驱动，不是被别的修复
+顺带救活的。
+
 
 ### 11.6.28 过时的生成代码，以及一次查错仓库
 

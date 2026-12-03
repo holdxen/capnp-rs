@@ -139,6 +139,11 @@ pub enum Return {
         reason: String,
         /// Whether the failure is expected to recur (the protocol's `failed` type).
         retryable: bool,
+        /// Whether the callee is done with the params' capabilities. `Return`'s
+        /// `releaseParamCaps` sits outside the union, so it applies to a failure
+        /// exactly as it does to results: a handler can keep a callback and still
+        /// throw.
+        release_param_caps: bool,
     },
     /// The call was canceled because this side sent a `Finish` first.
     Canceled {
@@ -480,6 +485,10 @@ fn read_return(
                 // protocol describes as expected to recur.
                 retryable: exception.get_type()
                     != Some(wire::rpc_capnp::exception::r#type::Type::Failed),
+                // `releaseParamCaps` is a field of `Return`, not of its union, so a
+                // failure carries it too: a handler that stored a param capability
+                // before failing still clears the bit.
+                release_param_caps: ret.get_release_param_caps(),
             }
         }
         Some(ReturnWhich::Canceled) => Return::Canceled { question_id },
