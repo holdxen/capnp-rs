@@ -499,6 +499,44 @@ fn write_interface(
     let _ = writeln!(out, "        pub fn export_id(&self) -> u32 {{");
     let _ = writeln!(out, "            self.cap.export_id()");
     let _ = writeln!(out, "        }}");
+    // A capability received in a result arrives type-erased, because the table cannot
+    // know which interface its slot implements. This is how a caller gets back to the
+    // generated call helpers.
+    let _ = writeln!(out, "        /// A client for a capability the peer sent back.");
+    let _ = writeln!(out, "        ///");
+    let _ = writeln!(out, "        /// The slot in a result's capability table is an");
+    let _ = writeln!(out, "        /// `Arc<dyn Capability>`, which knows what to call but not which");
+    let _ = writeln!(out, "        /// interface it implements — the schema does. An imported one recovers");
+    let _ = writeln!(out, "        /// its `Cap` through `Capability::as_cap`, so the generated");
+    let _ = writeln!(out, "        /// `*Request()` helpers work on it.");
+    let _ = writeln!(out, "        ///");
+    let _ = writeln!(out, "        /// # Errors");
+    let _ = writeln!(out, "        /// [`::capnp::error::Error::BuildFailed`] when the capability is local:");
+    let _ = writeln!(out, "        /// a local object has no export to address.");
+    let _ = writeln!(
+        out,
+        "        pub fn from_capability("
+    );
+    let _ = writeln!(
+        out,
+        "            capability: ::std::sync::Arc<dyn ::capnp_rpc::Capability>,"
+    );
+    let _ = writeln!(out, "        ) -> ::capnp::error::Result<Self> {{");
+    let _ = writeln!(out, "            let cap = capability.as_cap().ok_or_else(|| {{");
+    let _ = writeln!(out, "                ::capnp::error::Error::BuildFailed(");
+    let _ = writeln!(
+        out,
+        "                    \"a locally-implemented capability cannot address a peer\","
+    );
+    let _ = writeln!(out, "                )");
+    let _ = writeln!(out, "            }})?;");
+    let _ = writeln!(out, "            Ok(Self {{ cap }})");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "        /// The capability this client wraps.");
+    let _ = writeln!(out, "        #[must_use]");
+    let _ = writeln!(out, "        pub fn cap(&self) -> &::capnp_rpc::connection::Cap {{");
+    let _ = writeln!(out, "            &self.cap");
+    let _ = writeln!(out, "        }}");
 
     // The interface's type id is its node id: that is what `Call.interfaceId` carries
     // and what the peer validates.

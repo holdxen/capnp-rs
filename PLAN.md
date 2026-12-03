@@ -2127,6 +2127,47 @@ explicitTrue:  defaultValue = (bool = true),  hadExplicitDefault = true
 用我们自己的生成器时，写 `false` 读回 `true` 是一致的——只有对照 C++ 生成的访问器才能
 发现默认值不该存在。
 
+### 11.6.37 收到的 capability 无法变成类型化的 client
+
+双向跨语言 demo（第一次 Rust 客户端 / C++ 服务端，第二次反过来）暴露了一个接收侧的
+缺口：**方法返回的 capability 无法用生成的 client 调用**。
+
+C++ 那边是直接可用的：
+
+```cpp
+VerifySession::Client session = beginResponse.getSession();
+session.chunkRequest().setData(...).send().wait(waitScope);
+```
+
+我们这边，`take_begin` 交回的是字节，capability 在结果的表里，而：
+
+- `CapTable::get` 返回 `Arc<dyn Capability>` —— 知道怎么 call，不知道实现哪个 interface
+- 生成的 `{interface}::Client::new` 要 `connection::Cap`
+- 两者之间没有桥
+
+**修法：给 `Capability` 加 `as_cap`**。
+
+```rust
+fn as_cap(&self) -> Option<connection::Cap> { None }   // 默认：本地能力，无导出可寻址
+```
+
+`impl Capability for Cap` 返回 `Some(self.clone())`——`Cap` **就是**一个 import，这正是
+这个 trait 方法的意义。本地实现的对象返回 `None`，因为它没有 export 可指。
+
+生成器随之发射两个方法：
+
+- `{interface}::Client::from_capability(Arc<dyn Capability>) -> Result<Self>`——结果表里的
+  槽位直接变成类型化 client
+- `{interface}::Client::cap(&self) -> &Cap`——取回内部句柄
+
+**用 `Option` 而不是直接 panic 的理由**：一个本地实现的对象**不能**变成 `Cap`，因为调用它
+是直接调用而非发帧。`from_capability` 因此返回 `BuildFailed` 而不是假设。
+
+验证：demo 里 `begin` 返回的 session 用 `from_capability` 重建为
+`VerifySession::Client`，成功走完 chunk + finish（`from_capability works: session
+verified 77add1d5...`）。另有 `a_returned_capability_becomes_a_typed_client` 覆盖两种情形：
+import 的返回 `Some`，本地的返回 `None`。
+
 ### 11.6.28 过时的生成代码，以及一次查错仓库
 
 重新生成 checked-in 的 `rpc_capnp.rs`（它比生成器落后好几代修复）暴露了一个真缺陷，也

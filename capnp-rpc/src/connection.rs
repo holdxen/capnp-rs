@@ -323,6 +323,11 @@ impl Capability for Cap {
         u64::from(self.export_id)
     }
 
+    /// A `Cap` *is* an import, so this is the whole point of the trait method.
+    fn as_cap(&self) -> Option<Self> {
+        Some(self.clone())
+    }
+
     /// A `Cap` is an import, so it describes itself as the peer's own object.
     ///
     /// Returning it to the same peer as `receiverHosted` keeps it one hop away: the
@@ -3021,6 +3026,38 @@ mod tests {
         assert!(
             matches!(error, Error::BuildFailed(_)),
             "expected a build failure, got {error:?}"
+        );
+    }
+
+    /// A capability the peer sent back can be turned into a typed client.
+    ///
+    /// The slot in a result's capability table is `Arc<dyn Capability>`: it knows how to
+    /// call but not which interface it implements. `as_cap` recovers the `Cap`, which is
+    /// what generated clients need — without it a caller that received a sub-interface
+    /// could only invoke it through an untyped `call`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_returned_capability_becomes_a_typed_client() {
+        let server = Connection::new(Some(Arc::new(Answerer { value: 0x1234 })));
+        let request = wire::encode_kind(MessageKind::Bootstrap, 1).unwrap();
+        let replies = server.handle(&request).expect("bootstrap answered");
+
+        // The bootstrap result's table names export 0, which is a `Cap`.
+        let export = crate::wire::with_return(&replies[0], |ret, budget| {
+            let payload = ret.get_results(budget)?;
+            Ok(payload.get_cap_table(budget)?.get(0, budget)?.get_sender_hosted())
+        })
+        .unwrap();
+        let capability: Arc<dyn Capability> = Arc::new(server.capability(export));
+
+        assert!(
+            capability.as_cap().is_some(),
+            "an imported capability must recover its `Cap`"
+        );
+        // A locally-implemented capability has no export to address.
+        let local: Arc<dyn Capability> = Arc::new(Answerer { value: 1 });
+        assert!(
+            local.as_cap().is_none(),
+            "a local capability must report that it is not an import"
         );
     }
 

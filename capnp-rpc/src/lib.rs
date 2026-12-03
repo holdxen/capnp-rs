@@ -101,6 +101,24 @@ pub trait Capability: Send + Sync {
         None
     }
 
+    /// This capability as a [`Cap`](connection::Cap), when it is an import.
+    ///
+    /// ## Why an `Option` rather than a `Cap`
+    ///
+    /// A capability that lives in this process has no export to address: calling it is
+    /// a direct invocation, not a frame onto the wire. Only an imported one knows a
+    /// connection and an export id. `None` therefore means "call me directly", which is
+    /// what [`Capability::call`] already does for every capability.
+    ///
+    /// ## What this is for
+    ///
+    /// A capability received in a result arrives as `Arc<dyn Capability>` — the type
+    /// erases whether it is local or remote, and a caller that wants a generated client
+    /// needs a `Cap`. This recovers it without a downcast on the concrete type.
+    fn as_cap(&self) -> Option<connection::Cap> {
+        None
+    }
+
     /// Invokes `method` of `interface_id` with `params`, producing a results payload.
     ///
     /// ## Why the interface id is an argument
