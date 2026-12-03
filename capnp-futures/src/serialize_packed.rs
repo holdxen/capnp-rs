@@ -385,7 +385,15 @@ mod tests {
         .expect("the write succeeds");
         let written = packed.into_inner().expect("nothing was left partial");
 
-        // Decoded back, it is the message we started with.
+        // Byte-for-byte against the reference implementation's output. Decoding it back
+        // would only prove the adapter agrees with itself: a writer that emitted a
+        // different but self-consistent packing would pass that check and fail against
+        // every other implementation.
+        assert_eq!(
+            written, REFERENCE_PACKED,
+            "the adapter must produce the same bytes `capnp convert` does"
+        );
+        // And it still decodes back to the message we started with.
         let decoded =
             block_on(read_message_bytes(Cursor::new(&written), 1 << 20)).expect("decodes");
         assert_eq!(decoded, REFERENCE_UNPACKED);

@@ -1977,6 +1977,33 @@ sync_reader = []
 顺带复核 32 位：`--target i686-unknown-linux-gnu` 下 workspace 与 `no_alloc` crate 都
 干净（只能编译，不能运行——macOS 无 i686-linux 链接器，见 §5.3）。
 
+### 11.6.32 异步 packed 写出没有对照参考实现
+
+`capnp` 的同步 packed 路径有 `REFERENCE_PACKED` / `REFERENCE_UNPACKED`（由
+`capnp convert` 产出），读写两个方向都逐字节对照。
+
+`capnp-futures` 的异步适配器**读**方向也用了这两个常量，但**写**方向只断言「写出的能解码
+回来」：
+
+```rust
+// 之前
+let decoded = read_message_bytes(Cursor::new(&written), ...)?;
+assert_eq!(decoded, REFERENCE_UNPACKED);   // 自洽，不证明与 C++ 一致
+```
+
+而一个「与自身自洽但与参考实现不同」的编码器会通过这个断言。`pack_one_word` 是两条路径
+共用的，所以出问题的概率不高——但测试没在测这件事。
+
+改为先逐字节对照，再解码回来：
+
+```rust
+assert_eq!(written, REFERENCE_PACKED,
+    "the adapter must produce the same bytes `capnp convert` does");
+```
+
+实测：`PackedWrite` 确实产出与 C++ 相同的字节，断言一次通过。变异验证：让
+`pack_one_word` 在无压缩运行后多吐一个字节（自洽但仍可解码），这条断言失败。
+
 ### 11.6.28 过时的生成代码，以及一次查错仓库
 
 重新生成 checked-in 的 `rpc_capnp.rs`（它比生成器落后好几代修复）暴露了一个真缺陷，也
