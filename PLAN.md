@@ -20,9 +20,10 @@
 | 读侧 `Send + Sync` | 编译期断言覆盖全部公开读句柄；多线程共享读有测试 |
 | 零拷贝读取 | text / data / u8 list 直接返回 segment 切片，不分配 |
 | wire 格式互通 | **与 C++ 官方向两个方向都跑通** `Hello, Rust!`；8 个 C++ 布局字节级对照测试 |
-| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 102 个测试） |
+| 恶意输入 | 15 个 `malicious.rs` 用例 + Miri 全绿（`capnp` 102 个测试，workspace 433） |
 | RPC | level 1 完整，含 `Resolve`/`senderPromise`、pipelining、双向 capability、参数回调、tail call |
 | 代码生成 | reader / builder / client / server + `capnp` 插件 + `generated_code!` 宏，真实 schema 全绿 |
+| 反射 | 生成器发射 `StructSchema` 表（含字段默认值），`schema::read_root` 按名字/索引动态读取；`Debug` 打印字段而非 word 索引 |
 | `no_std` | `no_std + alloc` 与纯 `no_alloc` 读侧两条轨道都通过 |
 | packed | 同步与异步（`PackedRead`/`PackedWrite`）双向；与 C++ 逐字节对齐（§11.10.10） |
 | 性能 | 混合读 1.06x 上游；RPC 往返 11.7 µs（本地）/ 33.5 µs（socket） |
@@ -1857,6 +1858,68 @@ KJ_REQUIRE(totalWords <= options.traversalLimitInWords, "Message is too large.")
 - `a_frame_over_the_word_limit_is_refused_at_the_header`——声明一个大到越界的段，
   只写表头，断言拒绝。段字数是 `u32`，一个表项让对端用四字节声明 32 GiB 的 body。
 - `the_word_limit_itself_passes_the_length_check`——确认不是 off-by-one。
+
+### 11.6.27 反射：修三个静默错读
+
+反射（按 schema 动态读写消息）之前就有代码，但它和生成代码的一致性没被验证过，
+三个缺陷都是「读出一个看似合理的值」这一类——没有错误、没有 panic，只是不对。
+
+| 缺陷 | 后果 |
+|---|---|
+| `get_field` 用 `get_u16(offset)` 而非 `get_u16_masked(offset, mask)` | `u16Default @4 = 1000` 动态读返回 **0**，生成代码返回 **1000** |
+| `Field` 没有 `default` | 上一条的根因：schema 表里根本没有默认值 |
+| `get_field` 不检查 union 判别式 | 读非活跃成员返回**活跃成员的值**，调用方无从分辨 |
+
+第一条是 `dynamic.rs` 自己的文档所声称要保证的性质（「dynamic 与 static 必须一致」），
+但那个测试用的 schema 默认值全是零，所以从未暴露。
+
+**修法与验证**：
+
+1. `capnp::schema::FieldDefault { Zero, Bits(u64) }`，生成器发射。验证覆盖五种形态：
+   整数、负数位模式、float 位模式、bool、enum ordinal；text/data 报 `Zero`（表存不下对象）。
+2. 每条宽度走 `_masked`，`Zero` 的掩码是 0 而 XOR 0 是恒等，所以一个有符号和一个无符号
+   字段共用同一个访问器。
+3. `get_field` 检查 `field.discriminant` 与 `which()`，不一致报 `BuildFailed`。
+
+**两条测试先失败后通过**，其中第二条是关键：「写入默认值本身 → 读回写入的值」——
+只有这条能区分「应用了掩码」和「只是返回默认值」。
+
+**一个过程教训**：union 的测试我先手写了一份 schema 表，**连续失败四次**，每次都是同一个
+原因——我数错了 wire 布局（u32 成员与 u16 判别式槽 1 在同一 word 内重叠，我每次「避免」
+重叠的调整只是把错误挪到别处）。最后改用生成器产出的 `shapes` schema，偏移由编译器算。
+**手写 schema 表来测动态读取，测的是我的算术，不是访问器。**
+
+### 11.6.28 过时的生成代码，以及一次查错仓库
+
+重新生成 checked-in 的 `rpc_capnp.rs`（它比生成器落后好几代修复）暴露了一个真缺陷，也
+纠正了一个我自己造的假缺陷。
+
+**假缺陷**：我报告 `ThirdPartyAnswer @14` 是「协议里不存在的消息」，理由是「所有版本的
+`rpc.capnp` 都没有」。我查的是 **C++ 仓库**的 `c%2B%2B/src/capnp/rpc.capnp`——那份停在
+level 1，因此不含它。实际的来源是 **capnproto-rust 仓库**的 `capnp-rpc/schema/rpc.capnp`：
+
+```capnp
+thirdPartyAnswer @14 :ThirdPartyAnswer;  # Call handed off from a third party.
+```
+
+标注 **level 3**。生成代码是对的，我的「发现」是查错了仓库。**引用「所有版本」时必须说明
+是哪个仓库的版本。**
+
+**真缺陷**：旧 `rpc_capnp.rs` 里**每个 `Message` 的 `init_*` 都没写 union 判别式**。实测：
+
+```text
+init_bootstrap()  →  读回 Some(Unimplemented)   // 不是 Bootstrap
+```
+
+也就是说生成的 builder 一直在产出类型错误的消息。这解释了一个一直存在的现象：RPC 层的
+帧构造全走手写的 `wire.rs`，而不是生成的 builder——**因为生成的是坏的，而因为没有代码
+使用它，也就没人发现**。
+
+新测试 `generated_union_builders_write_their_discriminant` 直接验证生成代码的行为。用旧
+文件跑，失败信息正是读者会看到的形状：`left: Some(Unimplemented), right: Some(Bootstrap)`。
+
+**教训**：过时的生成代码是隐患的温床。它落后多处修复而不被发现，唯一的原因是「没有代码
+用它」。测试必须直接验证生成产物，而不能依赖「有测试间接覆盖」。
 
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 

@@ -1,5 +1,20 @@
 # `dynamic_value` 方案
 
+## 0. 状态（已实现部分）
+
+这份文档原本是计划。实施后的实际情况与它有几处不同，记在这里以免读者按计划去理解现状：
+
+| 计划中的项 | 现状 |
+|---|---|
+| `dynamic_value` 模块 | **不需要新建**：`capnp::schema` 里已有 `Value` / `DynamicStruct` / `ListValue` / `read_root` |
+| `dynamic_struct` / `dynamic_list` | 同上，已存在 |
+| `Field` 补 `default` | ✅ 已做（§3） |
+| `stringify` | ✅ 已做：`DynamicStruct` / `ListValue` 手写 `Debug`，打印字段而非 word 索引 |
+| union 处理 | ✅ 已做：`get_field` 检查判别式，非活跃成员报 `BuildFailed` |
+
+**未做**：指针默认值（text/data）。schema 表存不下一条消息，所以动态读取报告空字符串，
+而生成代码返回字面量。这是一处**已知且已用测试断言**的差异，见 §5。
+
 ## 0. 结论先行
 
 | 问题 | 答案 |
