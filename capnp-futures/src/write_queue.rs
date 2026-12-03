@@ -346,6 +346,61 @@ mod tests {
         }
     }
 
+    /// Dropping the sender drains what is queued before the task finishes.
+    ///
+    /// The task ends "when every sender is dropped" — but a dropped sender does not
+    /// discard messages already handed over. The receiving half yields them until the
+    /// channel is empty, so a caller that queues work and drops the handle must still
+    /// see it written; otherwise the natural "queue, then let go" pattern would lose
+    /// the tail.
+    #[test]
+    fn dropping_the_sender_still_writes_what_was_queued() {
+        let recorder = Recorder::default();
+        let (sender, task) = write_queue::<_, Byte>(recorder.clone());
+        let first = sender.send(Byte(1));
+        let second = sender.send(Byte(2));
+        // The handle goes away while both messages are still queued.
+        drop(sender);
+
+        assert!(
+            block_on(task).is_ok(),
+            "the task drains the queue instead of abandoning it"
+        );
+        assert_eq!(
+            recorder.0.lock().unwrap().bytes,
+            vec![1, 2],
+            "both messages reached the writer after the sender was dropped"
+        );
+        // Each producer still learns its message was written.
+        assert_eq!(block_on(first).unwrap().0, 1);
+        assert_eq!(block_on(second).unwrap().0, 2);
+    }
+
+    /// The sender's clone keeps the queue alive; only the last drop ends it.
+    ///
+    /// A `Sender` is `Clone`, which is what lets several producers share one queue. The
+    /// task must not end when one of them goes away, or a connection with per-request
+    /// handles would stop writing mid-stream.
+    #[test]
+    fn a_cloned_sender_keeps_the_queue_alive() {
+        let recorder = Recorder::default();
+        let (sender, task) = write_queue::<_, Byte>(recorder.clone());
+        let clone = sender.clone();
+
+        let first = sender.send(Byte(1));
+        drop(sender);
+        // The task has not run yet, so the first message is still counted. What this
+        // observes is that the *queue is still alive*: sending through the clone
+        // succeeds, which it would not if the task had ended.
+        assert_eq!(clone.len(), 1, "the first message is still queued");
+        let second = clone.send(Byte(2));
+        drop(clone);
+        assert!(block_on(task).is_ok(), "the task ends after the last sender");
+        assert_eq!(recorder.0.lock().unwrap().bytes, vec![1, 2]);
+        assert_eq!(block_on(first).unwrap().0, 1);
+        assert_eq!(block_on(second).unwrap().0, 2);
+    }
+
     /// A write failure ends the queue and is reported to the sender of that message.
     ///
     /// Both halves matter: the caller whose message failed must hear why, and a later

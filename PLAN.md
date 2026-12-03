@@ -2065,6 +2065,25 @@ build failed: the write queue dropped ...
 **一个副产品**：这也说明 `if !accepted` 那道检查在功能上是冗余的（错误最终都会浮现），
 它的价值在于**诊断精度**。测试现在守住了这一点。
 
+### 11.6.35 `write_queue` 的关闭语义：两条只锁契约的测试
+
+`write_queue` 的文档说「The task finishes when every sender is dropped」。补了两条测试：
+
+- `dropping_the_sender_still_writes_what_was_queued`——sender 在消息仍排队时被 drop，
+  两条消息都必须写完，且各自的 future 都报成功。
+- `a_cloned_sender_keeps_the_queue_alive`——`Sender` 是 `Clone`，只有**最后一个** drop
+  才结束任务；一个 clone 还在时，另一个的 drop 不得中断队列。
+
+**诚实标注**：这两条验证的是 `tokio::sync::mpsc` 的语义，不是本 crate 自己写的逻辑。
+变异测试抓不到它们——把 `rx.next().await` 换成 `rx.try_recv().ok()` 仍然通过，因为只要
+消息已在信道里，`try_recv` 也会成功。真正能破坏这个契约的改动发生在依赖里，不在于此。
+
+所以它们的价值是**锁住对外契约**：如果将来有人把 `mpsc` 换成别的东西，或改掉循环结构，
+这两条会失败。它们不证明「我们修了什么」。
+
+这一轮和上一轮的差别值得记：上一轮的错误消息断言**确实**抓到了变异（因为 `if !accepted`
+是我们的代码）；这一轮的测试抓不到任何变异。两者都值得写，但性质不同，PLAN 里不该混为一谈。
+
 ### 11.6.28 过时的生成代码，以及一次查错仓库
 
 重新生成 checked-in 的 `rpc_capnp.rs`（它比生成器落后好几代修复）暴露了一个真缺陷，也
