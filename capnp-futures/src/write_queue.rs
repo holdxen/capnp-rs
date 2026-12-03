@@ -325,6 +325,82 @@ mod tests {
         assert_eq!(root.get_u32(0), 0x1234_5678);
     }
 
+    /// A writer whose writes always fail, so the queue task ends on the first message.
+    struct FailingWriter;
+
+    impl AsyncWrite for FailingWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Err(std::io::Error::other("no")))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A write failure ends the queue and is reported to the sender of that message.
+    ///
+    /// Both halves matter: the caller whose message failed must hear why, and a later
+    /// caller must not be left waiting for a queue that will never write anything.
+    #[test]
+    fn a_write_failure_ends_the_queue_and_reports_to_its_sender() {
+        let (sender, task) = write_queue::<_, Byte>(FailingWriter);
+        let first = sender.send(Byte(1));
+        let second = sender.send(Byte(2));
+
+        assert!(
+            block_on(task).is_err(),
+            "the task reports the write failure that ended it"
+        );
+        // The first message's write failed, so its sender hears the error.
+        assert!(
+            block_on(first).is_err(),
+            "a message that could not be written must report an error"
+        );
+        // The second was queued behind it and never written; its channel was dropped.
+        assert!(
+            block_on(second).is_err(),
+            "a message the queue never reached must not report success"
+        );
+    }
+
+    /// Sending after the queue has stopped is an error, not a silent loss.
+    ///
+    /// The queue task owns the receiving half; once it ends, `unbounded_send` fails and
+    /// the future must say so. Reporting success would tell a caller its message was
+    /// written when it never was.
+    #[test]
+    fn sending_after_the_queue_stopped_is_an_error() {
+        let (sender, task) = write_queue::<_, Byte>(FailingWriter);
+        let first = sender.send(Byte(1));
+        assert!(block_on(task).is_err(), "the task ends on the failure");
+        assert!(block_on(first).is_err(), "the first message failed");
+
+        // The receiver is gone now, so this send cannot be accepted. The error must
+        // name *that* — "the queue has terminated" — rather than the generic
+        // "dropped this message" the awaiting path would produce. Both mean failure,
+        // but only one tells the caller the queue is gone rather than its message lost.
+        let late = sender.send(Byte(2));
+        let Err(error) = block_on(late) else {
+            panic!("a send into a stopped queue must be reported");
+        };
+        let shown = error.to_string();
+        assert!(
+            shown.contains("terminated"),
+            "the error must say the queue stopped, not that one message was dropped: {shown}"
+        );
+        // And `len` stays zero rather than claiming a queued message.
+        assert_eq!(sender.len(), 0);
+    }
+
     #[test]
     fn sender_and_task_are_send() {
         fn assert_send<T: Send>(_: T) {}

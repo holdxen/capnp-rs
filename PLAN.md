@@ -2032,6 +2032,39 @@ ResolveTarget::Broken(reason) => Redirect::Broken(reason),
 capability 表，level 0/1 不保留），只是构造它需要的铺垫比这个测试应得的更多。测试撤掉，
 事实记在这里。
 
+### 11.6.34 `write_queue` 的失败路径没有测试
+
+`capnp-futures/src/write_queue.rs` 有 5 个测试，全部走成功路径：顺序、队列深度、批量
+flush 次数、与异步读者往返、`Send`。**`send` 的三种失败都没测**：
+
+| 失败 | 现有覆盖 |
+|---|---|
+| 写入失败 → 队列终止 | 无 |
+| 排队中但队列已死 → 消息被丢弃 | 无 |
+| 队列已终止后再 send | 无 |
+
+补了两条：
+
+1. `a_write_failure_ends_the_queue_and_reports_to_its_sender`——两个消息，第一个写失败。
+   断言任务报错、第一个 sender 报错、第二个（排队中从未被写）也不报成功。
+2. `sending_after_the_queue_stopped_is_an_error`——队列终止后的 send 必须报错，
+   且 `len()` 保持 0。
+
+**第二条测试的断言值得说明**。最初只断言 `is_err()`，变异（吞掉 `accepted` 检查）仍然通过
+——因为即使不检查，`written_rx.await` 也会失败，只是报的是另一条消息
+（`"dropped this message"` 而非 `"has terminated"`）。两者都是错误，但**只有一条告诉
+调用者「队列已死」，而不是「你这条消息丢了」**。
+
+改为断言错误文本含 `terminated` 后，变异被抓到，失败信息直接给出了差异：
+
+```
+the error must say the queue stopped, not that one message was dropped:
+build failed: the write queue dropped ...
+```
+
+**一个副产品**：这也说明 `if !accepted` 那道检查在功能上是冗余的（错误最终都会浮现），
+它的价值在于**诊断精度**。测试现在守住了这一点。
+
 ### 11.6.28 过时的生成代码，以及一次查错仓库
 
 重新生成 checked-in 的 `rpc_capnp.rs`（它比生成器落后好几代修复）暴露了一个真缺陷，也
