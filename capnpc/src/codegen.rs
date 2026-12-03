@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 
 use capnp::error::Error;
 
-use crate::schema::{Field, Node, NodeKind, Request, Type};
+use crate::schema::{ConstValue, Field, Node, NodeKind, Request, Type};
 
 /// Generates Rust source for every struct node in the request.
 ///
@@ -50,7 +50,7 @@ pub fn generate(request: &Request<'_, '_>) -> Result<String, Error> {
         .filter(|n| {
             matches!(
                 n.kind,
-                NodeKind::Struct | NodeKind::Enum | NodeKind::Interface
+                NodeKind::Struct | NodeKind::Enum | NodeKind::Interface | NodeKind::Const
             )
         })
         .collect();
@@ -147,6 +147,7 @@ fn write_tree(
             NodeKind::Struct => write_struct(out, node, prefix, paths, modules, enums, all)?,
             NodeKind::Enum => write_enum(out, node, prefix),
             NodeKind::Interface => write_interface(out, node, prefix, modules, all)?,
+            NodeKind::Const => write_const(out, node)?,
             _ => {}
         }
     }
@@ -248,7 +249,15 @@ fn module_path(node: &Node, _nodes: &[Node]) -> Vec<String> {
     if segments.is_empty() {
         vec![escape_keyword(&to_snake_case(&short_name(node)))]
     } else {
-        segments
+        // A constant lives in its parent's module as a bare `const`/`static`, not
+        // in a module of its own (`TestConstants::INT32_CONST`, not
+        // `TestConstants::int32Const::INT32_CONST`). Drop the constant's own name
+        // from the path so write_tree declares it alongside the parent's types.
+        if node.kind == NodeKind::Const && segments.len() > 1 {
+            segments[..segments.len() - 1].to_vec()
+        } else {
+            segments
+        }
     }
 }
 
@@ -905,6 +914,101 @@ fn to_variant_name(name: &str) -> String {
         }
     }
     out
+}
+
+/// `int32Const` -> `INT32_CONST`: Rust constants use `SCREAMING_SNAKE_CASE`.
+fn to_constant_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    let chars: Vec<char> = name.chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
+        // `int32Const` -> `INT32_CONST`: a new word starts at lower->upper and
+        // at digit->upper transitions, so `32C` becomes `32_C`.
+        if ch.is_ascii_uppercase()
+            && i > 0
+            && (chars[i - 1].is_ascii_lowercase() || chars[i - 1].is_ascii_digit())
+        {
+            out.push('_');
+        }
+        if ch == '_' {
+            out.push('_');
+        } else {
+            out.push(ch.to_ascii_uppercase());
+        }
+    }
+    escape_keyword(&out)
+}
+
+/// Emits a byte-string literal for arbitrary (possibly non-UTF-8) bytes.
+fn byte_literal(bytes: &[u8]) -> String {
+    let mut out = String::from("b\"");
+    for &b in bytes {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'\"' => out.push_str("\\\""),
+            0x20..=0x7e => out.push(b as char),
+            _ => { let _ = write!(out, "\\x{b:02x}"); }
+        }
+    }
+    out.push('\"');
+    out
+}
+
+/// Emits one constant declaration, in the module its node path selected.
+#[allow(clippy::unnecessary_wraps)]
+fn write_const(out: &mut String, node: &Node) -> Result<(), Error> {
+    let name = to_constant_name(&short_name(node));
+    let Some((ty, value)) = &node.const_value else { return Ok(()) };
+    match value {
+        ConstValue::Unsupported => {
+            let _ = writeln!(out, "// const {name}: aggregate constants are not emitted yet");
+            return Ok(());
+        }
+        ConstValue::Void => {
+            let _ = writeln!(out, "pub const {name}: () = ();");
+        }
+        ConstValue::Bool(v) => {
+            let _ = writeln!(out, "pub const {name}: bool = {};", if *v { "true" } else { "false" });
+        }
+        ConstValue::Int(v) => {
+            let t = match ty {
+                Type::Int(8) => "i8", Type::Int(16) => "i16",
+                Type::Int(32) => "i32",
+                _ => "i64",
+            };
+            let _ = writeln!(out, "pub const {name}: {t} = {v}{t};");
+        }
+        ConstValue::UInt(v) => {
+            let t = match ty {
+                Type::UInt(8) => "u8", Type::UInt(16) => "u16",
+                Type::UInt(32) => "u32",
+                _ => "u64",
+            };
+            let _ = writeln!(out, "pub const {name}: {t} = {v}{t};");
+        }
+        ConstValue::Float(v) => {
+            let (t, lit) = match ty {
+                Type::Float(32) => ("f32", format!("{v}f32")),
+                _ => ("f64", format!("{v}f64")),
+            };
+            let _ = writeln!(out, "pub const {name}: {t} = {lit};");
+        }
+        ConstValue::Enum(code) => {
+            let _ = writeln!(out, "pub const {name}: u16 = {code};");
+        }
+        ConstValue::Text(bytes) | ConstValue::Data(bytes) => {
+            let lit = byte_literal(bytes);
+            let _ = writeln!(out, "pub const {name}: &[u8] = {lit};");
+        }
+        ConstValue::Struct(bytes) | ConstValue::List(bytes) => {
+            // Aggregate constants are serialized into a standalone message. The
+            // bytes are emitted as a const; callers read them with a `Reader` and
+            // the generated typed view — the same backing C++ gives its
+            // `TestAllTypes::Reader` constants.
+            let lit = byte_literal(bytes);
+            let _ = writeln!(out, "pub const {name}_BYTES: &[u8] = {lit};");
+        }
+    }
+    Ok(())
 }
 
 /// Source order, which is what `codeOrder` records.

@@ -99,6 +99,10 @@ mod node_field {
     pub const METHODS: usize = 3;
     /// Pointer slot 4: `interface.superclasses`.
     pub const SUPERCLASSES: usize = 4;
+    /// Pointer slot 3: `const.type`, sharing the kind-specific union word.
+    pub const CONST_TYPE: usize = 3;
+    /// Pointer slot 4: `const.value`.
+    pub const CONST_VALUE: usize = 4;
 }
 
 /// Data- and pointer-section slots of `Field`.
@@ -232,6 +236,40 @@ pub struct Node {
     pub is_group: bool,
     /// Methods declared by an interface, in declaration order.
     pub methods: Vec<Method>,
+    /// The declaration's constant value, when `kind` is `NodeKind::Const`.
+    ///
+    /// A constant's type and value come from the `Node.const` group (pointer slots
+    /// 3 and 4). The value is reduced to Rust-native scalars plus byte buffers for
+    /// text/data; aggregate constants need a payload message and are reported as
+    /// `ConstValue::Unsupported` until that path exists.
+    pub const_value: Option<(Type, ConstValue)>,
+}
+
+/// A constant's value, as far as this generator can express it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConstValue {
+    /// A `Void` constant.
+    Void,
+    /// A `Bool` constant.
+    Bool(bool),
+    /// A signed integer constant of any width.
+    Int(i64),
+    /// An unsigned integer constant of any width.
+    UInt(u64),
+    /// A floating-point constant of either width.
+    Float(f64),
+    /// An enum constant, as the enumerant ordinal.
+    Enum(u16),
+    /// A text constant, as UTF-8 bytes.
+    Text(Vec<u8>),
+    /// A data constant, as raw bytes.
+    Data(Vec<u8>),
+    /// A struct constant, as a standalone message whose root is the struct.
+    Struct(Vec<u8>),
+    /// A list constant, as a standalone message whose root is the list.
+    List(Vec<u8>),
+    /// A value this generator cannot express yet.
+    Unsupported,
 }
 
 /// A field's declared default, reduced to what XOR encoding needs.
@@ -512,6 +550,22 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
     // one as a standalone struct would emit a duplicate type with the parent's layout.
     let is_group = kind == NodeKind::Struct && node.get_bool_field(node_field::IS_GROUP_BIT);
 
+    // A const node's type and value live in pointer slots 3 and 4 of the shared
+    // kind-specific union. The value is a `Value` struct whose layout matches a
+    // field default, so the same slot offsets apply.
+    let const_value = if kind == NodeKind::Const && node.is_pointer_non_null(node_field::CONST_TYPE) {
+        let ty = read_type_at(&node, node_field::CONST_TYPE, budget)?;
+        let value = if node.is_pointer_non_null(node_field::CONST_VALUE) {
+            let v = node.get_struct(node_field::CONST_VALUE, budget)?;
+            read_const_value(&v, budget)?
+        } else {
+            ConstValue::Void
+        };
+        Some((ty, value))
+    } else {
+        None
+    };
+
     Ok(Node {
         id,
         display_name,
@@ -526,6 +580,7 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
         discriminant_offset,
         is_group,
         methods,
+        const_value,
     })
 }
 
@@ -625,6 +680,69 @@ fn read_default(
         // the ordinal is the enumerant's position, which is what the wire carries.
         15 => Default::Enum(value.get_u16(1)),
         _ => Default::Unsupported,
+    })
+}
+
+/// Reads a `Value` union as a constant.
+///
+/// The `Value` layout is shared with field defaults: the discriminant sits in data
+/// slot 0 and scalars in slot 1, while text/data live in pointer slot 0. Constants
+/// add list/struct/enum values, which need a payload message to resolve; those are
+/// reported as `Unsupported` rather than silently read as zero.
+fn read_const_value(
+    value: &capnp::message::StructReader<'_, '_>,
+    budget: &mut Budget,
+) -> Result<ConstValue> {
+    Ok(match value.get_u16(0) {
+        0 => ConstValue::Void,
+        1 => ConstValue::Bool(value.get_u8(2) & 1 != 0),
+        2 => ConstValue::Int(i64::from(value.get_u8(2).cast_signed())),
+        3 => ConstValue::Int(i64::from(value.get_u16(1).cast_signed())),
+        4 => ConstValue::Int(i64::from(value.get_u32(1).cast_signed())),
+        5 => ConstValue::Int(value.get_u64(1).cast_signed()),
+        6 => ConstValue::UInt(u64::from(value.get_u8(2))),
+        7 => ConstValue::UInt(u64::from(value.get_u16(1))),
+        8 => ConstValue::UInt(u64::from(value.get_u32(1))),
+        9 => ConstValue::UInt(value.get_u64(1)),
+        10 => ConstValue::Float(f64::from(value.get_f32(1))),
+        11 => ConstValue::Float(value.get_f64(1)),
+        12 => ConstValue::Text(value.get_text(0, budget)?.to_vec()),
+        13 => ConstValue::Data(value.get_data(0, budget)?.to_vec()),
+        14 => {
+            // `Value.list` is an `AnyList` in pointer slot 0. Copy the object it
+            // names into a fresh message whose root is the list, so the generated
+            // code can hand out a `Reader` over just those bytes.
+            let Some(coords) = value.get_any_pointer(0)? else {
+                return Ok(ConstValue::List(Vec::new()));
+            };
+            let b = capnp::message::Builder::new_default();
+            capnp::message::copy::copy_object_as_root(
+                &b,
+                value.message(),
+                coords.0,
+                coords.1,
+                budget,
+            )?;
+            ConstValue::List(b.to_bytes()?)
+        }
+        15 => ConstValue::Enum(value.get_u16(1)),
+        16 => {
+            // `Value.struct` is an `AnyStruct` in pointer slot 0.
+            let Some(coords) = value.get_any_pointer(0)? else {
+                return Ok(ConstValue::Struct(Vec::new()));
+            };
+            let b = capnp::message::Builder::new_default();
+            capnp::message::copy::copy_object_as_root(
+                &b,
+                value.message(),
+                coords.0,
+                coords.1,
+                budget,
+            )?;
+            ConstValue::Struct(b.to_bytes()?)
+        }
+        // interface (17) and anyPointer (18) have no copyable message shape.
+        _ => ConstValue::Unsupported,
     })
 }
 
