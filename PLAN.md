@@ -1777,6 +1777,42 @@ Ready」。这一类要人工判，逐个看库内 async 方法：
 **扫描还确认**：全仓库再没有 `#[allow(unused_async)]` 或
 `#[allow(unused_async_trait_impl)]` 残留。
 
+### 11.6.25 `TaskTable::spawn` 曾同时持有两把锁
+
+我之前的回答是「`handle` 不会因为同步锁长时间阻塞线程」，检查时却发现
+`TaskTable::spawn` 里两把锁是**嵌套持有**的：
+
+```rust
+let mut running = self.running.lock()?;     // guard 活到函数结束
+running.insert(question, handle.abort_handle());
+let mut started = self.started.lock()?;     // 同一作用域内，第二把
+```
+
+`MutexGuard` 没有 `#[may_dangle]`，所以 NLL 不会把 `running` 的 drop 提前到
+`insert` 之后——两把锁确实同时被持有。
+
+目前**不会死锁**，因为 `started` 只在这两处使用，没有反向加锁的地方。但这靠的是
+「恰好只有一个其它调用点」这个偶然事实，而不是结构保证：下一个给 `started` 加锁并
+同时去拿 `running` 的代码就会死锁。
+
+修法：`started` 改成 `AtomicU64`。
+
+- 它是纯单调计数器，没有「需与其他状态一起读」的不变量，锁不提供任何保证；
+- `spawn` 里显式加一对花括号让 `running` 的 guard 结束，同时不再有第二把锁；
+- `started()` 从 `Result`-ish 的 `map_or(0, ...)` 变成直接 `load`，不再把 poison
+  伪装成「0 个任务」。
+
+顺带补了 `the_started_count_is_monotonic`——之前 `started()` 完全没有测试覆盖，一个
+「清零」或「只统计存活」的实现都会通过。
+
+**关于「同步锁会不会阻塞 tokio 线程」的完整回答**（这一轮才查清）：
+
+- 有竞争时 `std::sync::Mutex::lock()` 会 park 线程，这是真阻塞，理论上违反 tokio 约定；
+- 但本项目的 36 处加锁，临界区全是 `BTreeMap`/`Vec` 的一次操作，几十到几百纳秒，
+  **没有任何一处在持锁期间 `.await`、做 I/O 或长循环**；
+- 竞争者都是同进程内的短临界区，所以 park 的上限是「另一个线程那几十纳秒」；
+- 真正长时间占用 tokio 线程的是 `handle` 里的帧拷贝（128 MB → 24 ms），已在上一轮记录。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是

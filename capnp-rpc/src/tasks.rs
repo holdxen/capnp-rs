@@ -18,6 +18,7 @@
 //! only cancellation mechanism Rust has, and abort does exactly that.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use capnp::error::{Error, Result};
@@ -42,8 +43,11 @@ pub struct TaskTable {
     /// keeping only the `JoinHandle` would mean awaiting it, which a caller of `handle`
     /// cannot do.
     running: Arc<Mutex<HashMap<u32, tokio::task::AbortHandle>>>,
-    /// How many tasks have ever been started, for observability.
-    started: Arc<Mutex<u64>>,
+    /// How many tasks have been started, for observability.
+    ///
+    /// Atomic rather than a locked counter: it only ever increases and no decision
+    /// depends on reading it alongside other state.
+    started: Arc<AtomicU64>,
 }
 
 impl core::fmt::Debug for TaskTable {
@@ -75,16 +79,20 @@ impl TaskTable {
         F: std::future::Future<Output = ()> + Send + 'static,
     {
         let handle = tokio::spawn(future);
-        let mut running = self
-            .running
-            .lock()
-            .map_err(|_| Error::BuildFailed("task table is poisoned"))?;
-        running.insert(question, handle.abort_handle());
-        let mut started = self
-            .started
-            .lock()
-            .map_err(|_| Error::BuildFailed("task counters are poisoned"))?;
-        *started = started.saturating_add(1);
+        {
+            let mut running = self
+                .running
+                .lock()
+                .map_err(|_| Error::BuildFailed("task table is poisoned"))?;
+            running.insert(question, handle.abort_handle());
+            // The guard ends here rather than at the function's end: the counter below
+            // is updated without a lock, and two locks held at once would be a
+            // lock-ordering rule waiting for the next caller to violate it.
+        }
+        // A monotonic counter with no invariant to protect together with anything else,
+        // so a lock buys nothing — and `started()` is saved from reporting a poison as
+        // a zero count.
+        self.started.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -148,7 +156,7 @@ impl TaskTable {
     /// How many tasks have been started over this table's life.
     #[must_use]
     pub fn started(&self) -> u64 {
-        self.started.lock().map_or(0, |s| *s)
+        self.started.load(Ordering::Relaxed)
     }
 }
 
@@ -205,6 +213,30 @@ mod tests {
             !table.cancel(3).unwrap(),
             "nothing to abort the second time"
         );
+    }
+
+    /// The counter records every spawn, and survives the task finishing.
+    ///
+    /// `len()` reports what is running; `started()` reports how much work the connection
+    /// has done. A version that decremented, or that only counted live tasks, would make
+    /// observability measure the wrong thing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_started_count_is_monotonic() {
+        let table = TaskTable::new();
+        assert_eq!(table.started(), 0, "a fresh table has started nothing");
+
+        table.spawn(1, async {}).unwrap();
+        table.spawn(2, async {}).unwrap();
+        assert_eq!(table.started(), 2);
+
+        table.finished(1).unwrap();
+        table.finished(2).unwrap();
+        assert_eq!(
+            table.started(),
+            2,
+            "clearing entries must not reduce the started count"
+        );
+        assert_eq!(table.len(), 0, "while nothing is running");
     }
 
     #[test]
