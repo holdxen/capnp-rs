@@ -718,6 +718,340 @@ impl<'a> DynamicStruct<'a> {
     }
 }
 
+/// A struct being written through its schema.
+///
+/// The mirror of [`DynamicStruct`]: a generated accessor knows its field offsets because
+/// they are compiled in, and this applies the same offsets from data instead. Both
+/// follow the `value XOR default` rule and both select a union member before writing it.
+#[derive(Clone, Copy)]
+pub struct DynamicStructBuilder<'a, A: crate::message::Allocator = crate::message::HeapAllocator> {
+    builder: crate::message::StructBuilder<'a, A>,
+    schema: &'static StructSchema,
+}
+
+impl<A: crate::message::Allocator> std::fmt::Debug for DynamicStructBuilder<'_, A> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DynamicStructBuilder")
+            .field("schema", &self.schema.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
+    /// Wraps a struct handle with a schema.
+    #[must_use]
+    pub fn new(builder: crate::message::StructBuilder<'a, A>, schema: &'static StructSchema) -> Self {
+        Self { builder, schema }
+    }
+
+    /// The schema backing this view.
+    #[must_use]
+    pub fn schema(&self) -> &'static StructSchema {
+        self.schema
+    }
+
+    /// The underlying handle, for reads through the generated-style accessors.
+    #[must_use]
+    pub fn builder(&self) -> crate::message::StructBuilder<'a, A> {
+        self.builder
+    }
+
+    /// Which union member is selected, if this struct has a union.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the discriminant slot is outside the data section.
+    pub fn which(&self) -> Result<Option<u16>> {
+        let Some(offset) = self.schema.discriminant_offset else {
+            return Ok(None);
+        };
+        Ok(Some(self.builder.get_u16(offset as usize)?))
+    }
+
+    /// Writes `value` to the field called `name`.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the name is not in the schema, or when `value`'s
+    ///   variant does not match the field's type.
+    /// - [`Error::OutOfBounds`] when the field's slot is outside its section.
+    pub fn set(&self, name: &str, value: &Value<'_>) -> Result<()> {
+        let field = self
+            .schema
+            .field(name)
+            .ok_or(Error::BuildFailed("no such field in the schema"))?;
+        self.set_field(field, value)
+    }
+
+    /// Writes `value` to `field`.
+    ///
+    /// ## Union members are selected first
+    ///
+    /// A union member's write has to set the discriminant before the value, or the reader
+    /// sees a different member than the one written. The check happens here rather than
+    /// in the caller because this is where the schema and the handle meet.
+    ///
+    /// # Errors
+    /// [`Error::BuildFailed`] when `value`'s variant does not match the field's type.
+    pub fn set_field(&self, field: &'static Field, value: &Value<'_>) -> Result<()> {
+        if let Some(discriminant) = field.discriminant {
+            let offset = self
+                .schema
+                .discriminant_offset
+                .ok_or(Error::BuildFailed("schema has a union field but no discriminant"))?;
+            self.builder.set_u16(offset as usize, discriminant)?;
+        }
+
+        let offset = usize::try_from(field.offset).map_err(|_| Error::OutOfBounds)?;
+        let bits = field.default;
+        match (&field.ty, value) {
+            (Type::Void, Value::Void) => Ok(()),
+            // A bool's default is a bit, so the mask is `true` when the default bit is set.
+            (Type::Bool, Value::Bool(v)) => {
+                let default = matches!(bits, FieldDefault::Bits(b) if b != 0);
+                self.builder.set_bool_field_mask(offset, *v, default)
+            }
+            (Type::UInt(8), Value::UInt(v)) => self.builder.set_u8_masked(
+                offset,
+                u8::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit UInt8"))?,
+                u8::try_from(bits.bits()).unwrap_or(u8::MAX),
+            ),
+            (Type::UInt(16), Value::UInt(v)) => self.builder.set_u16_masked(
+                offset,
+                u16::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit UInt16"))?,
+                u16::try_from(bits.bits()).unwrap_or(u16::MAX),
+            ),
+            (Type::UInt(32), Value::UInt(v)) => self.builder.set_u32_masked(
+                offset,
+                u32::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit UInt32"))?,
+                u32::try_from(bits.bits()).unwrap_or(u32::MAX),
+            ),
+            (Type::UInt(_), Value::UInt(v)) => self.builder.set_u64_masked(offset, *v, bits.bits()),
+            // A signed field stores its unsigned bit pattern, so the mask applies at that
+            // width and the conversion happens on the way in.
+            // A signed value's wire form is its two's-complement bit pattern at the
+            // field's own width, so the narrowing happens before the mask. Each width
+            // needs its own arm: a `u64` write into a 32-bit slot would land past the
+            // field and clobber its neighbour.
+            (Type::Int(8), Value::Int(v)) => {
+                let narrowed =
+                    i8::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit Int8"))?;
+                self.builder.set_u8_masked(
+                    offset,
+                    narrowed.cast_unsigned(),
+                    u8::try_from(bits.bits()).unwrap_or(u8::MAX),
+                )
+            }
+            (Type::Int(16), Value::Int(v)) => {
+                let narrowed =
+                    i16::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit Int16"))?;
+                self.builder.set_u16_masked(
+                    offset,
+                    narrowed.cast_unsigned(),
+                    u16::try_from(bits.bits()).unwrap_or(u16::MAX),
+                )
+            }
+            (Type::Int(32), Value::Int(v)) => {
+                let narrowed =
+                    i32::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit Int32"))?;
+                self.builder.set_u32_masked(
+                    offset,
+                    narrowed.cast_unsigned(),
+                    u32::try_from(bits.bits()).unwrap_or(u32::MAX),
+                )
+            }
+            (Type::Int(_), Value::Int(v)) => {
+                self.builder.set_u64_masked(offset, (*v).cast_unsigned(), bits.bits())
+            }
+            (Type::Float(32), Value::Float(v)) => {
+                // A 32-bit field takes the value narrowed; the loss is the caller's
+                // choice, the same as passing an `f64` to a generated `set_f32`.
+                #[allow(clippy::cast_possible_truncation)]
+                let narrowed = *v as f32;
+                self.builder.set_f32_masked(
+                    offset,
+                    narrowed,
+                    u32::try_from(bits.bits()).unwrap_or(u32::MAX),
+                )
+            }
+            (Type::Float(_), Value::Float(v)) => self.builder.set_f64_masked(offset, *v, bits.bits()),
+            (Type::Text, Value::Text(bytes)) => {
+                // Written as an empty string when the bytes are empty: a null pointer
+                // would read back as the *default*, which is a different value.
+                self.builder.set_text(
+                    offset,
+                    core::str::from_utf8(bytes).map_err(|_| Error::BuildFailed("text is not UTF-8"))?,
+                )
+            }
+            (Type::Data, Value::Data(bytes)) => self.builder.set_data(offset, bytes),
+            (Type::Struct(_) | Type::Group(_), Value::Struct(inner)) => {
+                write_struct_into(&self.builder, offset, inner, field.ty)
+            }
+            (Type::Interface, Value::Capability(index)) => {
+                self.builder.set_capability(offset, *index)
+            }
+            // A list needs its element count before the elements, and the source may be
+            // any length, so it is a copy rather than a reference.
+            (Type::List(element), Value::List(source)) => {
+                copy_list_into(&self.builder, offset, element, source)
+            }
+            _ => Err(Error::BuildFailed("value does not match the field's type")),
+        }
+    }
+}
+
+/// Copies a dynamic struct into a freshly initialized field.
+///
+/// A struct field is inline storage, not a pointer, so "setting" one means allocating it
+/// at the field's shape and writing every field — there is no way to point at another
+/// message's struct.
+fn write_struct_into<A: crate::message::Allocator + Copy>(
+    parent: &crate::message::StructBuilder<'_, A>,
+    offset: usize,
+    source: &DynamicStruct<'_>,
+    ty: Type,
+) -> Result<()> {
+    // A group shares the parent's storage rather than owning an inline body, so it is
+    // written field by field through the same handle.
+    let target_schema = match ty {
+        Type::Group(schema) => {
+            let view = DynamicStructBuilder::new(*parent, schema);
+            for field in schema.fields {
+                if field.discriminant.is_some() && source.which().ok() != Some(field.discriminant) {
+                    continue;
+                }
+                view.set_field(field, &source.get_field(field)?)?;
+            }
+            return Ok(());
+        }
+        Type::Struct(schema) => schema,
+        _ => return Err(Error::NotAStruct),
+    };
+    let data_words = target_schema.data_words;
+    let pointer_count = target_schema.pointer_count;
+    let child = parent.init_struct(offset, data_words, pointer_count)?;
+    copy_struct_body_fields(&child, source, target_schema)
+}
+
+/// Writes every field of `source` into `child`, which must have `schema`'s shape.
+fn copy_struct_body_fields<A: crate::message::Allocator + Copy>(
+    child: &crate::message::StructBuilder<'_, A>,
+    source: &DynamicStruct<'_>,
+    schema: &'static StructSchema,
+) -> Result<()> {
+    let target = DynamicStructBuilder::new(*child, schema);
+    for field in schema.fields {
+        if field.discriminant.is_some() && source.which().ok() != Some(field.discriminant) {
+            continue;
+        }
+        let value = source.get_field(field)?;
+        target.set_field(field, &value)?;
+    }
+    Ok(())
+}
+
+/// Copies a dynamic list into a freshly allocated field.
+///
+/// The destination is allocated at the source's length and element size, then each
+/// element is written. A list cannot be shared between messages: its elements are
+/// pointers into the source, which mean nothing in the destination.
+fn copy_list_into<A: crate::message::Allocator + Copy>(
+    parent: &crate::message::StructBuilder<'_, A>,
+    offset: usize,
+    element: &'static Type,
+    source: &ListValue<'_>,
+) -> Result<()> {
+    let count = source.len();
+    match element {
+        // A pointer-element list has one slot per element, and each is filled afterwards.
+        Type::Struct(schema) => {
+            let list = parent.init_struct_list(offset, count, schema.data_words, schema.pointer_count)?;
+            let target_schema = schema;
+            for index in 0..count {
+                let value = source.get(index, &mut Budget::new(usize::MAX))?;
+                let Value::Struct(inner) = value else {
+                    return Err(Error::NotAStruct);
+                };
+                let child = parent.get_struct_element(list, index)?;
+                copy_struct_body_fields(&child, &inner, target_schema)?;
+            }
+            Ok(())
+        }
+        Type::Text => {
+            let list = parent.init_list(offset, crate::wire::ElementSize::Pointer, count)?;
+            for index in 0..count {
+                let value = source.get(index, &mut Budget::new(usize::MAX))?;
+                let Value::Text(bytes) = value else {
+                    return Err(Error::NotAText);
+                };
+                parent.set_pointer_list_text(
+                    list,
+                    index,
+                    core::str::from_utf8(bytes)
+                        .map_err(|_| Error::BuildFailed("text is not UTF-8"))?,
+                )?;
+            }
+            Ok(())
+        }
+        Type::Data => {
+            let list = parent.init_list(offset, crate::wire::ElementSize::Pointer, count)?;
+            for index in 0..count {
+                let value = source.get(index, &mut Budget::new(usize::MAX))?;
+                let Value::Data(bytes) = value else {
+                    return Err(Error::NotAList);
+                };
+                parent.set_pointer_list_data(list, index, bytes)?;
+            }
+            Ok(())
+        }
+        Type::Interface => {
+            let list = parent.init_list(offset, crate::wire::ElementSize::Pointer, count)?;
+            for index in 0..count {
+                let value = source.get(index, &mut Budget::new(usize::MAX))?;
+                let Value::Capability(index_value) = value else {
+                    return Err(Error::NotACapability);
+                };
+                parent.set_pointer_list_capability(list, index, index_value)?;
+            }
+            Ok(())
+        }
+        // A primitive element has a wire width the setter can write directly.
+        _ => {
+            let size = element.element_size();
+            let list = parent.init_list(offset, size, count)?;
+            for index in 0..count {
+                let value = source.get(index, &mut Budget::new(usize::MAX))?;
+                let bytes = primitive_bytes(&value)?;
+                parent.set_primitive_list_element(list, index, &bytes)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// A scalar [`Value`] as the little-endian bytes a primitive element writer takes.
+fn primitive_bytes(value: &Value<'_>) -> Result<[u8; 8]> {
+    let mut out = [0u8; 8];
+    let width = match value {
+        Value::Bool(v) => {
+            out[0] = u8::from(*v);
+            1
+        }
+        Value::UInt(v) => {
+            out[..8].copy_from_slice(&v.to_le_bytes());
+            8
+        }
+        Value::Int(v) => {
+            out[..8].copy_from_slice(&v.to_le_bytes());
+            8
+        }
+        Value::Float(v) => {
+            out[..8].copy_from_slice(&v.to_le_bytes());
+            8
+        }
+        _ => return Err(Error::NotAList),
+    };
+    out[..width].try_into().map_err(|_| Error::OutOfBounds)
+}
+
 /// Reads the root of `reader` through `schema`.
 ///
 /// # Errors

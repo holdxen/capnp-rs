@@ -23,9 +23,17 @@
 `ListValue` 能读每一类元素（struct / text / data / enum / bool / float / 整数 /
 capability / 嵌套列表），`Debug` 打印字段，`no_std` 下也可用。
 
-**动态写完全没有。** 没有 `DynamicStruct::Builder`、没有 `set` / `init`、没有
-`Value` 的 builder 变体。§7 的步骤 7（约 400 行）从未开始，而这份文档的 §0「结论先行」
-写的是「完整版本约 1400 行（读写）」，实际交付的是约 700 行的读侧。
+**动态写已实现**（`DynamicStructBuilder`）：`set` / `set_field`，按名字或按字段，
+标量 / 文本 / data / struct / group / capability / list 全部覆盖。
+
+不做的两项，各有原因：
+
+- **`init`**（先分配、后填）：生成代码需要它，动态写的典型用法是一次性 `set`。需要分开
+  两次时才值得加。
+- **`adopt` / `disown`**（免拷贝搬运）：依赖 `Orphan`，即 arena 支持「无主对象」。
+
+写侧的正确性用**字节对照**验证：同一组字段由动态路径和生成 setter 各写一次，
+`to_bytes()` 必须逐字节相同。
 
 动态写需要的机制和读对称：按 `Field.ty` 分派到 `set_u16_masked` / `set_text` /
 `init_struct` / `init_list`，加上 union 判别式选择。**没做的原因是需求**：写侧的价值在于

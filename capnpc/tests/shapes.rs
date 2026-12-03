@@ -737,6 +737,99 @@ mod tests {
         assert_eq!(second_row.element_count, 0, "the empty nested list survived");
     }
 
+    /// A dynamic write produces the same bytes the generated setters do.
+    ///
+    /// That is the property the read side already has and the write side has to match:
+    /// a field written by name must land where the schema says, with the same
+    /// `value XOR default` encoding and the same union selection. Comparing the bytes
+    /// against the generated builder is what makes the claim checkable — comparing the
+    /// decoded values would also pass if both were wrong in the same way.
+    #[test]
+    fn a_dynamic_write_matches_the_generated_setters() {
+        use ::capnp::schema::{DynamicStructBuilder, Value};
+
+        // Written through the generated setters, for reference bytes.
+        let reference = Builder::new_default();
+        let root = reference.init_root_struct(6, 15).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+        shapes.set_u8_field(42).unwrap();
+        shapes.set_i32_field(-7).unwrap();
+        shapes.set_u16_default(1200).unwrap();
+        shapes.set_f64_field(2.5).unwrap();
+        shapes.set_target(0).unwrap();
+        shapes.set_kind_default(
+            super::shapes_capnp::shapes::kind::Kind::First,
+        ).unwrap();
+        let expected = reference.to_bytes().unwrap();
+
+        // The same fields, written by name and index through the schema.
+        let dynamic_message = Builder::new_default();
+        let root = dynamic_message.init_root_struct(6, 15).unwrap();
+        let dynamic = DynamicStructBuilder::new(
+            root,
+            &super::shapes_capnp::shapes::SHAPES_SCHEMA,
+        );
+        dynamic.set("u8Field", &Value::UInt(42)).unwrap();
+        dynamic.set("i32Field", &Value::Int(-7)).unwrap();
+        dynamic.set("u16Default", &Value::UInt(1200)).unwrap();
+        dynamic.set("f64Field", &Value::Float(2.5)).unwrap();
+        dynamic.set("target", &Value::Capability(0)).unwrap();
+        // `kindDefault` declares `second`, so writing `first` (code 0) stores 1.
+        dynamic.set("kindDefault", &Value::UInt(0)).unwrap();
+        let actual = dynamic_message.to_bytes().unwrap();
+
+        assert_eq!(
+            actual, expected,
+            "the dynamic write must produce the generated write's bytes"
+        );
+    }
+
+    /// A dynamic write selects the union member it writes.
+    ///
+    /// Union members share storage, so a write that skipped the discriminant would leave
+    /// the previous member selected and the value attributed to it.
+    #[test]
+    fn a_dynamic_write_selects_its_union_member() {
+        use ::capnp::schema::{DynamicStructBuilder, Type, Value};
+
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(6, 15).unwrap();
+        let shapes =
+            DynamicStructBuilder::new(root, &super::shapes_capnp::shapes::SHAPES_SCHEMA);
+
+        // `choice` is a group: its members share the parent's storage, so this wraps the
+        // same handle with the group's own schema.
+        let choice_schema = match shapes
+            .schema()
+            .field("choice")
+            .expect("the schema declares choice")
+            .ty
+        {
+            Type::Group(schema) => schema,
+            other => panic!("choice must be a group, got {other:?}"),
+        };
+        let choice = DynamicStructBuilder::new(shapes.builder(), choice_schema);
+        choice.set("flag", &Value::Bool(false)).unwrap();
+        assert_eq!(
+            choice.which().unwrap(),
+            Some(1),
+            "writing the member must select it"
+        );
+
+        let bytes = builder.to_bytes().unwrap();
+        let (reader, mut budget) = read(&bytes);
+        let dynamic = ::capnp::schema::read_root(
+            &reader,
+            &super::shapes_capnp::shapes::SHAPES_SCHEMA,
+            &mut budget,
+        )
+        .expect("the root reads");
+        let Value::Struct(read_back) = dynamic.get("choice").expect("the group reads") else {
+            panic!("a group reads as a struct view");
+        };
+        assert_eq!(read_back.which().unwrap(), Some(1), "flag is member 1");
+    }
+
     /// A dynamic read reaches every element kind the schema can declare.
     ///
     /// The list path dispatches on the element type, so each kind is a separate arm and
