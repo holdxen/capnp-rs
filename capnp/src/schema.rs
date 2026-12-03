@@ -1037,6 +1037,7 @@ fn copy_list_into<A: crate::message::Allocator + Copy>(
 }
 
 /// A scalar [`Value`] as the little-endian bytes a primitive element writer takes.
+#[cfg(feature = "alloc")]
 fn primitive_bytes(value: &Value<'_>) -> Result<[u8; 8]> {
     let mut out = [0u8; 8];
     let width = match value {
