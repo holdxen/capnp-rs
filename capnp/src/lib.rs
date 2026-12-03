@@ -41,9 +41,10 @@
 //! ## Design contract (enforced by the workspace lints)
 //!
 //! * `unsafe_code = "forbid"` — no raw pointers, no transmutes, no pointer arithmetic.
-//! * No locks (`Mutex`, `RwLock`) anywhere.
-//! * No atomics anywhere. Sharing a message across threads is achieved by making
-//!   the message type immutable-by-construction and `Send + Sync` via auto traits.
+//! * No locks (`Mutex`, `RwLock`) in this crate, and no atomics in this crate.
+//!   Sharing a message across threads is achieved by making the message type
+//!   immutable-by-construction and `Send + Sync` via auto traits. The RPC crate is
+//!   the one layer that may synchronize; this contract is about the message layer.
 //! * All message locations are *indexes* (`(segment_id, word_index)`), never addresses.
 
 #![forbid(unsafe_code)]

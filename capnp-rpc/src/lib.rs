@@ -53,9 +53,11 @@
 //! ## Where the locks live (decision D8)
 //!
 //! Capabilities are shared, reference-counted handles. That is a semantic requirement,
-//! not an implementation detail, so this crate uses `Arc` and synchronization freely —
-//! including one `AtomicBool` per parked call in [`tasks`], because a waker may be
-//! invoked from whichever thread owns the event source.
+//! not an implementation detail, so this crate uses `Arc` and synchronization freely:
+//! `std::sync::Mutex` guards the question/answer/export tables, the outbound frame
+//! queue and the pending-reply map (which is also where a parked call's waker lives,
+//! because a waker may be invoked from whichever thread owns the event source), and
+//! [`TaskTable`](tasks::TaskTable) keeps one `AtomicU64` for the started-task count.
 //!
 //! What it must not do is push any of that into `capnp`: reading or writing a field
 //! there never takes a lock, holds no atomics and contains no `unsafe`. The boundary is

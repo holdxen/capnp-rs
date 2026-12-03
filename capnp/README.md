@@ -1,7 +1,8 @@
 # capnp
 
-Runtime library for Cap'n Proto messages, written in 100% safe Rust with no locks
-and no atomics.
+Runtime library for Cap'n Proto messages, written in 100% safe Rust. No locks and
+no atomics appear in this crate; the rule covers the message layer, not the RPC
+layer, where shared capabilities force synchronization.
 
 The traversal budget is owned by the caller (`&mut Budget`), so `message::Reader`
 and its struct handles are `Send + Sync` through auto traits.

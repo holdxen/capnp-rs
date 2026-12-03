@@ -32,8 +32,13 @@ WirePointer`. That has three consequences this project wants to remove:
    upstream; it was removed because a feature that changes nothing is a claim that
    something was verified when it was not.
 
-This rewrite targets **100% safe Rust, no locks, no atomics**, and `Send + Sync`
-reader types — enforced at the workspace level so it cannot regress silently.
+This rewrite targets **100% safe Rust**, **no locks or atomics in the message
+layer** (`capnp`, `capnpc`, `capnp-futures`), and `Send + Sync` reader types.
+`capnp-rpc` is the one deliberate exception: shared capabilities are
+reference-counted handles, so it uses `Arc` plus `Mutex`/atomics (decision D8).
+`unsafe` is rejected by a workspace lint; locks and atomics are rejected in
+`capnp/src` by the CI `safety-contract` job, so the hottest crate cannot regress
+silently.
 
 ## Design contract
 
@@ -43,16 +48,37 @@ unsafe_code = "forbid"
 ```
 
 * No raw pointers, no transmutes, no pointer arithmetic anywhere.
-* No `Mutex`/`RwLock`.
-* No atomics.
+* No `Mutex`/`RwLock` and no atomics in `capnp`, `capnpc`, or `capnp-futures`.
+  `capnp-rpc` may use them; see [Where the locks live](#where-the-locks-live).
 * Message locations are **indexes** — `(segment_id, word_index)` — never addresses.
 * The traversal budget is a plain `usize` **owned by the caller**, passed as
   `&mut Budget`. It is never stored in the message, so `Reader` has zero interior
   mutability and is `Send + Sync` via auto traits.
 
-The last point is the crux. Both upstream variants keep the traversal limit inside the
-shared object, which forces either `!Sync` or an atomic. Moving it out is what makes
-lock-free + atomic-free + `Sync` possible simultaneously.
+The last point is the crux for the message layer. Both upstream variants keep the
+traversal limit inside the shared object, which forces either `!Sync` or an atomic.
+Moving it out is what makes lock-free + atomic-free + `Sync` possible simultaneously
+for reads.
+
+### Where the locks live
+
+The no-lock rule is a statement about the hot path, not about every crate:
+
+| crate | locks / atomics | why |
+|---|---|---|
+| `capnp` | none in our code | reading or writing a field is the hot path |
+| `capnpc` | none | build-time tool, no concurrency |
+| `capnp-futures` | none in our code | async I/O has no shared state to guard (D7) |
+| `capnp-rpc` | **yes** | capabilities are `Arc`-shared handles; `std::sync::Mutex` guards the question/answer/export tables, the outbound queue and the pending-reply map, plus one `AtomicU64` in the task table |
+
+"No in our code" means exactly that: dependencies such as `Arc` and channels
+synchronize internally, which no crate can avoid. What the rule forbids is *our*
+critical sections in the message layer.
+
+RPC critical sections are pure in-memory map/vector updates and never hold a guard
+across an `.await`; that rule is what justifies `std::sync::Mutex` over
+`tokio::sync::Mutex` (PLAN.md §11.10.1). The constraint is that none of this
+machinery may leak downward into `capnp`, where a field read always takes no lock.
 
 ### The cost
 
@@ -81,8 +107,9 @@ impose one.
   code. Keep one tiny `unsafe` boundary for that, or drop the API.
 * **The RPC layer cannot be lock-free and `Send`.** Capabilities are shared
   reference-counted handles; upstream uses `Rc<RefCell<_>>` and `spawn_local`,
-  accepting `!Send`. The alternative is `Arc` + synchronisation. Pick one before
-  implementing `capnp-rpc`.
+  accepting `!Send`. The alternative is `Arc` + synchronisation. **Resolved:** this
+  rewrite picked `Arc` + `std::sync::Mutex`, keeping `capnp-rpc` thread-safe at the
+  cost of locks confined to that crate (D8, and the table above).
 
 ## Benchmark found during prototyping
 
