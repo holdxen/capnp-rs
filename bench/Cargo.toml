@@ -10,8 +10,11 @@ capnp-rs = { package = "capnp", path = "../capnp" }
 capnp-rpc = { path = "../capnp-rpc" }
 tokio = { workspace = true, features = ["net", "io-util", "time", "rt-multi-thread", "macros", "sync"] }
 
-# Upstream, for comparison only.
-capnp-upstream = { package = "capnp", path = "/Users/zhouguiqing/Documents/Code/Rust/capnproto-rust/capnp" }
+# Upstream, for comparison only. Pinned to a tag, not a branch: an unpinned
+# comparison would silently start measuring a moving target. The tag resolves
+# to 0e3c8cc9aba8b43619caf0a8f05d934bfde78794; bump it deliberately, and record
+# the new commit here when you do.
+capnp-upstream = { package = "capnp", git = "https://github.com/capnproto/capnproto-rust.git", tag = "capnp-v0.28.3" }
 
 [lints]
 workspace = true
