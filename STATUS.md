@@ -20,7 +20,7 @@
 | packed 编解码 | `capnp::serialize_packed` | 与 `capnp convert` 逐字节双向对照 |
 | 深拷贝 | `capnp::message::copy` | 跨段 / double-far 列表 |
 | 规范化检查 | `capnp::wire::canonical` | 6 条规则各一测试 |
-| 反射（按字段名/索引动态读） | `capnp::schema` | 动态与静态在每类字段上一致 |
+| 反射：按字段名/索引**动态读** | `capnp::schema` | 动态与静态在每类字段上一致；23 条 shapes 端到端 |
 
 ### 代码生成
 
@@ -82,6 +82,14 @@ SturdyRef, ProvisionId, RecipientId, ThirdPartyCapId, JoinResult
 
 `schema::Default` 报 `Unsupported`，生成器拒绝而非写零。文本与 data 的默认值**已支持**
 （`FieldDefault::Bytes`）。
+
+### 反射的动态**写**
+
+`capnp::schema` 只有读：`read_root` → `DynamicStruct::get` → `Value`。没有
+`DynamicStruct::Builder`、`set` / `init`，也没有 `Value` 的 builder 变体。
+
+写侧的价值在于「按名字构造消息」，而生成代码已提供类型安全的构造；Cap'n Proto 的动态写
+主要用于 schema 未知的工具，那正是本项目排除的范围（见上一节）。**未实现，非缺陷。**
 
 ### flow control
 

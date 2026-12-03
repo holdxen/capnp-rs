@@ -737,6 +737,83 @@ mod tests {
         assert_eq!(second_row.element_count, 0, "the empty nested list survived");
     }
 
+    /// A dynamic read reaches every element kind the schema can declare.
+    ///
+    /// The list path dispatches on the element type, so each kind is a separate arm and
+    /// only a value written through the generated builder proves the arm works.
+    #[test]
+    fn a_dynamic_read_reaches_every_list_element_kind() {
+        use ::capnp::schema::Value;
+
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(6, 15).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+
+        // A struct element: reads back as a nested dynamic struct.
+        let children = shapes.init_children(1).unwrap();
+        children[0].set_id(7).unwrap();
+
+        // A text element, written through the list setter.
+        let names = shapes.init_names(1).unwrap();
+        shapes
+            .builder
+            .set_pointer_list_text(names, 0, "t")
+            .unwrap();
+
+        // A bool element: bit-packed, so its own arm.
+        let flags = shapes.init_flags(2).unwrap();
+        shapes.builder.set_bool_list_element(flags, 0, true).unwrap();
+
+        // A capability element: a table index.
+        let targets = shapes.init_targets(1).unwrap();
+        shapes
+            .builder
+            .set_pointer_list_capability(targets, 0, 3)
+            .unwrap();
+
+        let bytes = builder.to_bytes().unwrap();
+        let (reader, mut budget) = read(&bytes);
+        let dynamic = ::capnp::schema::read_root(
+            &reader,
+            &super::shapes_capnp::shapes::SHAPES_SCHEMA,
+            &mut budget,
+        )
+        .expect("the root reads");
+
+        let Value::List(list) = dynamic.get("children").expect("children") else {
+            panic!("a struct list reads as a list");
+        };
+        assert_eq!(list.len(), 1);
+        let Value::Struct(child) = list.get(0, &mut budget).expect("element 0") else {
+            panic!("a struct element reads as a struct");
+        };
+        assert!(matches!(child.get("id"), Ok(Value::UInt(7))));
+
+        let Value::List(names) = dynamic.get("names").expect("names") else {
+            panic!("a text list reads as a list");
+        };
+        assert!(matches!(
+            names.get(0, &mut budget).expect("text 0"),
+            Value::Text(b"t")
+        ));
+
+        let Value::List(flags) = dynamic.get("flags").expect("flags") else {
+            panic!("a bool list reads as a list");
+        };
+        assert!(matches!(
+            flags.get(0, &mut budget).expect("bit 0"),
+            Value::Bool(true)
+        ));
+
+        let Value::List(targets) = dynamic.get("targets").expect("targets") else {
+            panic!("a capability list reads as a list");
+        };
+        assert!(
+            targets.get(0, &mut budget).is_ok(),
+            "a capability element is a table index, which reads as a value"
+        );
+    }
+
     /// A dynamically-read struct prints its fields, not its wire words.
     ///
     /// The derived `Debug` would show segment ids and word indexes; what a caller

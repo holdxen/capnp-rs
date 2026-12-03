@@ -16,7 +16,21 @@
 进表 —— 表是 `'static` 数据，装不下一条消息，但装得下字面量。动态读取在指针为空时返回它，
 与生成代码的 `b"unset"` 行为一致。
 
-至此 **dynamic 与 static 在每一类字段上都一致**，包括默认值、union 与指针默认值。
+### 读完整，写没有
+
+`dynamic` 的**读**能力是完整的：`read_root` → `DynamicStruct::get` / `get_at` /
+`get_field` → `Value`，覆盖 `Type` 的每一个变体（17 个 `read_element` 分支），
+`ListValue` 能读每一类元素（struct / text / data / enum / bool / float / 整数 /
+capability / 嵌套列表），`Debug` 打印字段，`no_std` 下也可用。
+
+**动态写完全没有。** 没有 `DynamicStruct::Builder`、没有 `set` / `init`、没有
+`Value` 的 builder 变体。§7 的步骤 7（约 400 行）从未开始，而这份文档的 §0「结论先行」
+写的是「完整版本约 1400 行（读写）」，实际交付的是约 700 行的读侧。
+
+动态写需要的机制和读对称：按 `Field.ty` 分派到 `set_u16_masked` / `set_text` /
+`init_struct` / `init_list`，加上 union 判别式选择。**没做的原因是需求**：写侧的价值在于
+「按名字构造消息」，而生成代码已经提供了类型安全的构造，`Cap'n Proto` 的动态写主要用于
+schema 未知的工具（那正是本方案排除的 §6）。
 
 ## 0. 结论先行
 
@@ -25,7 +39,7 @@
 | 我们能实现吗 | 能 |
 | 需要先改什么 | `capnp::schema::Field` 缺 `default` 字段，必须补 |
 | 最小可用版本多大 | 约 700 行（只读，不含 Builder） |
-| 完整版本多大 | 约 1400 行（读写，含 List/Struct 递归） |
+| 完整版本多大 | 约 1400 行（读写，含 List/Struct 递归）；**实际交付约 700 行，只有读** |
 | 要运行时加载陌生 `.capnp` 吗 | 这不是本方案的范围，见 §6 |
 
 ## 1. 目标与非目标
