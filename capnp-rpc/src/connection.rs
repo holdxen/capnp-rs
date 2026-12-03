@@ -603,20 +603,35 @@ impl Connection {
         Ok((id, bytes))
     }
 
-    /// Handles one inbound frame, returning the frames to send in reply.
+    /// Handles one inbound frame, returning the frames *this frame* produced.
+    ///
+    /// ## What the return value does and does not contain
+    ///
+    /// A `Call` produces nothing here: it is dispatched as a task, and that task's
+    /// `Return` reaches the peer through [`Self::next_outbound`] instead. Everything in
+    /// this return value is what must be written before the next inbound frame is
+    /// processed — a `Return`'s `Finish`, a bootstrap reply, a disembargo echo — so that
+    /// a same-process peer sees its answer immediately.
+    ///
+    /// ## Why this is not `async`
+    ///
+    /// It contains no `await`: every table operation is a short critical section and
+    /// every reply is built synchronously. An `async` signature would make the future
+    /// complete on its first poll, so a caller's `.await` buys nothing — and it invites
+    /// a reader to assume a suspension point exists. The transport calls it from inside
+    /// a `select!` arm, where an immediately-ready future and a synchronous call behave
+    /// identically.
+    ///
+    /// If a future protocol feature needs to wait here (a third-party handshake, say),
+    /// the signature and its callers have to change together — which is the honest
+    /// signal that the cost is real.
     ///
     /// # Errors
     /// - Propagates decode errors for a malformed frame.
     /// - [`Error::BuildFailed`] when the frame violates the protocol: a return for an
     ///   unknown question, a call on an open answer id, a release of an unknown
     ///   export, or a dispatch that cannot be answered.
-    #[allow(
-        clippy::unused_async,
-        clippy::unused_async_trait_impl,
-        reason = "async is the contract: a caller drives this with `.await`, and the body \
-                  is free to grow an await without a signature change"
-    )]
-    pub async fn handle(&self, bytes: &[u8]) -> Result<Vec<Arc<Vec<u8>>>> {
+    pub fn handle(&self, bytes: &[u8]) -> Result<Vec<Arc<Vec<u8>>>> {
         let frame = wire::Frame::parse(Arc::new(bytes.to_vec()))?;
         let inbound = loop_::receive(&frame, bytes)?;
         let mut out = Vec::new();
@@ -1651,7 +1666,7 @@ mod tests {
         // Client asks.
         let (question_id, request) = client.start_bootstrap().unwrap();
         // Server answers: this opens an answer and exports the capability.
-        let replies = server.handle(&request).await.unwrap();
+        let replies = server.handle(&request).unwrap();
         assert_eq!(replies.len(), 1, "one return");
         assert_eq!(
             server.exports.len().unwrap(),
@@ -1660,7 +1675,7 @@ mod tests {
         );
 
         // Client receives the return.
-        let replies = client.handle(&replies[0]).await.unwrap();
+        let replies = client.handle(&replies[0]).unwrap();
         assert_eq!(replies.len(), 1, "one finish");
         assert_eq!(
             wire::Frame::parse(replies[0].clone()).unwrap().kind(),
@@ -1673,7 +1688,7 @@ mod tests {
 
         // Server receives the finish, which drops its answer and the export.
         assert_eq!(
-            server.handle(&replies[0]).await.unwrap(),
+            server.handle(&replies[0]).unwrap(),
             Vec::<Arc<Vec<u8>>>::new()
         );
         assert!(server.answers.is_empty().unwrap(), "answer released");
@@ -1686,7 +1701,7 @@ mod tests {
         let client = Connection::new(None);
         let (_id, request) = client.start_bootstrap().unwrap();
 
-        let replies = server.handle(&request).await.unwrap();
+        let replies = server.handle(&request).unwrap();
         let ret = wire::Frame::parse(replies[0].clone()).unwrap();
         assert_eq!(ret.kind(), MessageKind::Return);
 
@@ -1712,18 +1727,18 @@ mod tests {
         let server = Connection::new(Some(Arc::new(Refuser)));
         let client = Connection::new(None);
         let (_id, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).await.unwrap();
-        let _ = client.handle(&replies[0]).await.unwrap();
+        let replies = server.handle(&request).unwrap();
+        let _ = client.handle(&replies[0]).unwrap();
 
         assert_eq!(server.exports.len().unwrap(), 1);
         let release = wire::release_frame(0, 1).unwrap();
         assert_eq!(
-            server.handle(&release).await.unwrap(),
+            server.handle(&release).unwrap(),
             Vec::<Arc<Vec<u8>>>::new()
         );
         assert!(server.exports.is_empty().unwrap(), "export is gone");
         // Releasing again is a violation, not a silent no-op.
-        assert!(server.handle(&release).await.is_err());
+        assert!(server.handle(&release).is_err());
     }
 
     /// A `Finish` for an unknown answer is ignorable: the peer may not have seen the
@@ -1733,7 +1748,7 @@ mod tests {
         let connection = Connection::new(None);
         let finish = wire::finish_frame(42).unwrap();
         assert_eq!(
-            connection.handle(&finish).await.unwrap(),
+            connection.handle(&finish).unwrap(),
             Vec::<Arc<Vec<u8>>>::new()
         );
     }
@@ -1750,7 +1765,7 @@ mod tests {
     async fn a_disembargo_is_answered_with_a_matching_receiver_loopback() {
         let connection = Connection::new(None);
         let request = wire::disembargo_sender_frame(Some(4), None, 21).unwrap();
-        let replies = connection.handle(&request).await.unwrap();
+        let replies = connection.handle(&request).unwrap();
         assert_eq!(replies.len(), 1, "the echo is the only thing to send");
 
         let reader = capnp::message::Reader::new(&replies[0]).unwrap();
@@ -1777,12 +1792,12 @@ mod tests {
         let server = Connection::new(Some(Arc::new(Refuser)));
         let client = Connection::new(None);
         let (_id, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).await.unwrap();
-        let _ = client.handle(&replies[0]).await.unwrap();
+        let replies = server.handle(&request).unwrap();
+        let _ = client.handle(&replies[0]).unwrap();
 
         // A call addressed to export 0.
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        server.handle(&call).await.unwrap();
+        server.handle(&call).unwrap();
         let replies = [next_outbound_within(&server, "the call was answered").await];
         assert_eq!(replies.len(), 1);
 
@@ -1844,11 +1859,11 @@ mod tests {
         let client = Connection::new(None);
 
         let (_id, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).await.unwrap();
-        let _ = client.handle(&replies[0]).await.unwrap();
+        let replies = server.handle(&request).unwrap();
+        let _ = client.handle(&replies[0]).unwrap();
 
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        server.handle(&call).await.unwrap();
+        server.handle(&call).unwrap();
         let replies = [next_outbound_within(&server, "the call was answered").await];
         assert_eq!(replies.len(), 1);
 
@@ -1887,7 +1902,7 @@ mod tests {
 
         // The bootstrap question: the server answers and records the export.
         let (bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let _ = server.handle(&request).await.unwrap();
+        let _ = server.handle(&request).unwrap();
         assert_eq!(
             server
                 .answers
@@ -1901,7 +1916,7 @@ mod tests {
 
         // A call addressed to the bootstrap answer, empty transform: the level-0 form.
         let call = wire::promised_answer_call_frame(1, bootstrap_question, 0).unwrap();
-        server.handle(&call).await.unwrap();
+        server.handle(&call).unwrap();
         let replies = [next_outbound_within(&server, "the call was answered").await];
         assert_eq!(replies.len(), 1);
 
@@ -1942,7 +1957,7 @@ mod tests {
         let call = wire::promised_answer_call_frame(1, 8, 0).unwrap();
         // Nothing is sent: the call waits for the answer.
         assert_eq!(
-            server.handle(&call).await.unwrap(),
+            server.handle(&call).unwrap(),
             Vec::<Arc<Vec<u8>>>::new()
         );
         assert_eq!(
@@ -1989,7 +2004,7 @@ mod tests {
 
         // Send the bootstrap request but do not process the return yet.
         let (bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).await.unwrap();
+        let replies = server.handle(&request).unwrap();
         assert_eq!(replies.len(), 1);
 
         // Separate scenario: a call addressed to a question the server has opened but
@@ -1997,7 +2012,7 @@ mod tests {
         server.answers.open(20).unwrap();
         let call = wire::promised_answer_call_frame(21, 20, 0).unwrap();
         assert_eq!(
-            server.handle(&call).await.unwrap(),
+            server.handle(&call).unwrap(),
             Vec::<Arc<Vec<u8>>>::new()
         );
 
@@ -2030,7 +2045,7 @@ mod tests {
         for question in [10, 11] {
             let call = wire::promised_answer_call_frame(question, 3, 0).unwrap();
             assert_eq!(
-                server.handle(&call).await.unwrap(),
+                server.handle(&call).unwrap(),
                 Vec::<Arc<Vec<u8>>>::new()
             );
         }
@@ -2102,22 +2117,22 @@ mod tests {
 
         // Obtain the capability that returns a struct.
         let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).await.unwrap();
-        let _ = client.handle(&replies[0]).await.unwrap();
+        let replies = server.handle(&request).unwrap();
+        let _ = client.handle(&replies[0]).unwrap();
 
         // Call it: the result is a struct whose slot 0 is a capability. The return is
         // *not* fed to the client: the client never asked this question (the frame was
         // built directly), and the server must retain the result regardless -- which
         // is exactly the window a pipelined call arrives in.
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        server.handle(&call).await.unwrap();
+        server.handle(&call).unwrap();
         // The first call's own reply is queued; taking it now keeps the transform's
         // answer from being confused with it.
         let _first = next_outbound_within(&server, "the first call answered").await;
 
         // Now address the nested capability directly, by transform.
         let call = wire::promised_call_frame(2, 1, 0, 0).unwrap();
-        server.handle(&call).await.unwrap();
+        server.handle(&call).unwrap();
         let replies = [next_outbound_within(&server, "the call was answered").await];
         assert_eq!(replies.len(), 1);
 
@@ -2159,7 +2174,7 @@ mod tests {
             )
             .unwrap();
         let call = wire::promised_call_frame(1, 9, 0, 0).unwrap();
-        let error = server.handle(&call).await.unwrap_err();
+        let error = server.handle(&call).unwrap_err();
         assert!(
             error.to_string().contains("no capability") || error.to_string().contains("capability"),
             "expected a refusal, got {error}"
@@ -2176,13 +2191,13 @@ mod tests {
         let server = Connection::new(Some(Arc::new(Nester)));
         let client = Connection::new(None);
         let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).await.unwrap();
-        let _ = client.handle(&replies[0]).await.unwrap();
+        let replies = server.handle(&request).unwrap();
+        let _ = client.handle(&replies[0]).unwrap();
         // bootstrap export + the one the result carries
         assert_eq!(server.exports.len().unwrap(), 1, "bootstrap only so far");
 
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        let _ = server.handle(&call).await.unwrap();
+        let _ = server.handle(&call).unwrap();
         assert_eq!(
             server.exports.len().unwrap(),
             2,
@@ -2190,7 +2205,7 @@ mod tests {
         );
 
         let finish = wire::finish_frame(1).unwrap();
-        let _ = server.handle(&finish).await.unwrap();
+        let _ = server.handle(&finish).unwrap();
         assert_eq!(
             server.exports.len().unwrap(),
             1,
@@ -2216,7 +2231,7 @@ mod tests {
             )
             .unwrap();
         let finish = wire::finish_with(2, false).unwrap();
-        let _ = server.handle(&finish).await.unwrap();
+        let _ = server.handle(&finish).unwrap();
         assert_eq!(
             server.exports.len().unwrap(),
             0,
@@ -2230,17 +2245,17 @@ mod tests {
         let server = Connection::new(Some(Arc::new(Answerer { value: 1 })));
         let client = Connection::new(None);
         let (bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).await.unwrap();
+        let replies = server.handle(&request).unwrap();
 
         // Take a promise on the answer.
         let call = wire::promised_answer_call_frame(1, bootstrap_question, 0).unwrap();
-        let _ = server.handle(&call).await.unwrap();
+        let _ = server.handle(&call).unwrap();
         assert_eq!(server.pipeline.len().unwrap(), 1);
 
         // The client finishes the bootstrap question.
-        let _ = client.handle(&replies[0]).await.unwrap();
+        let _ = client.handle(&replies[0]).unwrap();
         let finish = wire::finish_frame(bootstrap_question).unwrap();
-        let _ = server.handle(&finish).await.unwrap();
+        let _ = server.handle(&finish).unwrap();
         assert!(
             server.pipeline.is_empty().unwrap(),
             "the finish cleared the promise record"
@@ -2290,11 +2305,11 @@ mod tests {
 
         // Ask the bootstrap capability for its sub-capability.
         let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).await.unwrap();
-        let _ = client.handle(&replies[0]).await.unwrap();
+        let replies = server.handle(&request).unwrap();
+        let _ = client.handle(&replies[0]).unwrap();
 
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
-        server.handle(&call).await.unwrap();
+        server.handle(&call).unwrap();
         let replies = [next_outbound_within(&server, "the call was answered").await];
         assert_eq!(
             server.exports.len().unwrap(),
@@ -2327,7 +2342,7 @@ mod tests {
 
         // And the caller can call it.
         let call = wire::call_frame(2, export_id, 0, 0).unwrap();
-        server.handle(&call).await.unwrap();
+        server.handle(&call).unwrap();
         let replies = [next_outbound_within(&server, "the call was answered").await];
         let frame = wire::Frame::parse(replies[0].clone()).unwrap();
         let reader = frame.reader().unwrap();
@@ -2419,13 +2434,13 @@ mod tests {
         let client = Connection::new(None);
 
         let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).await.unwrap();
-        let _ = client.handle(&replies[0]).await.unwrap();
+        let replies = server.handle(&request).unwrap();
+        let _ = client.handle(&replies[0]).unwrap();
 
         // The call cannot answer immediately, so nothing is sent.
         let call = wire::call_frame(1, 0, 0, 0).unwrap();
         assert_eq!(
-            server.handle(&call).await.unwrap(),
+            server.handle(&call).unwrap(),
             Vec::<Arc<Vec<u8>>>::new(),
             "a waiting call produces no reply yet"
         );
@@ -2458,7 +2473,7 @@ mod tests {
     async fn abort_is_an_error() {
         let connection = Connection::new(None);
         let abort = wire::abort_frame("peer is going away").unwrap();
-        assert!(connection.handle(&abort).await.is_err());
+        assert!(connection.handle(&abort).is_err());
     }
 
     /// An unsupported message is echoed, so the peer can unblock its question instead
@@ -2469,7 +2484,7 @@ mod tests {
         // `Provide` is still unsupported, so it is the message this test can use to
         // check the echo.
         let provide = wire::encode_kind(MessageKind::Provide, 1).unwrap();
-        let replies = connection.handle(&provide).await.unwrap();
+        let replies = connection.handle(&provide).unwrap();
         assert_eq!(replies.len(), 1);
         assert_eq!(
             wire::Frame::parse(replies[0].clone()).unwrap().kind(),
@@ -2482,7 +2497,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn malformed_frame_touches_no_table() {
         let connection = Connection::new(Some(Arc::new(Refuser)));
-        assert!(connection.handle(&[0u8; 3]).await.is_err());
+        assert!(connection.handle(&[0u8; 3]).is_err());
         assert!(connection.answers.is_empty().unwrap());
         assert!(connection.exports.is_empty().unwrap());
     }
@@ -2541,13 +2556,13 @@ mod tests {
         // The server has to export its capability before the client may call it; the
         // `importedCap` in the call names a slot in the *server's* export table.
         let (_bootstrap_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).await.unwrap();
+        let replies = server.handle(&request).unwrap();
         // The client's `Finish` closes the answer on the server, freeing question id 0
         // for the call below. Without this the ids collide, which the answer table
         // reports as a reused id.
-        let finishes = client.handle(&replies[0]).await.unwrap();
+        let finishes = client.handle(&replies[0]).unwrap();
         for finish in &finishes {
-            server.handle(finish).await.unwrap();
+            server.handle(finish).unwrap();
         }
 
         // The client implements the callback locally, so it exports it.
@@ -2572,7 +2587,7 @@ mod tests {
             .unwrap();
         assert_eq!(frames.len(), 1, "one call frame");
 
-        server.handle(&frames[0]).await.unwrap();
+        server.handle(&frames[0]).unwrap();
 
         let (description, id) = seen
             .lock()
@@ -2795,10 +2810,10 @@ mod tests {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0x1234 })));
         // The call names export 0, so the server has to have exported something.
         let request = wire::encode_kind(MessageKind::Bootstrap, 1).unwrap();
-        let _ = server.handle(&request).await.expect("bootstrap");
+        let _ = server.handle(&request).expect("bootstrap");
 
         let call = wire::call_frame_holding_results(1, 0, 0, 0).unwrap();
-        server.handle(&call).await.expect("the call dispatches");
+        server.handle(&call).expect("the call dispatches");
 
         // Nothing may come out: the answer exists but the caller asked it to stay.
         assert!(
@@ -2827,13 +2842,12 @@ mod tests {
     async fn a_take_from_other_question_moves_the_held_result() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0xbeef })));
         let request = wire::encode_kind(MessageKind::Bootstrap, 1).unwrap();
-        let _ = server.handle(&request).await.expect("bootstrap");
+        let _ = server.handle(&request).expect("bootstrap");
 
         // The forwarded call: question 1, results held here.
         let call = wire::call_frame_holding_results(1, 0, 0, 0).unwrap();
         server
             .handle(&call)
-            .await
             .expect("the forwarded call dispatches");
         // The forwarding call itself, question 2, which names answer 1.
         let forwarded = wire::take_from_other_question_return(2, 1).unwrap();
@@ -2884,13 +2898,12 @@ mod tests {
             waker: waker.clone(),
         })));
         let request = wire::encode_kind(MessageKind::Bootstrap, 1).unwrap();
-        let _ = server.handle(&request).await.expect("bootstrap");
+        let _ = server.handle(&request).expect("bootstrap");
 
         // The forwarded call parks on the slow capability; no result exists yet.
         let call = wire::call_frame_holding_results(1, 0, 0, 0).unwrap();
         server
             .handle(&call)
-            .await
             .expect("the forwarded call dispatches");
         assert!(
             server.answers.get(1).unwrap().unwrap().result().is_none(),
@@ -2945,10 +2958,10 @@ mod tests {
         // allocates the question the client's own `handle` needs in order to match the
         // return to it.
         let (_question, request) = client.start_bootstrap().unwrap();
-        let replies = server.handle(&request).await.unwrap();
-        let finishes = client.handle(&replies[0]).await.unwrap();
+        let replies = server.handle(&request).unwrap();
+        let finishes = client.handle(&replies[0]).unwrap();
         for finish in &finishes {
-            server.handle(finish).await.unwrap();
+            server.handle(finish).unwrap();
         }
 
         // The client holds a promise that the server will resolve to export 0.
@@ -2958,26 +2971,24 @@ mod tests {
         // not know — the failure is the honest one a promise would give a level-0 peer.
         let frames = promise.call(0, 0, &params_message()).unwrap();
         assert!(
-            server.handle(&frames[0]).await.is_err(),
+            server.handle(&frames[0]).is_err(),
             "an unresolved promise names no real export"
         );
 
         // The `Resolve` names the object it became.
         let resolve = wire::resolve_to_export(7, 0).unwrap();
-        client.handle(&resolve).await.expect("the resolve applies");
+        client.handle(&resolve).expect("the resolve applies");
 
         // Now the same `Cap` addresses export 0 and the call succeeds.
         let frames = promise.call(0, 0, &params_message()).unwrap();
         server
             .handle(&frames[0])
-            .await
             .expect("the call reaches the export");
         let reply = next_outbound_within(&server, "the call was answered").await;
         // The client records the return so its question table closes; without this a
         // later call would be told the answer id is unknown.
         let _ = client
             .handle(&reply)
-            .await
             .expect("the client reads its return");
         let reader = capnp::message::Reader::new(&reply).unwrap();
         let mut budget = Budget::new(256);
@@ -3000,7 +3011,6 @@ mod tests {
         let resolve = wire::resolve_to_exception(9, "the object went away").unwrap();
         connection
             .handle(&resolve)
-            .await
             .expect("the resolve applies");
 
         let broken = connection.capability(9);

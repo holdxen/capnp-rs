@@ -42,7 +42,7 @@ async fn main() -> Result<()> {
 
     let reply = transport.read_frame().await?.ok_or(Error::Truncated)?;
     // The connection records the return and produces the `Finish` the server expects.
-    for finish in transport.connection().handle(&reply).await? {
+    for finish in transport.connection().handle(&reply)? {
         transport.write_frame(&finish).await?;
     }
     let export_id = bootstrap_export(&reply)?;
@@ -69,7 +69,7 @@ async fn main() -> Result<()> {
     }
 
     let reply = transport.read_frame().await?.ok_or(Error::Truncated)?;
-    for finish in transport.connection().handle(&reply).await? {
+    for finish in transport.connection().handle(&reply)? {
         transport.write_frame(&finish).await?;
     }
 

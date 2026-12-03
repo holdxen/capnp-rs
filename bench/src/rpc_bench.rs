@@ -118,7 +118,7 @@ async fn bench_local(iters: usize) -> Duration {
     let (_, request) = client.connection().start_bootstrap().unwrap();
     client.write_frame(&request).await.unwrap();
     let reply = client.read_frame().await.unwrap().expect("the bootstrap");
-    for finish in client.connection().handle(&reply).await.unwrap() {
+    for finish in client.connection().handle(&reply).unwrap() {
         client.write_frame(&finish).await.unwrap();
     }
 
@@ -131,7 +131,7 @@ async fn bench_local(iters: usize) -> Duration {
             client.write_frame(&frame).await.unwrap();
         }
         let reply = client.read_frame().await.unwrap().expect("the answer");
-        for finish in client.connection().handle(&reply).await.unwrap() {
+        for finish in client.connection().handle(&reply).unwrap() {
             client.write_frame(&finish).await.unwrap();
         }
     }
@@ -186,7 +186,7 @@ async fn bench_roundtrip(iters: usize) -> Duration {
     let (_, request) = client.connection().start_bootstrap().unwrap();
     client.write_frame(&request).await.unwrap();
     let reply = client.read_frame().await.unwrap().expect("the bootstrap");
-    let finishes = client.connection().handle(&reply).await.unwrap();
+    let finishes = client.connection().handle(&reply).unwrap();
     for finish in &finishes {
         client.write_frame(finish).await.unwrap();
     }
@@ -200,7 +200,7 @@ async fn bench_roundtrip(iters: usize) -> Duration {
             client.write_frame(&frame).await.unwrap();
         }
         let reply = client.read_frame().await.unwrap().expect("the answer");
-        for finish in client.connection().handle(&reply).await.unwrap() {
+        for finish in client.connection().handle(&reply).unwrap() {
             client.write_frame(&finish).await.unwrap();
         }
     }

@@ -1721,6 +1721,29 @@ capability 元素）。再补一份手写布局的测试，如果布局算错，
 `Other = 3`、list 的 `size | count << 3`），每一条我都错过至少一次。需要手写布局时，
 先用一个临时 example 打印解码结果，再写测试——或者干脆从已验证的布局复制。
 
+### 11.6.23 把 `Connection::handle` 改回同步
+
+`handle` 的签名是 `async`，但函数体没有一个 `.await`，代码里还挂着一条
+`#[allow(clippy::unused_async, ...)]`，理由写的是「async 是契约：调用方用 `.await`
+驱动，函数体以后可以随时长出 await」。
+
+那个理由不成立：前半句是循环论证（调用方 `.await` 是因为签名是 async），后半句是
+「以后可能变」——这恰好是变异测试十轮里从未兑现的那种预期。
+
+具体判断：
+
+- `handle` 在 `tcp.rs` 的 `select!` **分支体内部**被调用，是顺序执行；即使它是
+  async，future 也在第一次 poll 就 Ready，`select!` 得不到任何挂起点。
+- 它返回「这一帧**同步产生的**回复」，其余（`Call` 派生的任务）走 `next_outbound`。
+  同步语义本来就是它的实际行为。
+
+改为 `pub fn handle(...)` 后：删除那条 `allow`、删除 71 处 `.await`（连接内部 64 处、
+tcp 4 处、bench 4 处、examples 5 处），并重写文档说明返回值只含「该帧同步产生的部分」，
+以及为什么不是 async。测试 423 个全过，examples 与 bench 都仍正常。
+
+**顺带**：`handle` 原来的文档说「returning the frames to send in reply」，读起来像全部
+回复；实际只包含同步部分。这次一并改准确了。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是

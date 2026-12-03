@@ -144,7 +144,6 @@ async fn a_greeter_calls_the_callback_it_was_given() {
     let (_, request) = client.start_bootstrap().expect("bootstrap");
     let replies = server
         .handle(&request)
-        .await
         .expect("server answers bootstrap");
     assert_eq!(replies.len(), 1, "one bootstrap return");
     // The export id the *server* assigned; the client's own export table is a
@@ -152,12 +151,10 @@ async fn a_greeter_calls_the_callback_it_was_given() {
     let server_export = bootstrap_export(&replies[0]);
     let finishes = client
         .handle(&replies[0])
-        .await
         .expect("client reads return");
     assert_eq!(finishes.len(), 1, "one finish");
     server
         .handle(&finishes[0])
-        .await
         .expect("server reads finish");
 
     // Build `greet`'s params with the callback at table index 0.
@@ -186,7 +183,6 @@ async fn a_greeter_calls_the_callback_it_was_given() {
     // channel rather than from `handle`.
     let during = server
         .handle(&frames[0])
-        .await
         .expect("server handles greet");
     assert!(
         during.is_empty(),
@@ -203,7 +199,7 @@ async fn a_greeter_calls_the_callback_it_was_given() {
     );
 
     // The client answers it: that is its own export, so it dispatches locally.
-    let ping_replies = client.handle(&outgoing).await.expect("client answers ping");
+    let ping_replies = client.handle(&outgoing).expect("client answers ping");
     // The callback runs in its own task. Waiting on the reply it produces is both
     // more immediate than yielding and proof that the task ran at all.
     let pong = tokio::time::timeout(std::time::Duration::from_secs(5), client.next_outbound())
@@ -223,7 +219,6 @@ async fn a_greeter_calls_the_callback_it_was_given() {
     let _ = ping_replies;
     server
         .handle(&pong)
-        .await
         .expect("server reads ping's return");
     let greet_reply =
         tokio::time::timeout(std::time::Duration::from_secs(5), server.next_outbound())
@@ -295,7 +290,7 @@ async fn many_calls_keep_one_connection_moving() {
         .expect("the bootstrap reply arrives within the timeout")
         .unwrap()
         .expect("the bootstrap");
-    for finish in client.connection().handle(&reply).await.unwrap() {
+    for finish in client.connection().handle(&reply).unwrap() {
         client.write_frame(&finish).await.unwrap();
     }
 
@@ -318,7 +313,7 @@ async fn many_calls_keep_one_connection_moving() {
             .expect("the server answered");
         // The client records the return and produces the `Finish` that closes the
         // server's answer; without it the next call would collide with the id.
-        for finish in client.connection().handle(&reply).await.unwrap() {
+        for finish in client.connection().handle(&reply).unwrap() {
             client.write_frame(&finish).await.unwrap();
         }
         answered += 1;

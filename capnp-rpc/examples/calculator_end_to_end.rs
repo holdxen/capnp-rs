@@ -146,7 +146,7 @@ async fn main() -> Result<()> {
     let (_question, request) = client.connection().start_bootstrap()?;
     client.write_frame(&request).await?;
     let reply = client.read_frame().await?.ok_or(Error::Truncated)?;
-    for finish in client.connection().handle(&reply).await? {
+    for finish in client.connection().handle(&reply)? {
         client.write_frame(&finish).await?;
     }
     let calculator_export = export_of(&reply)?;
@@ -189,7 +189,7 @@ async fn main() -> Result<()> {
     // The server dispatched the second call only after the result existed, which is
     // what this example checks.
     let reply = client.read_frame().await?.ok_or(Error::Truncated)?;
-    for finish in client.connection().handle(&reply).await? {
+    for finish in client.connection().handle(&reply)? {
         client.write_frame(&finish).await?;
     }
     // The results are decoded through the generated shape, and the capability the
@@ -203,7 +203,7 @@ async fn main() -> Result<()> {
     let value_export = index_from_table(&reply)?;
 
     let read_reply = client.read_frame().await?.ok_or(Error::Truncated)?;
-    for finish in client.connection().handle(&read_reply).await? {
+    for finish in client.connection().handle(&read_reply)? {
         client.write_frame(&finish).await?;
     }
     // The reader borrows the closure's own `ret`, so the value is extracted inside it:

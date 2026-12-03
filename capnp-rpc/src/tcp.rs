@@ -227,7 +227,10 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> Transport<S> {
                 frame = self.read_frame() => {
                     match frame? {
                         Some(bytes) => {
-                            for reply in connection.handle(&bytes).await? {
+                            // Synchronous by design: `handle` produces this frame's
+                            // replies without waiting, so the writes below happen
+                            // before the next read.
+                            for reply in connection.handle(&bytes)? {
                                 self.write_frame(&reply).await?;
                             }
 
@@ -437,7 +440,7 @@ mod in_memory {
                 .kind(),
             wire::MessageKind::Return
         );
-        let finishes = client.connection().handle(&reply).await.unwrap();
+        let finishes = client.connection().handle(&reply).unwrap();
         for finish in &finishes {
             client.write_frame(finish).await.unwrap();
         }
@@ -622,7 +625,7 @@ mod end_to_end {
         assert_eq!(frame.kind(), crate::wire::MessageKind::Return);
 
         // The client's own connection accepts the return and produces its `Finish`.
-        let finishes = client.connection().handle(&reply).await.unwrap();
+        let finishes = client.connection().handle(&reply).unwrap();
         assert_eq!(finishes.len(), 1, "one finish");
         client.write_frame(&finishes[0]).await.unwrap();
 
@@ -666,7 +669,7 @@ mod end_to_end {
         let (_, request) = client.connection().start_bootstrap().unwrap();
         client.write_frame(&request).await.unwrap();
         let reply = client.read_frame().await.unwrap().expect("the return");
-        for finish in client.connection().handle(&reply).await.unwrap() {
+        for finish in client.connection().handle(&reply).unwrap() {
             client.write_frame(&finish).await.unwrap();
         }
 
@@ -690,7 +693,7 @@ mod end_to_end {
                     .unwrap_or_else(|_| panic!("answer {index} arrived"))
                     .expect("the read succeeded")
                     .expect("the server answered");
-            for finish in client.connection().handle(&reply).await.unwrap() {
+            for finish in client.connection().handle(&reply).unwrap() {
                 client.write_frame(&finish).await.unwrap();
             }
         }
