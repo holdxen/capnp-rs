@@ -292,12 +292,31 @@ impl<'a> ListValue<'a> {
     }
 }
 
+/// Without `alloc` there is no heap to format text into, so the handle reports what it
+/// is rather than its contents.
+#[cfg(not(feature = "alloc"))]
+impl core::fmt::Debug for ListValue<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "List[{}]", self.len())
+    }
+}
+
+/// Without `alloc` there is no heap to format text into, so the handle reports what it
+/// is rather than its contents.
+#[cfg(not(feature = "alloc"))]
+impl core::fmt::Debug for DynamicStruct<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.schema.name)
+    }
+}
+
 /// Prints the elements, not the wire shape.
 ///
 /// Elements are read with an unlimited budget: `fmt` cannot take one, and the caller
 /// already chose how much to trust the message by constructing the reader.
-impl std::fmt::Debug for ListValue<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+#[cfg(feature = "alloc")]
+impl core::fmt::Debug for ListValue<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut seq = f.debug_list();
         for index in 0..self.len() {
             let mut budget = Budget::new(usize::MAX);
@@ -420,14 +439,16 @@ pub struct DynamicStruct<'a> {
     schema: &'static StructSchema,
 }
 
+#[cfg(feature = "alloc")]
 /// Prints the struct as the fields it holds, not the words it occupies.
 ///
 /// A derived `Debug` would show segment ids and word indexes, which say nothing about
 /// the message's content — the one thing a caller looking at a dynamic value wants.
 /// Fields whose read fails print the error rather than being skipped: a value that
 /// could not be produced is information, and `fmt` has no way to report it otherwise.
-impl std::fmt::Debug for DynamicStruct<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+#[cfg(feature = "alloc")]
+impl core::fmt::Debug for DynamicStruct<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut map = f.debug_map();
         for field in self.schema.fields {
             // A union's inactive members have no value; printing them would show
@@ -450,9 +471,12 @@ impl std::fmt::Debug for DynamicStruct<'_> {
 
 /// A newtype whose `Debug` is the same as its inner [`Value`]'s.
 ///
+/// Only exists for the `alloc`-gated `Debug` impls below.
+///
 /// `Value` derives `Debug`, which prints the *shape* (`UInt(64)`). Inside a struct's
 /// map the value is already labelled by its field name, so the variant name is noise:
 /// `UInt(7)` reads as `7`.
+#[cfg(feature = "alloc")]
 struct Printable<'a>(Value<'a>);
 
 /// A field name printed without the quotes `debug_map` would add.
@@ -460,23 +484,28 @@ struct Printable<'a>(Value<'a>);
 /// A map key is normally a string, so `Debug` for `str` quotes it. Field names are
 /// identifiers, not data: `"u8Field": 42` reads as a dict with a string key, which is
 /// not what a Cap'n Proto struct is.
+#[cfg(feature = "alloc")]
 struct FieldName<'a>(&'a str);
 
-impl std::fmt::Debug for FieldName<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+#[cfg(feature = "alloc")]
+impl core::fmt::Debug for FieldName<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.0)
     }
 }
 
-impl std::fmt::Debug for Printable<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+#[cfg(feature = "alloc")]
+impl core::fmt::Debug for Printable<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match &self.0 {
             Value::Void => f.write_str("void"),
             Value::Bool(b) => write!(f, "{b}"),
             Value::UInt(v) => write!(f, "{v}"),
             Value::Int(v) => write!(f, "{v}"),
             Value::Float(v) => write!(f, "{v}"),
-            Value::Text(bytes) => write!(f, "{:?}", String::from_utf8_lossy(bytes)),
+            Value::Text(bytes) => {
+                write!(f, "{:?}", alloc::string::String::from_utf8_lossy(bytes))
+            }
             Value::Data(bytes) => write!(f, "{bytes:?}"),
             Value::Struct(s) => write!(f, "{s:?}"),
             Value::List(l) => write!(f, "{l:?}"),

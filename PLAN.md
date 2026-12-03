@@ -1914,6 +1914,37 @@ enum 的 ordinal、bool、以及 text/data 的指针默认值。
 
 `dataDefault = "\x01\x02"` 也验证了：`FieldDefault::Bytes(&[1, 2])`。
 
+### 11.6.30 反射在 `no_std` 下曾无法编译
+
+上一轮我提出一个疑点：反射的 `Debug` 用了 `String::from_utf8_lossy`，在 `no_alloc`
+下可能不可用。查证后发现比这更基本——**整个 `schema` 模块在 `no_std` 下编译失败**：
+
+```rust
+impl std::fmt::Debug for DynamicStruct<'_>   // `std` 在 no_std crate 里不存在
+```
+
+而 `nostd` 测试 crate 从未碰过 `schema`（它只测消息与 packed 往返），所以这个问题从
+反射加入以来一直没暴露。
+
+**修法**：
+
+1. `std::fmt` → `core::fmt`（`core` 在两种模式下都存在，`std::fmt` 只是它的 re-export）。
+2. 反射的可读 `Debug` 需要堆（文本要经过 lossy UTF-8 转成 `String`），所以那部分门控在
+   `feature = "alloc"`；无 `alloc` 时给出极简实现（`List[n]` 与 schema 名），而不是让类型
+   失去 `Debug`——`Value` 派生 `Debug` 需要它们。
+3. `Text` 分支的 `String` 改用完整路径 `alloc::string::String`，避免模块级导入在无 `alloc`
+   时解析失败。
+
+**新增测试**：`nostd` crate 加了 `dynamic_read_works_without_std`，它读一个带默认值
+（`Bits(1000)`）的字段，所以同时验证「无 std 下反射可用」与「掩码在无 std 下正确」。
+
+三种 feature 组合都验证：`default`、`--no-default-features`、`--no-default-features
+--features alloc`。
+
+**一个过程记录**：我写 `#[cfg]` 时把 `feature = "alloc"` 加到了一个 `not(feature = "alloc")`
+的注释块前，两个条件互斥，整个 impl 被静默排除。编译错误指向的是 `Value` 的 derive
+（`ListValue` 没有 `Debug`），离真正的位置有 50 行。**互斥的 cfg 不会报错，只会让代码消失。**
+
 ### 11.6.28 过时的生成代码，以及一次查错仓库
 
 重新生成 checked-in 的 `rpc_capnp.rs`（它比生成器落后好几代修复）暴露了一个真缺陷，也
