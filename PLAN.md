@@ -1744,6 +1744,39 @@ tcp 4 处、bench 4 处、examples 5 处），并重写文档说明返回值只�
 **顺带**：`handle` 原来的文档说「returning the frames to send in reply」，读起来像全部
 回复；实际只包含同步部分。这次一并改准确了。
 
+### 11.6.24 把 `unused_async` 提到 `deny` 并全区扫描
+
+`Connection::handle` 那个 `#[allow(clippy::unused_async)]` 之所以能存在，是因为 lint
+只在 `warn` 级别——压一下就没了，而压制的理由可以写得听起来很合理（「async 是契约」）。
+把它提到 workspace 级 `deny`，理由写在 `Cargo.toml` 里：
+
+> 一个没有 `.await` 的 `async fn` 会误导：读签名的调用方会以为存在挂起点，而 `select!`
+> 的某个分支从「立即 Ready 的 future」得不到任何东西。留在 warn 意味着用
+> `#[allow(...)]` 加一个像样的理由就能绕过——`Connection::handle` 正是这么活下来的。
+
+**验证 lint 真的生效**：临时加一个 `pub async fn no_await_here()`，`cargo clippy` 返回
+101（deny 触发）。不是空设置。
+
+### 全区扫描结果
+
+`unused_async` 只能抓「函数体无 await」。它抓不到的是「有 await，但那个 await 立即
+Ready」。这一类要人工判，逐个看库内 async 方法：
+
+| 方法 | 结论 |
+|---|---|
+| `Registry::call` / `Client::call` | `.await` 的是 `Capability::call` 的 future，等对端回复——真挂起点 |
+| `Cap::call_with_params` | 转发给 `call_blocking`，其末尾 `WaitForReply::await` 是真挂起点 |
+| `tcp::{read_frame, write_frame, fill, run, write_to, listen}` | 全是 I/O |
+| `capnp_futures::read_message_bytes` / `read_word` | `read_exact`，I/O |
+| `serialize_packed::read_message_bytes` | 同上 |
+| `Capability::call`（trait 方法） | 手工 `Pin<Box<dyn Future>>`，不是 `async fn`——trait 对象要求，且它确实是异步契约 |
+
+**结论：`handle` 是全项目唯一一个「async 但没有挂起点」的库函数**，已在上一次提交里改
+成同步。其余都是有真实挂起条件的。
+
+**扫描还确认**：全仓库再没有 `#[allow(unused_async)]` 或
+`#[allow(unused_async_trait_impl)]` 残留。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是
