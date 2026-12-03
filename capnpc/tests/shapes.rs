@@ -1052,9 +1052,14 @@ mod tests {
         // An enum default is the enumerant's ordinal: `second` is code 1.
         assert_eq!(bits("kindDefault"), FieldDefault::Bits(1));
 
-        // A field with no declared default has none.
+        // A field with no declared default has none. `boolField` is the case this
+        // assertion was missing: the compiler emits a `defaultValue` struct for every
+        // bool field, so reading the default's *bit* at the wrong offset made both
+        // `boolField` and `boolDefaultTrue` report `Bits(1)` — a plain bool claiming a
+        // default of true, which made a written `false` read back as `true`.
         assert_eq!(bits("u8Field"), FieldDefault::Zero);
         assert_eq!(bits("kindPlain"), FieldDefault::Zero);
+        assert_eq!(bits("boolField"), FieldDefault::Zero);
         // A text or data default is embedded as its bytes: the table is `'static` data
         // and cannot hold a message, so the literal travels with the field.
         assert_eq!(

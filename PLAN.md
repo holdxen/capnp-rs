@@ -2084,6 +2084,49 @@ build failed: the write queue dropped ...
 这一轮和上一轮的差别值得记：上一轮的错误消息断言**确实**抓到了变异（因为 `if !accepted`
 是我们的代码）；这一轮的测试抓不到任何变异。两者都值得写，但性质不同，PLAN 里不该混为一谈。
 
+### 11.6.36 跨语言 demo 发现的 bool 默认值缺陷
+
+写一个 Rust↔C++ demo（Rust 客户端、C++ `EzRpcServer`、20 轮）时，第一轮就失败，而两侧
+算出的 MD5 **完全相同**。原因不在 RPC，在生成的访问器：
+
+```rust
+pub fn get_ok(self) -> bool {
+    self.reader.get_bool_field_mask(0, true)   // 默认值被当成 true
+}
+```
+
+而 C++ 对同一字段生成的是**无掩码**的 `getDataField<bool>(0)`。于是服务端写 `false`
+（`false XOR true = true`），客户端读回 `true`。
+
+**根因在 schema 解析**：编译器为**每个** bool 字段都发一个非空的 `defaultValue` 结构，
+用 `hadExplicitDefault` 区分是否声明：
+
+```
+noDefault:     defaultValue = (bool = false), hadExplicitDefault = false
+explicitTrue:  defaultValue = (bool = true),  hadExplicitDefault = true
+```
+
+`read_default` 只检查「`defaultValue` 指针是否非空」，于是两者都进入 bool 分支。而那个
+分支读的是 `get_bool_field(0)` —— **byte 0 的 bit 0，也就是判别式的最低位，恒为 1**。
+
+真正的值在 **byte 2**，与 `Int8`/`UInt8` 的默认值同一位置：
+
+```rust
+1 => {
+    let byte = value.get_u8(2);
+    Default::Bool(byte & 1 != 0)
+}
+```
+
+**现有测试为什么没抓到**：`the_schema_table_records_each_fields_default` 断言了
+`boolDefaultTrue`（`Bits(1)`，正确）和 `u8Field`、`kindPlain`（`Zero`），**唯独漏了
+`boolField`**——一个没有默认值的 bool。补上后，还原修复会让它失败，
+`left: Bits(1)`。
+
+**这个 demo 的价值正在于此**：跨语言跑通暴露了一个只在本项目测试内部自洽的缺陷。两侧都
+用我们自己的生成器时，写 `false` 读回 `true` 是一致的——只有对照 C++ 生成的访问器才能
+发现默认值不该存在。
+
 ### 11.6.28 过时的生成代码，以及一次查错仓库
 
 重新生成 checked-in 的 `rpc_capnp.rs`（它比生成器落后好几代修复）暴露了一个真缺陷，也

@@ -595,7 +595,14 @@ fn read_default(
     let value = field.get_struct(field_field::DEFAULT_VALUE, budget)?;
     Ok(match value.get_u16(0) {
         0 => Default::Zero, // void
-        1 => Default::Bool(value.get_bool_field(0)),
+        // The bool value starts where the other 8-bit defaults do: byte 2. Reading it
+        // from bit 0 of the value would read the discriminant's low bit, which is 1 for
+        // every bool default — making `false` and `true` indistinguishable, so every
+        // plain `Bool` field claimed a default of `true`.
+        1 => {
+            let byte = value.get_u8(2);
+            Default::Bool(byte & 1 != 0)
+        }
         // The discriminant occupies the low 16 bits of data slot 0, so an 8-bit default
         // sits in the next byte and a 16-bit one in the next half-word. Reading a
         // 16-bit default from slot 2 instead lands one slot too late and reports zero.
