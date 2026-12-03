@@ -3,6 +3,10 @@
 A from-scratch rewrite of [capnproto-rust](https://github.com/capnproto/capnproto-rust)
 with a stricter safety contract than upstream.
 
+**What it can and cannot do right now:** [`STATUS.md`](STATUS.md) is the one-page answer
+— capabilities, deliberate exclusions with the evidence behind each, known limits, and
+how to verify every claim. `PLAN.md` holds the design history.
+
 ## Why rewrite
 
 Upstream `capnp` is fast and battle-tested, but its read and write paths are built on
