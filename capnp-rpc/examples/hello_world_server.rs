@@ -42,7 +42,7 @@ impl hello_world_capnp::hello_world::Server for HelloWorld {
     /// capability it was handed has to await the peer's answer, which arrives on another
     /// frame. A synchronous `fn` would have to return before that answer existed.
     async fn say_hello(
-        self: Arc<Self>,
+        self: &Arc<Self>,
         params: Params,
     ) -> Result<Results> {
         // `params`' root is `SayHelloParams`, which is what the generated reader expects.

@@ -32,7 +32,7 @@ struct MyCallback {
 #[capnp_rpc::async_trait]
 impl generated::callback::Server for MyCallback {
     async fn ping(
-        self: Arc<Self>,
+        self: &Arc<Self>,
         _params: capnp_rpc::Params,
     ) -> capnp::error::Result<capnp_rpc::Results>
     {
@@ -57,7 +57,7 @@ impl generated::greeter::Server for Greeter {
     /// have to return before that frame existed — it could start the callback but never
     /// see what it said.
     async fn greet(
-        self: Arc<Self>,
+        self: &Arc<Self>,
         params: capnp_rpc::Params,
     ) -> capnp::error::Result<capnp_rpc::Results>
     {

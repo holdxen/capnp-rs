@@ -76,7 +76,7 @@ pub mod hello_world {
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
         async fn say_hello(
-            self: ::std::sync::Arc<Self>,
+            self: &::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results>;
     }
@@ -114,9 +114,8 @@ pub mod hello_world {
                 if interface_id != 0x801072b8b640fa59 && interface_id != 0 {
                     return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
                 }
-                let server = self.server.clone();
                 match method {
-                    0 => <S as Server>::say_hello(server, params).await,
+                    0 => <S as Server>::say_hello(&self.server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
         }

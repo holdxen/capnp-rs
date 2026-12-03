@@ -735,7 +735,7 @@ fn write_server(
             "        /// caller sees the message instead of waiting forever."
         );
         let _ = writeln!(out, "        async fn {name}(");
-        let _ = writeln!(out, "            self: ::std::sync::Arc<Self>,");
+        let _ = writeln!(out, "            self: &::std::sync::Arc<Self>,");
         let _ = writeln!(out, "            params: ::capnp_rpc::Params,");
         let _ = writeln!(
             out,
@@ -808,13 +808,12 @@ fn write_server(
          \"call addressed to a different interface\"));"
     );
     let _ = writeln!(out, "                }}");
-    let _ = writeln!(out, "                let server = self.server.clone();");
     let _ = writeln!(out, "                match method {{");
     for method in &node.methods {
         let name = escape_keyword(&to_snake_case(&method.name));
         let _ = writeln!(
             out,
-            "                    {} => <S as Server>::{name}(server, params).await,",
+            "                    {} => <S as Server>::{name}(&self.server, params).await,",
             method.ordinal
         );
     }

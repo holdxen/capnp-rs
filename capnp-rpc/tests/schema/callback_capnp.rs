@@ -76,7 +76,7 @@ pub mod callback {
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
         async fn ping(
-            self: ::std::sync::Arc<Self>,
+            self: &::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results>;
     }
@@ -114,9 +114,8 @@ pub mod callback {
                 if interface_id != 0xd7050a32cc330585 && interface_id != 0 {
                     return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
                 }
-                let server = self.server.clone();
                 match method {
-                    0 => <S as Server>::ping(server, params).await,
+                    0 => <S as Server>::ping(&self.server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
         }
@@ -331,7 +330,7 @@ pub mod greeter {
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
         async fn greet(
-            self: ::std::sync::Arc<Self>,
+            self: &::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results>;
     }
@@ -369,9 +368,8 @@ pub mod greeter {
                 if interface_id != 0xd6219d62a6cdc67b && interface_id != 0 {
                     return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
                 }
-                let server = self.server.clone();
                 match method {
-                    0 => <S as Server>::greet(server, params).await,
+                    0 => <S as Server>::greet(&self.server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
         }

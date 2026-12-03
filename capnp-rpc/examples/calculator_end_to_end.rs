@@ -40,7 +40,7 @@ struct ValueCap {
 #[capnp_rpc::async_trait]
 impl calculator_capnp::calculator::value::Server for ValueCap {
     async fn read(
-        self: Arc<Self>,
+        self: &Arc<Self>,
         _params: Params,
     ) -> Result<Results> {
         let builder = capnp::message::Builder::new_default();
@@ -59,7 +59,7 @@ struct Calculator;
 #[capnp_rpc::async_trait]
 impl calculator_capnp::calculator::Server for Calculator {
     async fn evaluate(
-        self: Arc<Self>,
+        self: &Arc<Self>,
         params: Params,
     ) -> Result<Results> {
         let reader = params.reader()?;
@@ -102,7 +102,7 @@ impl calculator_capnp::calculator::Server for Calculator {
     /// Not implemented, and saying so is the honest answer: a `Function` this service
     /// cannot provide would otherwise be a capability that fails on first use.
     async fn def_function(
-        self: Arc<Self>,
+        self: &Arc<Self>,
         _params: Params,
     ) -> Result<Results> {
         Err(Error::BuildFailed("defFunction is not implemented"))
@@ -110,7 +110,7 @@ impl calculator_capnp::calculator::Server for Calculator {
 
     /// As above: the operator table is a `Function` this example does not build.
     async fn get_operator(
-        self: Arc<Self>,
+        self: &Arc<Self>,
         _params: Params,
     ) -> Result<Results> {
         Err(Error::BuildFailed("getOperator is not implemented"))

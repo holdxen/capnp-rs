@@ -180,7 +180,7 @@ pub mod calculator {
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
         async fn evaluate(
-            self: ::std::sync::Arc<Self>,
+            self: &::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results>;
         /// Handles `defFunction`.
@@ -192,7 +192,7 @@ pub mod calculator {
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
         async fn def_function(
-            self: ::std::sync::Arc<Self>,
+            self: &::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results>;
         /// Handles `getOperator`.
@@ -204,7 +204,7 @@ pub mod calculator {
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
         async fn get_operator(
-            self: ::std::sync::Arc<Self>,
+            self: &::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results>;
     }
@@ -242,11 +242,10 @@ pub mod calculator {
                 if interface_id != 0x97983392df35cc36 && interface_id != 0 {
                     return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
                 }
-                let server = self.server.clone();
                 match method {
-                    0 => <S as Server>::evaluate(server, params).await,
-                    1 => <S as Server>::def_function(server, params).await,
-                    2 => <S as Server>::get_operator(server, params).await,
+                    0 => <S as Server>::evaluate(&self.server, params).await,
+                    1 => <S as Server>::def_function(&self.server, params).await,
+                    2 => <S as Server>::get_operator(&self.server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
         }
@@ -707,7 +706,7 @@ pub mod calculator {
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
         async fn read(
-            self: ::std::sync::Arc<Self>,
+            self: &::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results>;
     }
@@ -745,9 +744,8 @@ pub mod calculator {
                 if interface_id != 0xc3e69d34d3ee48d2 && interface_id != 0 {
                     return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
                 }
-                let server = self.server.clone();
                 match method {
-                    0 => <S as Server>::read(server, params).await,
+                    0 => <S as Server>::read(&self.server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
         }
@@ -1162,7 +1160,7 @@ pub mod calculator {
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
         async fn call(
-            self: ::std::sync::Arc<Self>,
+            self: &::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results>;
     }
@@ -1200,9 +1198,8 @@ pub mod calculator {
                 if interface_id != 0xede83a3d96840394 && interface_id != 0 {
                     return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
                 }
-                let server = self.server.clone();
                 match method {
-                    0 => <S as Server>::call(server, params).await,
+                    0 => <S as Server>::call(&self.server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
         }

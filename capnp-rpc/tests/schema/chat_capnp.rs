@@ -883,7 +883,7 @@ pub mod chat {
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
         async fn post(
-            self: ::std::sync::Arc<Self>,
+            self: &::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results>;
         /// Handles `history`.
@@ -895,7 +895,7 @@ pub mod chat {
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
         async fn history(
-            self: ::std::sync::Arc<Self>,
+            self: &::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results>;
         /// Handles `subscribe`.
@@ -907,7 +907,7 @@ pub mod chat {
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
         async fn subscribe(
-            self: ::std::sync::Arc<Self>,
+            self: &::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results>;
         /// Handles `unsubscribe`.
@@ -919,7 +919,7 @@ pub mod chat {
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
         async fn unsubscribe(
-            self: ::std::sync::Arc<Self>,
+            self: &::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results>;
     }
@@ -957,12 +957,11 @@ pub mod chat {
                 if interface_id != 0xc7162966c69991f0 && interface_id != 0 {
                     return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
                 }
-                let server = self.server.clone();
                 match method {
-                    0 => <S as Server>::post(server, params).await,
-                    1 => <S as Server>::history(server, params).await,
-                    2 => <S as Server>::subscribe(server, params).await,
-                    3 => <S as Server>::unsubscribe(server, params).await,
+                    0 => <S as Server>::post(&self.server, params).await,
+                    1 => <S as Server>::history(&self.server, params).await,
+                    2 => <S as Server>::subscribe(&self.server, params).await,
+                    3 => <S as Server>::unsubscribe(&self.server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
         }
@@ -1716,7 +1715,7 @@ pub mod subscriber {
         /// Returning an error becomes an exception `Return`, so the
         /// caller sees the message instead of waiting forever.
         async fn on_message(
-            self: ::std::sync::Arc<Self>,
+            self: &::std::sync::Arc<Self>,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results>;
     }
@@ -1754,9 +1753,8 @@ pub mod subscriber {
                 if interface_id != 0x93b80edfe0eb0fac && interface_id != 0 {
                     return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
                 }
-                let server = self.server.clone();
                 match method {
-                    0 => <S as Server>::on_message(server, params).await,
+                    0 => <S as Server>::on_message(&self.server, params).await,
                     _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
                 }
         }
