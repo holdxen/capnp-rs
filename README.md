@@ -21,6 +21,13 @@ WirePointer`. That has three consequences this project wants to remove:
 3. **Sharing a message across threads** therefore either needs atomics
    (`sync_reader`) or is impossible (handles).
 
+   This rewrite has neither problem, so there is **no `sync_reader` feature here**:
+   the traversal budget is an explicit `&mut Budget` argument rather than `Cell` state,
+   which makes `Sync` structural instead of something a feature has to buy. An earlier
+   version of this crate declared an empty feature of that name for symmetry with
+   upstream; it was removed because a feature that changes nothing is a claim that
+   something was verified when it was not.
+
 This rewrite targets **100% safe Rust, no locks, no atomics**, and `Send + Sync`
 reader types — enforced at the workspace level so it cannot regress silently.
 

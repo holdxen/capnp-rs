@@ -1945,6 +1945,38 @@ impl std::fmt::Debug for DynamicStruct<'_>   // `std` 在 no_std crate 里不存
 的注释块前，两个条件互斥，整个 impl 被静默排除。编译错误指向的是 `Value` 的 derive
 （`ListValue` 没有 `Debug`），离真正的位置有 50 行。**互斥的 cfg 不会报错，只会让代码消失。**
 
+### 11.6.31 删掉一个不验证任何东西的 feature
+
+`capnp/Cargo.toml` 里有一个空的 feature：
+
+```toml
+# Reading a shared message from several threads without atomics or locks.
+# This is the default here; the feature exists only so downstream code can
+# turn it off to prove it is not silently relying on `Sync`.
+sync_reader = []
+```
+
+全仓库只有这一处提到它——**代码里零个 `#[cfg(feature = "sync_reader")]`**。
+
+它宣称的用途是「下游可以关掉它，以证明没有暗中依赖 `Sync`」。但关掉之后，13 处
+`assert_send_sync` 断言**照旧通过**，因为没有任何条件编译控制它们。也就是说这个 feature
+从未验证过任何东西。
+
+而它想要验证的性质也不可能这样验证：稳定 Rust 无法在编译期断言「某个类型**不是**
+`Sync`」（没有 `impl !Sync`，也没有 reflection 能表达否定）。所以那 13 条断言只可能
+证明「是 `Sync`」，不可能证明「关掉 feature 后不是」。
+
+**结论是删掉它。** README 里补了一段说明，避免读者以为我们遗漏了上游的对应 feature：
+
+> the traversal budget is an explicit `&mut Budget` argument rather than `Cell` state,
+> which makes `Sync` structural instead of something a feature has to buy. An earlier
+> version of this crate declared an empty feature of that name for symmetry with
+> upstream; it was removed because **a feature that changes nothing is a claim that
+> something was verified when it was not.**
+
+顺带复核 32 位：`--target i686-unknown-linux-gnu` 下 workspace 与 `no_alloc` crate 都
+干净（只能编译，不能运行——macOS 无 i686-linux 链接器，见 §5.3）。
+
 ### 11.6.28 过时的生成代码，以及一次查错仓库
 
 重新生成 checked-in 的 `rpc_capnp.rs`（它比生成器落后好几代修复）暴露了一个真缺陷，也
