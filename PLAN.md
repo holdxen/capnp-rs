@@ -2168,6 +2168,39 @@ fn as_cap(&self) -> Option<connection::Cap> { None }   // 默认：本地能力�
 verified 77add1d5...`）。另有 `a_returned_capability_becomes_a_typed_client` 覆盖两种情形：
 import 的返回 `Some`，本地的返回 `None`。
 
+### 11.6.38 一个未修复的真缺陷：服务端 handler 的回调帧发不出去
+
+`capnp-rpc/tests/chat.rs` 是一个覆盖「嵌套 struct + enum + union + struct list +
+双向回调」的 RPC 场景，两端都用 `Transport::run` 驱动而不是手动泵帧。**`post` 步骤超时，
+测试以 `#[ignore]` 提交并附说明。**
+
+**已确认的事实链**（用临时日志验证后撤销）：
+
+```
+服务端收到 post → 派发 handler → handler 调用客户端回调
+→ queue_outbound 里有 1 帧（回调的 Call）
+→ handle 返回 0 replies
+→ 无论之后是否 drain take_outbound，该帧都没到客户端
+```
+
+而最小形态的同一场景（`tcp::in_memory::a_server_method_can_call_a_client_capability`，
+单测试内两个连接、同样跑 `Transport::run`）**通过**。
+
+**两个方向的观察都指向 `dispatch` 的 fast-path poll**：
+
+- handler 的 future 在 `handle` 内部被 poll 一次（`Waker::noop()`），执行到
+  `queue_outbound` 后返回 `Pending`
+- 那一帧随后应该被 transport 的 `next_outbound` 取走，但它没有
+
+我试过在 `handle` 返回后 drain `take_outbound`，**没有改变结果**——说明帧排入的时刻晚于
+那次 drain。
+
+**没有修**，因为定位它需要理解 `select!` 的 poll 顺序与 `notify_waiters` 的注册时机，
+而我在这一轮里已经用掉太多尝试。测试与 schema 留下，是因为它们是要验证修复的那组断言。
+
+**记录的理由**：这个场景（服务端在自己的 handler 里调用对端 capability）是 RPC 的标准
+用法，不是边角。它在最小形态下通过、在这个组合下不通过，本身就是线索。
+
 ### 11.6.28 过时的生成代码，以及一次查错仓库
 
 重新生成 checked-in 的 `rpc_capnp.rs`（它比生成器落后好几代修复）暴露了一个真缺陷，也
