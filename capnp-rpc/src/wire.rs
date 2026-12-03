@@ -790,6 +790,23 @@ pub fn exception_return_typed(
 /// # Errors
 /// Propagates build and serialization errors.
 pub fn exception_return(question_id: u32, reason: &str) -> Result<Arc<Vec<u8>>> {
+    exception_return_with_release(question_id, reason, true)
+}
+
+/// Like [`exception_return`], but sets `releaseParamCaps` explicitly.
+///
+/// An exception can still be thrown by a handler that retained a param capability
+/// before failing. The caller must not free that export just because the call did not
+/// return results, so the same `false` handling as [`results_return_with_release`]
+/// applies.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn exception_return_with_release(
+    question_id: u32,
+    reason: &str,
+    release_param_caps: bool,
+) -> Result<Arc<Vec<u8>>> {
     let builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
@@ -797,7 +814,7 @@ pub fn exception_return(question_id: u32, reason: &str) -> Result<Arc<Vec<u8>>> 
 
         let ret = root.init_struct(0, 2, 1)?;
         ret.set_u32(0, question_id)?;
-        ret.set_bool_field_mask(32, true, true)?; // releaseParamCaps (default true)
+        ret.set_bool_field_mask(32, release_param_caps, true)?; // releaseParamCaps
         ret.set_u16(3, 1)?; // Return.which = exception
 
         // `Exception` declares 1 data word and 3 pointers; `reason` is pointer 0.
@@ -1158,6 +1175,30 @@ fn encode_return_with_release_flag(
 ///   disagree: a mismatch means the peer would resolve a capability to the wrong
 ///   object, so it is refused rather than emitted.
 pub fn results_return(question_id: u32, results: &[u8], exports: &[u32]) -> Result<Arc<Vec<u8>>> {
+    results_return_with_release(question_id, results, exports, true)
+}
+
+/// Like [`results_return`], but sets `releaseParamCaps` explicitly.
+///
+/// The flag is the callee's statement about the **params** of the call being answered.
+/// `true` says "I am done with every capability the caller passed me", so the caller
+/// may free the exports it created for them. `false` says "I kept one of them" — a
+/// server that stores a callback from its params, for instance — and the caller must
+/// keep those exports alive or the callee's next call fails with "unknown export id".
+///
+/// This is the difference the protocol warns about: a level-1 callee that forgets to
+/// clear the flag "will quickly get errors". The connection decides it per call by
+/// checking whether the handler retained any param capability; see
+/// `connection::RetentionProbe`.
+///
+/// # Errors
+/// Same as [`results_return`].
+pub fn results_return_with_release(
+    question_id: u32,
+    results: &[u8],
+    exports: &[u32],
+    release_param_caps: bool,
+) -> Result<Arc<Vec<u8>>> {
     let src = capnp::message::Reader::new(results)?;
 
     // Every capability index the content uses must have a table entry, or the peer
@@ -1180,7 +1221,7 @@ pub fn results_return(question_id: u32, results: &[u8], exports: &[u32]) -> Resu
 
         let ret = root.init_struct(0, 2, 1)?;
         ret.set_u32(0, question_id)?;
-        ret.set_bool_field_mask(32, true, true)?; // releaseParamCaps (default true)
+        ret.set_bool_field_mask(32, release_param_caps, true)?; // releaseParamCaps
         ret.set_u16(3, 0)?; // Return.which = results
 
         // `Payload` declares no data words and two pointers: `content` and `capTable`.
@@ -1399,6 +1440,55 @@ mod tests {
 
         let content = payload.reader.get_struct(0, &mut budget).unwrap();
         assert_eq!(content.get_u32(0), 42, "the value crossed");
+    }
+
+    /// `releaseParamCaps` must be writable both ways.
+    ///
+    /// A `true` value frees the caller's param exports; a `false` value keeps them
+    /// because the callee stored one (a callback). Only testing the default `true` would
+    /// let a builder that ignores the argument silently free an export the callee still
+    /// calls — the exact failure §11.6.38 records.
+    #[test]
+    fn results_return_can_keep_or_release_its_params() {
+        let builder = capnp::message::Builder::new_default();
+        let root = builder.init_root_struct(1, 0).unwrap();
+        root.set_u32(0, 42).unwrap();
+        let results = builder.to_bytes().unwrap();
+
+        for release in [true, false] {
+            let bytes = results_return_with_release(9, &results, &[], release).unwrap();
+            let frame = Frame::parse(bytes).unwrap();
+            let reader = frame.reader().unwrap();
+            let mut budget = Budget::new(64);
+            let root = reader.root(&mut budget).unwrap();
+            let msg = rpc_capnp::message::Reader { reader: root };
+            let ret = msg.get_return(&mut budget).unwrap();
+            assert_eq!(
+                ret.get_release_param_caps(),
+                release,
+                "release={release} must survive the round trip"
+            );
+        }
+    }
+
+    /// The same both-ways guarantee for an exception `Return`: a handler can retain a
+    /// param capability and still fail, so the caller must not free the export.
+    #[test]
+    fn exception_return_can_keep_or_release_its_params() {
+        for release in [true, false] {
+            let bytes = exception_return_with_release(4, "boom", release).unwrap();
+            let frame = Frame::parse(bytes).unwrap();
+            let reader = frame.reader().unwrap();
+            let mut budget = Budget::new(64);
+            let root = reader.root(&mut budget).unwrap();
+            let msg = rpc_capnp::message::Reader { reader: root };
+            let ret = msg.get_return(&mut budget).unwrap();
+            assert_eq!(
+                ret.get_release_param_caps(),
+                release,
+                "release={release} must survive the round trip"
+            );
+        }
     }
 
     /// A capability in the result is described by a `senderHosted` entry naming its

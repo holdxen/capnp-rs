@@ -316,20 +316,18 @@ fn read_seq(bytes: &[u8]) -> capnp::error::Result<u64> {
     Ok(out.get_seq())
 }
 
-/// ## Known failure: the handler's own call never leaves
+/// ## A server that keeps the callback and calls it later
 ///
-/// `post` times out. The chain that fails is: the server's handler parks on a call to
-/// the client's callback, that `Call` frame is queued through `queue_outbound`, and it
-/// never reaches the wire. Draining `take_outbound` after `handle` returns did not
-/// change it — the frame is queued *after* that drain, which points at the fast-path
-/// poll in `dispatch`: the handler's first poll reaches `queue_outbound`, and the frame
-/// sits there until something else wakes the transport loop.
+/// Unlike `tcp::in_memory`'s `a_server_method_can_call_a_client_capability`, whose
+/// handler invokes its callback within the same call, this server **stores** the
+/// callback from `subscribe`'s params and calls it on every later `post`. That makes it
+/// the case `releaseParamCaps` exists for: the `subscribe` `Return` must say the param
+/// capability was *kept*, or the client frees the export and the next callback call
+/// fails with "unknown export id" — which showed up as `post` timing out because the
+/// server's handler awaited an answer that could never arrive (§11.6.38 in `PLAN.md`).
 ///
-/// The minimal shape of this passes (`tcp::in_memory`'s
-/// `a_server_method_can_call_a_client_capability`), so the difference is somewhere in
-/// this test's own use of `Transport::run` on both ends. Left ignored rather than
-/// deleted: the schema and the assertions are what a fix will be verified against.
-#[ignore = "the server's callback call is queued but never sent; see the note above"]
+/// The test is the regression guard for that path end to end, with both transports
+/// driving themselves.
 #[allow(clippy::too_many_lines)] // one end-to-end scenario, split would hide the chain
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_chat_round_trip_carries_every_shape() -> capnp::error::Result<()> {

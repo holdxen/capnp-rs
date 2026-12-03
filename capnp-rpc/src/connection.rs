@@ -442,6 +442,58 @@ enum Dispatched {
     Suspended,
 }
 
+/// Watches the capabilities a call received in its params to see if the handler kept one.
+///
+/// ## Why this decides `releaseParamCaps`
+///
+/// When a callee answers a call, its `Return.releaseParamCaps` tells the caller whether
+/// the params' capabilities may be freed. Saying `true` when the handler actually stored
+/// one — a server keeping a subscriber callback, the standard bidirectional shape — makes
+/// the caller drop the export, and the callee's next call on it fails with "unknown
+/// export id" (see §11.6.38 in `PLAN.md`).
+///
+/// The protocol leaves the decision to the callee, and C++ makes it with reference
+/// counts on the capabilities it received. This does the same: a probe holds one `Arc`
+/// clone per peer-hosted param slot and records the strong count at that moment. The
+/// `Params` handed to the handler contributes one more reference; when the future has
+/// completed and its `Params` are gone, the only way a slot's count is still at its
+/// baseline is that the handler kept a clone of its own.
+///
+/// Only `PeerHosted` slots are watched: those are the ones the caller exported and
+/// recorded, so they are the only exports a `releaseParamCaps` can free. A `LocalHosted`
+/// slot names this side's own export, which the caller never tracks.
+struct RetentionProbe {
+    /// One `(capability, baseline strong count)` per peer-hosted param slot.
+    watched: Vec<(Arc<dyn Capability>, usize)>,
+}
+
+impl RetentionProbe {
+    /// Records the baseline count of every peer-hosted slot in `resolved`.
+    fn new(slots: &[crate::loop_::CapSlot], resolved: &[Option<Arc<dyn Capability>>]) -> Self {
+        let mut watched = Vec::new();
+        for (slot, capability) in slots.iter().zip(resolved) {
+            if let (crate::loop_::CapSlot::PeerHosted(_), Some(capability)) = (slot, capability) {
+                let clone = Arc::clone(capability);
+                // Measured after the clone, so the probe's own reference is part of the
+                // baseline. A held capability then stays at this count once the params
+                // are dropped; an unheld one falls one below it.
+                let baseline = Arc::strong_count(&clone);
+                watched.push((clone, baseline));
+            }
+        }
+        Self { watched }
+    }
+
+    /// Whether the handler kept any capability it was given in its params.
+    ///
+    /// Must be called after the call's future has completed and dropped its `Params`.
+    fn any_retained(&self) -> bool {
+        self.watched
+            .iter()
+            .any(|(capability, baseline)| Arc::strong_count(capability) >= *baseline)
+    }
+}
+
 impl core::fmt::Debug for Connection {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Connection")
@@ -857,6 +909,10 @@ impl Connection {
         // dispatcher that skipped it would hand the callee params whose indices name
         // nothing — which is exactly what happened before this existed.
         let slots = self.resolve_cap_slots(&call.params.cap_slots)?;
+        // Watches whether the handler keeps one of these capabilities past the call, so
+        // the reply can tell the caller not to free its export. Built before the slots
+        // move into the params, because it needs their reference counts as a baseline.
+        let retention = RetentionProbe::new(&call.params.cap_slots, &slots);
         let params = crate::Params::with_cap_table(
             Arc::new(call.params.bytes.to_vec()),
             crate::CapTable::from_slots(slots),
@@ -876,7 +932,11 @@ impl Connection {
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         if let std::task::Poll::Ready(result) = future.as_mut().poll(&mut cx) {
-            let outcome = self.complete_call(question, result);
+            // Drop the future before probing: it may still hold the `Params`, and a
+            // retained capability is only visible once that reference is gone.
+            drop(future);
+            let retain_param_caps = retention.any_retained();
+            let outcome = self.complete_call(question, result, retain_param_caps);
             if let Err(error) = self.record_outcome(outcome) {
                 eprintln!("call {question} could not be answered: {error}");
             }
@@ -888,7 +948,11 @@ impl Connection {
         // reference-counted handle) and is what lets the task encode its own reply.
         let this = self.clone();
         self.tasks.spawn(question, async move {
-            let outcome = this.complete_call(question, future.await);
+            let result = future.await;
+            // The future has completed and dropped its `Params`; a capability still
+            // held at its baseline was kept by the handler.
+            let retain_param_caps = retention.any_retained();
+            let outcome = this.complete_call(question, result, retain_param_caps);
             // The task owns its own bookkeeping: nothing polls the table, so it clears
             // itself. Doing it before recording keeps `has_question` honest for a
             // `Finish` that arrives during the encoding.
@@ -947,15 +1011,20 @@ impl Connection {
         &self,
         question: QuestionId,
         result: Result<crate::Results>,
+        retain_param_caps: bool,
     ) -> crate::tasks::CallOutcome {
-        match self.encode_outcome(question, result) {
+        match self.encode_outcome(question, result, retain_param_caps) {
             Ok(outcome) => outcome,
             // Encoding cannot leave the peer without a reply, so a failure becomes an
             // exception return rather than silence.
             Err(error) => crate::tasks::CallOutcome {
                 question,
-                reply: wire::exception_return(question, &error.to_string())
-                    .unwrap_or_else(|_| std::sync::Arc::new(Vec::new())),
+                reply: wire::exception_return_with_release(
+                    question,
+                    &error.to_string(),
+                    !retain_param_caps,
+                )
+                .unwrap_or_else(|_| std::sync::Arc::new(Vec::new())),
                 export: None,
                 retained: None,
             },
@@ -966,19 +1035,31 @@ impl Connection {
         &self,
         question: QuestionId,
         result: Result<crate::Results>,
+        retain_param_caps: bool,
     ) -> Result<crate::tasks::CallOutcome> {
+        // The callee kept a param capability iff the caller must keep its export. `true`
+        // releases; `false` keeps. See `RetentionProbe`.
+        let release_param_caps = !retain_param_caps;
         let (reply, export, retained) = match result {
-            Ok(results) => match self.encode_results(question, &results) {
+            Ok(results) => match self.encode_results(question, &results, release_param_caps) {
                 Ok(parts) => parts,
                 // A result the peer could not interpret is reported as a call failure.
                 Err(error) => (
-                    wire::exception_return(question, &error.to_string())?,
+                    wire::exception_return_with_release(
+                        question,
+                        &error.to_string(),
+                        release_param_caps,
+                    )?,
                     None,
                     None,
                 ),
             },
             Err(error) => (
-                wire::exception_return(question, &error.to_string())?,
+                wire::exception_return_with_release(
+                    question,
+                    &error.to_string(),
+                    release_param_caps,
+                )?,
                 None,
                 None,
             ),
@@ -1401,6 +1482,7 @@ impl Connection {
         &self,
         question_id: QuestionId,
         results: &crate::Results,
+        release_param_caps: bool,
     ) -> Result<(
         Arc<Vec<u8>>,
         Option<u32>,
@@ -1418,7 +1500,12 @@ impl Connection {
         // The payload's content indices address these slots, so the root capability
         // is the first entry when the root itself is a capability.
         let root_export = Self::root_capability_export(results, &exports)?;
-        let reply = wire::results_return(question_id, results.bytes(), &exports)?;
+        let reply = wire::results_return_with_release(
+            question_id,
+            results.bytes(),
+            &exports,
+            release_param_caps,
+        )?;
         // The retained copy is the *content* the peer received, which is the root
         // object of the results message. Keeping the original bytes is what makes a
         // later transform resolvable, and `exports` says which capability each
@@ -2634,6 +2721,34 @@ mod tests {
             .unwrap();
         assert!(slots[0].is_none(), "the null entry stays null");
         assert_eq!(slots[1].as_ref().unwrap().id(), 3, "slot 1 is unchanged");
+    }
+
+    /// The retention probe sees a capability the handler kept, and only that.
+    ///
+    /// This is the sender-side half of `releaseParamCaps`: the connection sets the flag
+    /// to `false` exactly when a param capability is still held after the call. The probe
+    /// is what makes that decision, so both of its answers are pinned down here.
+    #[test]
+    fn the_retention_probe_sees_a_kept_param_capability() {
+        let slots = vec![crate::loop_::CapSlot::PeerHosted(0)];
+
+        // Not retained: dropping the params' reference is the whole story.
+        let resolved: Vec<Option<Arc<dyn Capability>>> = vec![Some(Arc::new(Refuser))];
+        let probe = RetentionProbe::new(&slots, &resolved);
+        drop(resolved);
+        assert!(!probe.any_retained(), "nothing kept the capability");
+
+        // Retained: the handler clones it and holds the clone past the params.
+        let resolved: Vec<Option<Arc<dyn Capability>>> = vec![Some(Arc::new(Refuser))];
+        let probe = RetentionProbe::new(&slots, &resolved);
+        let kept = resolved[0].clone();
+        drop(resolved);
+        assert!(probe.any_retained(), "the handler kept the capability");
+        drop(kept);
+        assert!(
+            !probe.any_retained(),
+            "once the last extra reference goes, the flag flips back"
+        );
     }
 
     /// `releaseParamCaps` frees the exports a call's params needed.

@@ -2168,38 +2168,53 @@ fn as_cap(&self) -> Option<connection::Cap> { None }   // 默认：本地能力�
 verified 77add1d5...`）。另有 `a_returned_capability_becomes_a_typed_client` 覆盖两种情形：
 import 的返回 `Some`，本地的返回 `None`。
 
-### 11.6.38 一个未修复的真缺陷：服务端 handler 的回调帧发不出去
+### 11.6.38 服务端 handler 的回调帧发不出去（已修：根因是 releaseParamCaps）
 
 `capnp-rpc/tests/chat.rs` 是一个覆盖「嵌套 struct + enum + union + struct list +
-双向回调」的 RPC 场景，两端都用 `Transport::run` 驱动而不是手动泵帧。**`post` 步骤超时，
-测试以 `#[ignore]` 提交并附说明。**
+双向回调」的 RPC 场景，两端都用 `Transport::run` 驱动。**`post` 曾超时，测试以 `#[ignore]`
+提交**。当时把它记成「transport 的 fast-path poll 没把帧取走」，**那是误判**。
 
-**已确认的事实链**（用临时日志验证后撤销）：
+**真正的因果链**（临时日志复现后确认）：
 
+```text
+服务端在 subscribe 里把回调 capability 存进 subscribers
+→ subscribe 的 Return 仍带 releaseParamCaps=true（schema 默认）
+→ 客户端据此释放自己为回调创建的 export 0
+→ 之后 post 触发服务端调用回调（对端 export 0）
+→ 客户端 resolve_target 报 “unknown export id” → 客户端 transport 循环结束
+→ 服务端 handler 等待的回调答复永远不来 → post 超时
 ```
-服务端收到 post → 派发 handler → handler 调用客户端回调
-→ queue_outbound 里有 1 帧（回调的 Call）
-→ handle 返回 0 replies
-→ 无论之后是否 drain take_outbound，该帧都没到客户端
-```
 
-而最小形态的同一场景（`tcp::in_memory::a_server_method_can_call_a_client_capability`，
-单测试内两个连接、同样跑 `Transport::run`）**通过**。
+也就是说**回调帧并没有「发不出去」**：它在服务端由 `next_outbound` 正常发出，客户端也读到了
+（`handle` 进入了 `Inbound::Call`），只是解析目标 capability 时失败。最小形态
+`tcp::in_memory::a_server_method_can_call_a_client_capability` 通过，是因为它的 handler
+当场调用回调、**不保留**，于是 `releaseParamCaps=true` 无害；一旦像 chat 这样把回调存下来，
+缺陷才暴露。真正的区别是「是否保留参数里的 capability」，不是传输。
 
-**两个方向的观察都指向 `dispatch` 的 fast-path poll**：
+**协议依据**（`rpc.capnp` 的 `Return.releaseParamCaps`）：这一位是**被调方**的声明——
+true 表示「参数里的 capability 我都放掉了，调用方可以释放对应 export」。若被调方保留了一个
+（存回调正是标准双向用法），必须置 false；协议原文点明漏设 false 的 level≥1 实现「会很快收到
+错误」。C++ 在 `sendReturn()` 里直接 `setReleaseParamCaps(false)`，参数能力由显式 `Release`
+管理。本实现之前无条件写 true，等于每次都替「没保留」担保。
 
-- handler 的 future 在 `handle` 内部被 poll 一次（`Waker::noop()`），执行到
-  `queue_outbound` 后返回 `Pending`
-- 那一帧随后应该被 transport 的 `next_outbound` 取走，但它没有
+**修法**：`connection::RetentionProbe` 在 `dispatch` 构造参数前，对每个 `PeerHosted` 槽记下
+`Arc::strong_count` 基线（探针自身持一个 clone）。等 handler 的 future 完成、其 `Params`
+析构后，若某槽计数仍不低于基线，说明 handler 自己留下了 clone——即保留了该 capability。
+据此把 `Return.releaseParamCaps` 置 false（成功与异常两条 `Return` 都覆盖），否则保持 true
+以免泄漏。`wire` 新增 `results_return_with_release` / `exception_return_with_release` 承载
+该位。
 
-我试过在 `handle` 返回后 drain `take_outbound`，**没有改变结果**——说明帧排入的时刻晚于
-那次 drain。
+**为什么用引用计数、而不是让 handler 显式声明**：显式声明要在 `Results` 上加字段，异常路径
+无法表达，而且每个保留参数的实现都得记得调用；引用计数与 C++ 的模型一致，且与调用成功与否
+无关。这里只做保守的一步——保留时置 false、未保留时仍置 true——所以常见的临时回调不会泄漏
+export；被保留的那一个会和所有 import 一样活到连接关闭（本实现尚无按能力粒度的 `Release`，
+这仍是已知边界）。
 
-**没有修**，因为定位它需要理解 `select!` 的 poll 顺序与 `notify_waiters` 的注册时机，
-而我在这一轮里已经用掉太多尝试。测试与 schema 留下，是因为它们是要验证修复的那组断言。
+**测试**：`chat.rs` 取消 `#[ignore]`，整条 post / history / 回调链路通过；
+`wire` 新增 `results_return_can_keep_or_release_its_params` 与
+`exception_return_can_keep_or_release_its_params` 覆盖该布尔位的两个取值；`connection` 新增
+`the_retention_probe_sees_a_kept_param_capability` 覆盖探针两个方向。
 
-**记录的理由**：这个场景（服务端在自己的 handler 里调用对端 capability）是 RPC 的标准
-用法，不是边角。它在最小形态下通过、在这个组合下不通过，本身就是线索。
 
 ### 11.6.28 过时的生成代码，以及一次查错仓库
 
