@@ -470,6 +470,132 @@ mod in_memory {
         );
     }
 
+    /// A server method that calls a capability the client passed in.
+    ///
+    /// This is the smallest shape of a bidirectional call over a socket: the server's
+    /// handler parks on a call it started, and its `Call` frame has to reach the client
+    /// while the server's own transport loop is reading. Both transports run their own
+    /// loop, so neither side pumps frames by hand.
+    ///
+    /// The failure this guards against is a stall, not a wrong answer: if the server's
+    /// outbound frame waits for an inbound one to carry it, `post` never returns and the
+    /// client waits forever.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_server_method_can_call_a_client_capability() {
+        use crate::{CapTable, Capability, Params, Results};
+        use std::sync::Arc;
+
+        /// The client's callback: records that it was invoked.
+        struct Recorder;
+        impl Capability for Recorder {
+            fn id(&self) -> u64 {
+                2
+            }
+            fn call(
+                self: Arc<Self>,
+                _interface_id: u64,
+                _method: u16,
+                _params: Params,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = crate::Result<Results>> + Send + 'static,
+                >,
+            > {
+                Box::pin(async {
+                    let builder = capnp::message::Builder::new_default();
+                    let _root = builder.init_root_struct(0, 0)?;
+                    Results::new(std::sync::Arc::new(builder.to_bytes()?))
+                })
+            }
+        }
+
+        /// The server: its only method calls the callback it was handed.
+        struct Greeter;
+        impl Capability for Greeter {
+            fn id(&self) -> u64 {
+                1
+            }
+            fn call(
+                self: Arc<Self>,
+                _interface_id: u64,
+                _method: u16,
+                params: Params,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = crate::Result<Results>> + Send + 'static,
+                >,
+            > {
+                Box::pin(async move {
+                    // Slot 0 of the params is the callback.
+                    let callback = params.cap_table().get(0).ok_or(
+                        capnp::error::Error::BuildFailed("the params carried no callback"),
+                    )?;
+                    // This is the whole point: the handler waits on a capability that
+                    // lives on the other side of the connection.
+                    // The params must be a well-formed message; an empty buffer is not
+                    // one, and `Params::new` rejects it before the call is made.
+                    let builder = capnp::message::Builder::new_default();
+                    let _root = builder.init_root_struct(0, 0)?;
+                    let empty = Params::new(std::sync::Arc::new(builder.to_bytes()?))?;
+                    let _ = callback.call(0, 0, empty).await?;
+                    let builder = capnp::message::Builder::new_default();
+                    let _root = builder.init_root_struct(0, 0)?;
+                    Results::new(std::sync::Arc::new(builder.to_bytes()?))
+                })
+            }
+        }
+
+        let (client_end, server_end) = tokio::io::duplex(64 * 1024);
+        let server_connection = Connection::new(Some(Arc::new(Greeter)));
+        let mut server =
+            Transport::new(server_connection.clone(), server_end);
+        let serving = tokio::spawn(async move { server.run().await });
+
+        let client_connection = Connection::new(None);
+        let mut client = Transport::new(client_connection.clone(), client_end);
+
+        // Bootstrap, so the client holds a capability for the server.
+        let (_question, request) = client_connection.start_bootstrap().unwrap();
+        client.write_frame(&request).await.unwrap();
+        let reply = read_frame_within(&mut client, "the bootstrap")
+            .await
+            .expect("read")
+            .expect("a frame");
+        for frame in client_connection.handle(&reply).expect("bootstrap applies") {
+            client.write_frame(&frame).await.unwrap();
+        }
+        let export = wire::with_return(&reply, |ret, budget| {
+            let payload = ret.get_results(budget)?;
+            Ok(payload.get_cap_table(budget)?.get(0, budget)?.get_sender_hosted())
+        })
+        .expect("the bootstrap names an export");
+        let server_cap: Arc<dyn Capability> =
+            Arc::new(client_connection.capability(export));
+
+        // The call carries the callback in its params table.
+        let callback: Arc<dyn Capability> = Arc::new(Recorder);
+        let params = Params::with_cap_table(
+            Arc::new(sample()),
+            CapTable::from_capabilities(vec![callback]),
+        )
+        .expect("valid params");
+
+        // The client's own loop must run for the callback to be dispatched, so the
+        // transport drives it rather than a manual pump.
+        let driving = tokio::spawn(async move { client.run().await });
+
+        // `Capability::call` returns the future itself, so it goes straight into the
+        // timeout.
+        let settled =
+            tokio::time::timeout(std::time::Duration::from_secs(5), server_cap.call(0, 0, params))
+                .await;
+        serving.abort();
+        driving.abort();
+        settled
+            .expect("the server's handler never returned: its callback call stalled")
+            .expect("the call completes");
+    }
+
     /// An RPC round trip over a pipe: bootstrap, answer, finish.
     ///
     /// Both halves of the transport are driven as the socket loop would drive them,
