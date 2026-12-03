@@ -35,6 +35,14 @@ pub enum Type {
     List(&'static Type),
     /// A nested struct with the given schema.
     Struct(&'static StructSchema),
+    /// An interface: a capability table index in a pointer slot.
+    ///
+    /// The index is what the wire carries; resolving it to something callable is the RPC
+    /// layer's business, the same division [`StructReader::get_capability`] makes for a
+    /// single field. Without this variant a generated schema table had to report
+    /// `Void`, which made a dynamic read of an interface field indistinguishable from an
+    /// absent one.
+    Interface,
     /// A **group**: a named view of the parent's storage, not a pointer.
     ///
     /// A group's fields use the *parent's* data and pointer sections with offsets the
@@ -78,7 +86,12 @@ impl Type {
             Self::Bool => Some(1),
             // Integer and float widths are both stored directly in bits.
             Self::UInt(w) | Self::Int(w) | Self::Float(w) => Some(u32::from(*w)),
-            Self::Text | Self::Data | Self::List(_) | Self::Struct(_) | Self::Group(_) => None,
+            Self::Text
+            | Self::Data
+            | Self::Interface
+            | Self::List(_)
+            | Self::Struct(_)
+            | Self::Group(_) => None,
         }
     }
 
@@ -104,9 +117,12 @@ impl Type {
                 32 => ElementSize::FourBytes,
                 _ => ElementSize::EightBytes,
             },
-            Self::Text | Self::Data | Self::List(_) | Self::Struct(_) | Self::Group(_) => {
-                ElementSize::Pointer
-            }
+            Self::Text
+            | Self::Data
+            | Self::Interface
+            | Self::List(_)
+            | Self::Struct(_)
+            | Self::Group(_) => ElementSize::Pointer,
         }
     }
 }
@@ -245,6 +261,11 @@ pub enum Value<'a> {
     Data(&'a [u8]),
     /// A nested struct, read dynamically.
     Struct(DynamicStruct<'a>),
+    /// A capability table index.
+    ///
+    /// The wire carries an index, not an object; resolving it belongs to the RPC layer,
+    /// the same as [`StructReader::get_capability`].
+    Capability(u32),
     /// A list, left as the resolved shape rather than decoded element by element.
     List(ListValue<'a>),
 }
@@ -343,6 +364,15 @@ fn read_element<'a>(
 ) -> Result<Value<'a>> {
     match element {
         Type::Void => Ok(Value::Void),
+        Type::Interface => {
+            if index >= list.element_count {
+                return Err(Error::OutOfBounds);
+            }
+            let word = list.word_index.checked_add(index).ok_or(Error::OutOfBounds)?;
+            Ok(Value::Capability(
+                crate::wire::capability_index(msg, list.segment_id, word)?.unwrap_or(0),
+            ))
+        }
         Type::Bool => {
             // Bits are packed, so a boolean element is addressed by bit index rather
             // than by the byte slice `element_bytes` returns.
@@ -507,6 +537,7 @@ impl core::fmt::Debug for Printable<'_> {
                 write!(f, "{:?}", alloc::string::String::from_utf8_lossy(bytes))
             }
             Value::Data(bytes) => write!(f, "{bytes:?}"),
+            Value::Capability(index) => write!(f, "capability({index})"),
             Value::Struct(s) => write!(f, "{s:?}"),
             Value::List(l) => write!(f, "{l:?}"),
         }
@@ -598,6 +629,7 @@ impl<'a> DynamicStruct<'a> {
         let bits = field.default;
         match field.ty {
             Type::Void => Ok(Value::Void),
+            Type::Interface => Ok(Value::Capability(self.reader.get_capability(offset)?)),
             Type::Bool => {
                 let default = matches!(bits, FieldDefault::Bits(b) if b != 0);
                 Ok(Value::Bool(

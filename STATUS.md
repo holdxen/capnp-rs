@@ -97,6 +97,80 @@ SturdyRef, ProvisionId, RecipientId, ThirdPartyCapId, JoinResult
 
 ---
 
+## 2.5 与 C++ 实现的逐项对比
+
+2026-12 对照了 `c%2B%2B/src/capnp/` 的全部源文件（不含测试）。分三类：**有**、**等价但
+形状不同**、**没有**。
+
+### 有，且对等
+
+| C++ | 我们 | 备注 |
+|---|---|---|
+| `layout.c++/h`（152k+52k） | `capnp/src/wire/*` | 指针解析、列表、元素尺寸 |
+| `arena.c++/h` | `capnp/src/message/arena.rs` | 索引化 arena（我们是 `RefCell` 式，无 `unsafe`） |
+| `message.c++/h` | `message/{reader,builder,struct_*}.rs` | 读写句柄 |
+| `serialize.c++/h` | `serialize.rs` | 二进制分帧 |
+| `serialize-packed.c++/h` | `serialize_packed.rs` | packed |
+| `serialize-async.c++/h` | `capnp-futures` | 异步读 + `write_queue` |
+| `stringify.c++` | `schema::Debug` | 可读打印（我们只对 dynamic 值） |
+| `dynamic.c++/h`（77k+62k） | `schema.rs` **读侧** | 见 §2 的「动态写」 |
+| `rpc.c++/h`（215k+40k） | `capnp-rpc`（约 12k 行） | level 0+1 |
+| `rpc-twoparty.*` | `capnp-rpc/src/tcp.rs` | 双端传输 |
+| `schema.capnp.*`（519k 生成代码） | `capnpc/src/schema.rs`（699 行手写） | 我们只读 `CodeGeneratorRequest` 需要的部分 |
+| `any.c++/h` | `get_any_pointer` / `resolve_any_pointer_as_struct` | 功能子集 |
+| `blob.h`、`list.h`、`common.h` | 分散在各处 | 类型别名与工具 |
+
+### 等价但形状不同
+
+| C++ | 我们 | 差异 |
+|---|---|---|
+| `capability.c++/h`（46k+59k） | `capnp-rpc/src/lib.rs` 的 `Capability` trait | 我们不用 `kj::Own` / `ClientHook` 链 |
+| `generated-header-support.h` | `capnp::generated_code!` 宏 + 生成器 | 生成物形状不同 |
+| `endian.h` | `u16::from_le_bytes` 等 | 直接用标准库 |
+| `pointer-helpers.h` | `wire::Pointer` | — |
+
+### 没有
+
+按「对使用者的实际影响」排序：
+
+| 缺什么 | C++ 里的作用 | 影响 | 为什么没做 |
+|---|---|---|---|
+| **`Orphan` / `adopt` / `disown`** | 已分配但无人指向的对象，可移到别处**不拷贝** | 性能：把一个大 struct 从一个字段移到另一个字段要复制 | 需要 arena 支持「无主对象」；我们的 `StructBuilder` 假设始终有父。**功能可用拷贝替代** |
+| **`serialize-text`（`TextCodec`）** | 纯文本格式，供 `capnp encode/decode` 与调试 | 无法与 `capnp` CLI 的文本模式互通 | 属于「工具生态」，与 §2 排除的运行时 schema 同源 |
+| **`schema-loader` / `schema-parser`** | 运行时解析 `.capnp`、解析 schema 语言 | 无法实现 `capnp convert` 类工具 | 同 §2 的「运行时加载陌生 `.capnp`」 |
+| **`membrane.h` + `membrane.c++`** | 在 capability 之间插入策略层，可拦截/重定向调用 | 无法实现沙箱、权限边界、审计 | 需要 `Capability` 的代理链；是**安全特性**，不是协议特性 |
+| **`reconnect.h` + `reconnect.c++`** | 断线后用 `SturdyRef` 重连并恢复 capability | 无法自动重连 | 依赖 level 2（`SturdyRef`），见 §2 |
+| **`persistent.capnp`** | `SturdyRef` 的 schema 定义 | 同上 | level 2 |
+| **`raw-schema.h` + `schema.c++`（31k）** | 运行时可变的 schema 表示 | 与编译期 `'static` 表不同 | 同 schema-loader |
+| **`dynamic-capability.c++`** | 动态 capability 的调用与描述 | `Value::Capability(u32)` 只交回索引，**不能调用** | 解析索引属于 RPC 层，与 `get_capability` 的划分一致 |
+| **`pretty-print.h`** | 消息的缩进打印 | 我们的 `Debug` 有等价能力但没有独立 API | 无独立需求 |
+
+### 这次对比发现的一个真实缺口
+
+逐项核对时发现 `schema::Type` **没有 `Interface` 变体**，生成器把 interface 字段与
+`List(Interface)` 的元素都降级成 `Type::Void`。后果是动态读一个 interface 字段得到
+`Value::Void`，与「该字段不存在」无法区分。
+
+之前「读侧完整」的结论因此是错的，而测试没抓到：我写的断言是
+`targets.get(0).is_ok()`，而 `Ok(Value::Void)` 也满足它。
+
+已修：`Type::Interface` 变体、`Value::Capability(u32)`、字段与列表元素的两个读取分支、
+以及生成器**两处**映射（`schema_type` 与 `list_element_static`——后者是 `List` 元素单独
+走的路径，第一版漏了它，症状是 `List(Target)` 仍报 `Void`）。
+
+测试改为断言**具体索引** `Value::Capability(3)`，而不是「能读出点什么」。
+
+### 结论
+
+**协议层（消息读写、编码、RPC level 0/1）与 C++ 对等。** 差的是三类周边：
+
+1. **性能特性**：`Orphan` 的免拷贝移动
+2. **工具生态**：文本格式、运行时 schema（都依赖 schema 在运行时可知）
+3. **安全与运维**：membrane、reconnect（后者又依赖 level 2）
+
+第 1 类可以用拷贝替代，第 2、3 类都需要运行时 schema 或 level 2 —— 那两件事本项目
+明确排除，理由见 §2。
+
 ## 3. 已知限制
 
 | 限制 | 后果 | 记录位置 |

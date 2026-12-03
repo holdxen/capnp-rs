@@ -808,9 +808,21 @@ mod tests {
         let Value::List(targets) = dynamic.get("targets").expect("targets") else {
             panic!("a capability list reads as a list");
         };
+        // The index written above, not merely "something readable": a schema table that
+        // reported an interface as `Void` would also satisfy a looser assertion, which
+        // is how this gap survived until the C++ comparison.
         assert!(
-            targets.get(0, &mut budget).is_ok(),
-            "a capability element is a table index, which reads as a value"
+            matches!(
+                targets.get(0, &mut budget).expect("capability 0"),
+                Value::Capability(3)
+            ),
+            "a capability element reads its table index"
+        );
+
+        // A single interface field goes through its own arm.
+        assert!(
+            matches!(dynamic.get("target"), Ok(Value::Capability(0))),
+            "an interface field reads its index, not `Void`"
         );
     }
 

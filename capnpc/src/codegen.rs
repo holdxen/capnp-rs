@@ -1010,9 +1010,10 @@ fn schema_type(
         // An interface field is a capability index, which this schema vocabulary does
         // not describe; `Void` says so rather than naming a type that is not one. An
         // unsupported type is in the same position, so it degrades the same way.
-        SchemaType::Void | SchemaType::Interface(_) | SchemaType::Unsupported(_) => {
-            "::capnp::schema::Type::Void".to_string()
-        }
+        SchemaType::Interface(_) => "::capnp::schema::Type::Interface".to_string(),
+        // A `Void` field and a type this run cannot describe both report `Void`: the
+        // former genuinely holds no value, and the latter has no schema to point at.
+        SchemaType::Void | SchemaType::Unsupported(_) => "::capnp::schema::Type::Void".to_string(),
         SchemaType::List(element) => {
             // `Type::List` holds a `&'static Type`, so the element type must live
             // somewhere `'static`; `list_element_static` supplies that expression.
@@ -1051,6 +1052,8 @@ fn list_element_static(element: &Type, from: &[String], modules: &[(u64, String)
         SchemaType::Int(w) => format!("&::capnp::schema::Type::Int({w})"),
         SchemaType::UInt(w) => format!("&::capnp::schema::Type::UInt({w})"),
         SchemaType::Float(w) => format!("&::capnp::schema::Type::Float({w})"),
+        // An interface element is a table index in a pointer slot, so it reads as one.
+        SchemaType::Interface(_) => "&::capnp::schema::Type::Interface".to_string(),
         // A void element is a real shape; a list of lists would need a static per
         // level, and `Void` keeps the table honest about not describing it rather than
         // naming a type that does not exist.
