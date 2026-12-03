@@ -182,12 +182,13 @@ impl Cap {
             .questions()
             .record_param_exports(question, exports)?;
         let target = self.export_id();
-        let frame = wire::call_with_cap_table(
+        let frame = wire::call_with_cap_table_at(
             question,
             target,
             interface_id,
             method,
             params.bytes(),
+            params.root_location(),
             &descriptors,
         )?;
         Ok(vec![frame])
@@ -916,9 +917,10 @@ impl Connection {
         // the reply can tell the caller not to free its export. Built before the slots
         // move into the params, because it needs their reference counts as a baseline.
         let retention = RetentionProbe::new(&call.params.cap_slots, &slots);
-        let params = crate::Params::with_cap_table(
+        let params = crate::Params::with_root(
             Arc::clone(&call.params.bytes),
             crate::CapTable::from_slots(slots),
+            call.params.root_location,
         )?;
         let question = call.question_id;
         let mut future = capability.call(call.interface_id, call.method, params);
@@ -1353,9 +1355,10 @@ impl Connection {
         let result = match ret {
             Return::Results { payload, .. } => {
                 let slots = self.resolve_cap_slots(&payload.cap_slots)?;
-                crate::Results::with_cap_table(
+                crate::Results::with_root(
                     Arc::clone(&payload.bytes),
                     crate::CapTable::from_slots(slots),
+                    payload.root_location,
                 )
             }
             Return::Exception {
@@ -1522,7 +1525,7 @@ impl Connection {
         // later transform resolvable, and `exports` says which capability each
         // content index became.
         let retained = crate::tables::AnswerResult {
-            bytes: Arc::new(results.bytes().to_vec()),
+            bytes: results.bytes_arc(),
             caps: exports.clone(),
         };
         Ok((reply, root_export, Some(retained)))
@@ -1534,7 +1537,7 @@ impl Connection {
     /// root capability is the table's first entry. A root that is a struct has no
     /// capability at index 0 and yields `None`.
     fn root_capability_export(results: &crate::Results, exports: &[u32]) -> Result<Option<u32>> {
-        let reader = capnp::message::Reader::new(results.bytes())?;
+        let reader = results.reader()?;
         let mut budget = capnp::message::Budget::new(usize::MAX);
         let root = reader.root(&mut budget)?;
         if root.pointer_count() == 0 {

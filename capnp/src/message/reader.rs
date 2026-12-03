@@ -40,6 +40,15 @@ pub struct Reader<'a> {
     segments: SegmentTable<'a>,
     /// Size of the segment table in bytes, needed to report the message's total size.
     table_bytes: usize,
+    /// Where `root()` resolves from: `(segment_id, word_index)` of the root pointer.
+    ///
+    /// `Some` defaults to `(0, 0)`, the message root. A layered protocol that carries
+    /// a payload as a nested object (Cap'n Proto RPC's `Payload.content`) can point
+    /// here instead, so the payload's bytes are read in place rather than copied
+    /// into a fresh message whose root sits at word 0 — the same shape C++
+    /// achieves with `AnyPointer::Reader::getAs<T>()`. `None` means an absent root,
+    /// which resolves to the default empty struct.
+    root_location: Option<(usize, usize)>,
 }
 
 impl core::fmt::Debug for Reader<'_> {
@@ -136,7 +145,34 @@ impl<'a> Reader<'a> {
         Ok(Self {
             segments,
             table_bytes,
+            root_location: Some((0, 0)),
         })
+    }
+
+    /// A reader whose root pointer is the object at `(segment_id, word_index)`.
+    ///
+    /// Like [`Self::new`], but the root is a nested object rather than word 0 of
+    /// segment 0. The bytes are still borrowed: this is the zero-copy counterpart
+    /// to copying a nested object into a fresh message to make it the root.
+    ///
+    /// # Errors
+    /// Same as [`Self::new`], plus no extra: the location is only validated when
+    /// [`Self::root`] follows it, where out-of-range is reported as
+    /// [`Error::OutOfBounds`].
+    #[cfg(feature = "alloc")]
+    pub fn with_root(bytes: &'a [u8], segment_id: usize, word_index: usize) -> Result<Self> {
+        let mut reader = Self::new(bytes)?;
+        reader.root_location = Some((segment_id, word_index));
+        Ok(reader)
+    }
+
+    /// A reader whose root is the default empty struct, for a payload whose
+    /// content pointer is absent.
+    #[cfg(feature = "alloc")]
+    pub fn with_null_root(bytes: &'a [u8]) -> Result<Self> {
+        let mut reader = Self::new(bytes)?;
+        reader.root_location = None;
+        Ok(reader)
     }
 
     /// A reader over segments the caller already sliced.
@@ -151,6 +187,7 @@ impl<'a> Reader<'a> {
         Self {
             segments,
             table_bytes,
+            root_location: Some((0, 0)),
         }
     }
 
@@ -223,12 +260,21 @@ impl<'a> Reader<'a> {
         Ok(u64::from_le_bytes(raw))
     }
 
-    /// The root pointer lives at word 0 of segment 0.
+    /// Resolves the root struct.
+    ///
+    /// By default the root pointer lives at word 0 of segment 0. A reader built
+    /// with [`Self::with_root`] instead resolves the pointer at that location,
+    /// which lets a nested payload be read without copying it into a new message.
     ///
     /// # Errors
     /// Propagates out-of-bounds and traversal-limit errors.
     pub fn root(&self, budget: &mut Budget) -> Result<StructReader<'_, 'a>> {
-        StructReader::root(self, budget)
+        match self.root_location {
+            Some((segment_id, word_index)) => {
+                StructReader::from_pointer(self, budget, segment_id, word_index)
+            }
+            None => Ok(StructReader::null(self)),
+        }
     }
 }
 

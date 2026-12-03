@@ -516,7 +516,32 @@ pub fn call_with_cap_table(
     params: &[u8],
     cap_table: &[crate::wire::CapDescriptor],
 ) -> Result<Arc<Vec<u8>>> {
-    let src = capnp::message::Reader::new(params)?;
+    call_with_cap_table_at(
+        question_id, target_export, interface_id, method, params, None, cap_table,
+    )
+}
+
+/// Like [`call_with_cap_table`], but the content root is at `root` inside `params`.
+///
+/// A `None` root reads from word 0 of segment 0 (a standalone message). `Some` reads
+/// a nested object in place, which is what a forwarded inbound payload needs — its
+/// bytes are the whole frame, not a copied-out content message.
+///
+/// # Errors
+/// Same as [`call_with_cap_table`].
+pub fn call_with_cap_table_at(
+    question_id: u32,
+    target_export: u32,
+    interface_id: u64,
+    method: u16,
+    params: &[u8],
+    content_root: Option<(usize, usize)>,
+    cap_table: &[crate::wire::CapDescriptor],
+) -> Result<Arc<Vec<u8>>> {
+    let src = match content_root {
+        Some((seg, word)) => capnp::message::Reader::with_root(params, seg, word)?,
+        None => capnp::message::Reader::new(params)?,
+    };
 
     // Every index the content names must have a descriptor, or the peer reads a slot
     // that is not there. Checking before writing makes the failure a build error
@@ -553,7 +578,8 @@ pub fn call_with_cap_table(
         // so the callee's `root()` is its parameter struct, with no wrapper level.
         let payload = call.init_struct(1, 0, 2)?;
         let mut budget = capnp::message::Budget::default_limits();
-        capnp::message::copy::copy_pointer_at(&payload, 0, &src, 0, 0, &mut budget)?;
+        let (seg, word) = content_root.unwrap_or((0, 0));
+        capnp::message::copy::copy_pointer_at(&payload, 0, &src, seg, word, &mut budget)?;
         // `capTable` is a `List(CapDescriptor)`, and the reference implementation reads
         // it as one unconditionally, so an empty table is still a real empty list.
         let table = payload.init_struct_list(1, cap_table.len(), 1, 1)?;

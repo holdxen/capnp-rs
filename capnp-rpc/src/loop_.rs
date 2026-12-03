@@ -114,12 +114,13 @@ pub struct Call {
 /// with its direction — the order is what makes the content's indices meaningful.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParamsPayload {
-    /// The message's bytes, including any segments the payload spans.
-    ///
-    /// An `Arc` rather than a `Box<[u8]>` so the callers that turn this into a
-    /// [`crate::Params`] or [`crate::Results`] can clone the handle instead of
-    /// copying the bytes a second time.
+    /// The complete frame these bytes came from. The content root lives inside
+    /// it at `root_location`, so readers borrow these bytes in place rather than
+    /// copying the content into a standalone message.
     pub bytes: Arc<Vec<u8>>,
+    /// Where the content root pointer sits within `bytes`: `(segment_id, word_index)`.
+    /// `None` when the content pointer is absent (default empty struct).
+    pub root_location: Option<(usize, usize)>,
     /// The payload's capability table, resolved by the caller against its own tables.
     pub cap_slots: Vec<CapSlot>,
 }
@@ -558,7 +559,7 @@ pub enum CapSlot {
 /// address the *payload's* table, which is why they are separate from the content.
 fn read_payload(
     payload: wire::rpc_capnp::payload::Reader<'_>,
-    _bytes: &[u8],
+    bytes: &[u8],
     budget: &mut Budget,
 ) -> Result<ParamsPayload> {
     let mut cap_slots = Vec::new();
@@ -570,48 +571,27 @@ fn read_payload(
         }
     }
 
-    // Copy the content pointer's object into a fresh message. `Payload.content` is
-    // pointer slot 0 of the payload struct.
-    let message = payload.reader.message();
-    let builder = capnp::message::Builder::new_default();
-    if payload.reader.is_pointer_non_null(0) {
+    // `Payload.content` is pointer slot 0 of the payload struct. Record where that
+    // pointer lives instead of copying the object it names into a new message: a
+    // `Reader::with_root` over the original frame resolves it in place, the same
+    // way C++ reads a nested object with `AnyPointer::Reader::getAs<T>()`.
+    //
+    // An absent content pointer yields a location whose `from_pointer` resolves to
+    // the empty struct, matching what a copy into a fresh message used to produce.
+    let root_location = if payload.reader.is_pointer_non_null(0) {
         let ptr_word = payload
             .reader
             .word_index()
             .checked_add(payload.reader.data_size_words())
             .ok_or(capnp::error::Error::OutOfBounds)?;
-        // The content becomes the message's *root*, not a field of a wrapper struct:
-        // a callee parses `params.reader().root()` expecting its parameter struct, and
-        // an extra level would make every generated accessor off by one.
-        //
-        // A content that is not a struct is not a copy failure to report: a
-        // `Bootstrap` answer's content is a capability, and this side never parses it —
-        // only the capability table matters there. Leaving the message empty keeps the
-        // payload complete without inventing a shape for it.
-        match capnp::message::copy::copy_object_as_root(
-            &builder,
-            message,
-            payload.reader.segment_id(),
-            ptr_word,
-            budget,
-        ) {
-            Ok(()) => {}
-            // A capability has no message shape, and the caller never parses these
-            // bytes: the capability table is what matters. An empty struct keeps the
-            // payload well-formed instead of producing a message with no segments.
-            Err(capnp::error::Error::NotACapability) => {
-                builder.init_root_struct(0, 0)?;
-            }
-            Err(error) => return Err(error),
-        }
+        Some((payload.reader.segment_id(), ptr_word))
     } else {
-        // Content is absent; an empty struct root makes the message parseable.
-        builder.init_root_struct(0, 0)?;
-    }
-    let content = builder.to_bytes()?;
+        None
+    };
 
     Ok(ParamsPayload {
-        bytes: Arc::new(content),
+        bytes: Arc::new(bytes.to_vec()),
+        root_location,
         cap_slots,
     })
 }
@@ -905,6 +885,7 @@ mod tests {
             method: 0,
             params: ParamsPayload {
                 bytes: Arc::new(vec![0u8; 16]),
+                root_location: None,
                 cap_slots: Vec::new(),
             },
             results_to_caller: true,
@@ -1015,17 +996,27 @@ mod tests {
             "the envelope has one data word"
         );
 
-        let params = capnp::message::Reader::new(&call.params.bytes).unwrap();
-        let mut budget = Budget::new(64);
-        let root = params.root(&mut budget).unwrap();
-        assert!(
-            root.data_size_words() <= 1,
-            "the params root is the copied content, not the envelope"
+        // The payload keeps the frame bytes in place and records where the content
+        // pointer lives, rather than copying the content into a standalone message.
+        assert_eq!(
+            call.params.bytes.len(),
+            bytes.len(),
+            "payload bytes are the frame, passed through without a copy"
         );
-        // The copied content is small: one segment, far smaller than the frame.
+        let (segment_id, word_index) = call
+            .params
+            .root_location
+            .expect("a call carries content");
+        assert_eq!(segment_id, 0, "single-segment frame");
+        assert!(word_index > 0, "content sits inside the Call, not at the root");
+
+        // Reading from the recorded location yields the content, not the envelope:
+        // this frame's content is a byte list, which is not a struct, so resolving
+        // it as a root struct fails while the envelope's root parses fine.
+        let params = capnp::message::Reader::with_root(&bytes, segment_id, word_index).unwrap();
         assert!(
-            call.params.bytes.len() < bytes.len(),
-            "the content was copied out, not passed through"
+            params.root(&mut Budget::new(64)).is_err(),
+            "the recorded root resolves the content (a list), not the envelope"
         );
     }
 

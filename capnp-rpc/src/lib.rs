@@ -306,6 +306,10 @@ impl Capability for BrokenCap {
 pub struct Params {
     bytes: Arc<Vec<u8>>,
     cap_table: CapTable,
+    /// Where the content root lives in `bytes`. `Some((0, 0))` for a caller-built
+    /// message; `Some((segment, word))` for a payload received over RPC, whose
+    /// content sits inside the `Call`/`Return` envelope. `None` for absent content.
+    root_location: Option<(usize, usize)>,
 }
 
 impl core::fmt::Debug for Params {
@@ -313,6 +317,7 @@ impl core::fmt::Debug for Params {
         f.debug_struct("Params")
             .field("bytes", &self.bytes.len())
             .field("capabilities", &self.cap_table.len())
+            .field("root_location", &self.root_location)
             .finish()
     }
 }
@@ -334,7 +339,35 @@ impl Params {
         // Validate eagerly so a malformed payload is rejected at the boundary rather
         // than halfway through a call.
         Reader::new(&bytes)?;
-        Ok(Self { bytes, cap_table })
+        Ok(Self {
+            bytes,
+            cap_table,
+            root_location: Some((0, 0)),
+        })
+    }
+
+    /// Wraps an inbound payload whose content root sits at `(segment, word)` of
+    /// a larger frame, avoiding a copy into a standalone message.
+    pub(crate) fn with_root(
+        bytes: Arc<Vec<u8>>,
+        cap_table: CapTable,
+        root_location: Option<(usize, usize)>,
+    ) -> Result<Self> {
+        match root_location {
+            Some((seg, word)) => Reader::with_root(&bytes, seg, word)?,
+            None => Reader::with_null_root(&bytes)?,
+        };
+        Ok(Self {
+            bytes,
+            cap_table,
+            root_location,
+        })
+    }
+
+    /// Where the content root lives: `(segment, word)`.
+    #[must_use]
+    pub(crate) fn root_location(&self) -> Option<(usize, usize)> {
+        self.root_location
     }
 
     /// The capabilities this payload's pointer indices refer to.
@@ -358,7 +391,10 @@ impl Params {
     /// # Errors
     /// Propagates parse errors.
     pub fn reader(&self) -> Result<Reader<'_>> {
-        Reader::new(&self.bytes)
+        match self.root_location {
+            Some((seg, word)) => Reader::with_root(&self.bytes, seg, word),
+            None => Reader::with_null_root(&self.bytes),
+        }
     }
 }
 
@@ -366,6 +402,8 @@ impl Params {
 pub struct Results {
     bytes: Arc<Vec<u8>>,
     cap_table: CapTable,
+    /// Where the content root lives within `bytes`; see [`Params`].
+    root_location: Option<(usize, usize)>,
 }
 
 impl core::fmt::Debug for Results {
@@ -373,6 +411,7 @@ impl core::fmt::Debug for Results {
         f.debug_struct("Results")
             .field("bytes", &self.bytes.len())
             .field("capabilities", &self.cap_table.len())
+            .field("root_location", &self.root_location)
             .finish()
     }
 }
@@ -392,13 +431,44 @@ impl Results {
     /// [`Error::Truncated`] when the bytes are not a parseable message.
     pub fn with_cap_table(bytes: Arc<Vec<u8>>, cap_table: CapTable) -> Result<Self> {
         Reader::new(&bytes)?;
-        Ok(Self { bytes, cap_table })
+        Ok(Self {
+            bytes,
+            cap_table,
+            root_location: Some((0, 0)),
+        })
+    }
+
+    /// Wraps an inbound payload whose content root sits at `(segment, word)` of
+    /// a larger frame, avoiding a copy into a standalone message.
+    pub(crate) fn with_root(
+        bytes: Arc<Vec<u8>>,
+        cap_table: CapTable,
+        root_location: Option<(usize, usize)>,
+    ) -> Result<Self> {
+        match root_location {
+            Some((seg, word)) => Reader::with_root(&bytes, seg, word)?,
+            None => Reader::with_null_root(&bytes)?,
+        };
+        Ok(Self {
+            bytes,
+            cap_table,
+            root_location,
+        })
     }
 
     /// The raw bytes.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// A shared handle to the bytes, for callers that need to retain them.
+    ///
+    /// Prefer this over `Arc::new(self.bytes().to_vec())`: the bytes are already
+    /// reference counted, so wrapping them again copies the whole message.
+    #[must_use]
+    pub fn bytes_arc(&self) -> Arc<Vec<u8>> {
+        Arc::clone(&self.bytes)
     }
 
     /// The capabilities this result's pointer indices refer to.
@@ -412,7 +482,10 @@ impl Results {
     /// # Errors
     /// Propagates parse errors.
     pub fn reader(&self) -> Result<Reader<'_>> {
-        Reader::new(&self.bytes)
+        match self.root_location {
+            Some((seg, word)) => Reader::with_root(&self.bytes, seg, word),
+            None => Reader::with_null_root(&self.bytes),
+        }
     }
 }
 

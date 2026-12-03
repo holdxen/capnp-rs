@@ -39,11 +39,6 @@ impl<'m, 'a> StructReader<'m, 'a> {
         }
     }
 
-    /// Resolves the root pointer of the message.
-    pub(crate) fn root(msg: &'m Reader<'a>, budget: &mut Budget) -> Result<Self> {
-        Self::from_pointer(msg, budget, 0, 0)
-    }
-
     /// Builds a handle for an already-resolved body.
     ///
     /// Used by canonicalization, which locates bodies while following pointers and

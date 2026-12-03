@@ -450,7 +450,9 @@ async fn a_chat_round_trip_carries_every_shape() -> capnp::error::Result<()> {
     .expect("history succeeds");
 
     let (count, shapes) = {
-        let reader = Reader::new(results.bytes())?;
+        // Use the payload's reader: it knows where the content root sits inside the
+        // frame, so the bytes need no copy into a standalone message.
+        let reader = results.reader()?;
         let mut budget = Budget::new(1 << 20);
         let out = chat::history_results::Reader { reader: reader.root(&mut budget)? };
         let list = out.get_messages(&mut budget)?;
