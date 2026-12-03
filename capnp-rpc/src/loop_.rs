@@ -778,6 +778,36 @@ mod tests {
         assert_eq!(receive_bytes(&bytes).unwrap(), Inbound::Bootstrap(0));
     }
 
+    /// The generated `Message` union builders select their member.
+    ///
+    /// A message written through one of these must be readable back through the same
+    /// reader, which only works if the union discriminant was written. The checked-in
+    /// `rpc_capnp.rs` was generated before the generator emitted the selection, so every
+    /// builder in it wrote a payload with no member selected — the frame decoded as
+    /// whatever `Message` defaults to.
+    #[test]
+    fn generated_union_builders_write_their_discriminant() {
+        use capnp::message::Builder;
+
+        // `Message.kind` is a group holding the union; `init_bootstrap` selects
+        // `bootstrap` (ordinal 8) and returns the body builder.
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(1, 1).unwrap();
+        let msg = wire::rpc_capnp::message::Builder { builder: root };
+        msg.init_bootstrap().unwrap();
+        let bytes = builder.to_bytes().unwrap();
+
+        let reader = capnp::message::Reader::new(&bytes).unwrap();
+        let mut budget = Budget::new(64);
+        let root = reader.root(&mut budget).unwrap();
+        let msg = wire::rpc_capnp::message::Reader { reader: root };
+        assert_eq!(
+            msg.which(),
+            Some(wire::rpc_capnp::message::MessageWhich::Bootstrap),
+            "the builder must select the member it initialised"
+        );
+    }
+
     /// Every return variant must decode to a distinct action: collapsing them would
     /// make a canceled call look successful.
     #[test]
