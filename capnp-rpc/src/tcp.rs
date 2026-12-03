@@ -35,13 +35,27 @@ use crate::connection::Connection;
 /// The largest message this transport will read, in body words.
 ///
 /// A hostile peer can otherwise claim a huge message and make the reader allocate it
-/// before any content arrives. Sixteen million words is 128 MiB, which is generous for
-/// a protocol that carries calls and returns.
+/// before any content arrives.
+///
+/// ## Why this is the traversal limit, not a number of its own
+///
+/// It equals [`capnp::message::DEFAULT_TRAVERSAL_LIMIT_WORDS`], which is the default of
+/// `ReaderOptions::traversalLimitInWords` in the C++ implementation. The equality is
+/// deliberate, and the reference implementation states the reason:
+///
+/// > Don't accept a message which the receiver couldn't possibly traverse without
+/// > hitting the traversal limit.
+///
+/// A transport that accepts more than the reader can traverse allocates and copies a
+/// frame only to reject it during parsing — the copy is the expensive part, and it
+/// happens on the thread that owns the socket. Since [`crate::loop_`]'s `receive`
+/// parses with `Budget::default_limits()`, a larger limit here could never admit a
+/// message that would survive.
 ///
 /// The limit applies to the bodies; the segment table is bounded separately by the
 /// segment count. `capnp::serialize::frame_length` is where both are enforced, so
 /// `capnp-futures` and this transport reject the same frames.
-pub const WORD_LIMIT: usize = 16 * 1024 * 1024;
+pub const WORD_LIMIT: usize = capnp::message::DEFAULT_TRAVERSAL_LIMIT_WORDS;
 
 /// An asynchronous RPC connection over any bidirectional stream.
 ///
@@ -386,6 +400,74 @@ mod in_memory {
             .expect("write partial");
         drop(left);
         assert!(read_frame_within(&mut right, "a frame").await.is_err());
+    }
+
+    /// The transport limit must equal the parser's traversal limit.
+    ///
+    /// The boundary tests around it use `WORD_LIMIT` symbolically, so they keep passing
+    /// if the constant is raised — they check the arithmetic, not the policy. This is
+    /// the one that fails when the transport starts accepting frames the reader cannot
+    /// traverse, which is the mistake the reference implementation's comment warns
+    /// about ("don't accept a message which the receiver couldn't possibly traverse").
+    #[test]
+    fn the_word_limit_is_the_traversal_limit() {
+        assert_eq!(
+            WORD_LIMIT,
+            capnp::message::DEFAULT_TRAVERSAL_LIMIT_WORDS,
+            "WORD_LIMIT must track the parser's limit, not exceed it"
+        );
+    }
+
+    /// A frame declaring more than [`WORD_LIMIT`] is refused before it is read.
+    ///
+    /// A segment's word count is a `u32`, so one table entry lets a hostile peer
+    /// declare up to 32 GiB of body for the cost of four bytes. Refusing at the table
+    /// is what keeps that declaration from becoming an allocation and a copy: the
+    /// check runs on the header, and `fill` is never called for the bodies.
+    ///
+    /// `WORD_LIMIT` is the traversal limit rather than a value of its own, so a frame
+    /// this rejects is one the parser would also have rejected — which is the point:
+    /// the transport should not read bytes that cannot survive parsing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_frame_over_the_word_limit_is_refused_at_the_header() {
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let mut right = Transport::new(Connection::new(None), b);
+        let mut left = Transport::new(Connection::new(None), a);
+
+        // One segment whose body word count is one past the limit.
+        let declared = u32::try_from(WORD_LIMIT + 1).expect("fits in a table entry");
+        let mut header = [0u8; BYTES_PER_WORD];
+        header[0..4].copy_from_slice(&0u32.to_le_bytes()); // one segment
+        header[4..8].copy_from_slice(&declared.to_le_bytes());
+
+        // Only the header is written: the body is never sent, and never asked for.
+        left.write_frame(&header).await.expect("write the header");
+        let refused = read_frame_within(&mut right, "a refusal").await;
+        assert!(
+            matches!(refused, Err(capnp::error::Error::LimitExceeded)),
+            "a frame past the limit must be refused, got {refused:?}"
+        );
+    }
+
+    /// The limit itself is accepted, so the check is not off by one.
+    ///
+    /// Writing a body that size would take real memory, so this asserts the boundary
+    /// through `frame_length`, which is the function the transport calls.
+    #[test]
+    fn the_word_limit_itself_passes_the_length_check() {
+        let mut header = [0u8; BYTES_PER_WORD];
+        header[0..4].copy_from_slice(&0u32.to_le_bytes());
+        header[4..8].copy_from_slice(&u32::try_from(WORD_LIMIT).unwrap().to_le_bytes());
+        assert!(
+            capnp::serialize::frame_length(&header, &[], WORD_LIMIT).is_ok(),
+            "exactly at the limit must be accepted"
+        );
+        header[4..8].copy_from_slice(&u32::try_from(WORD_LIMIT + 1).unwrap().to_le_bytes());
+        assert_eq!(
+            capnp::serialize::frame_length(&header, &[], WORD_LIMIT).unwrap_err(),
+            capnp::error::Error::LimitExceeded,
+            "one word over must be refused"
+        );
     }
 
     /// An RPC round trip over a pipe: bootstrap, answer, finish.

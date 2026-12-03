@@ -1813,6 +1813,51 @@ let mut started = self.started.lock()?;     // 同一作用域内，第二把
 - 竞争者都是同进程内的短临界区，所以 park 的上限是「另一个线程那几十纳秒」；
 - 真正长时间占用 tokio 线程的是 `handle` 里的帧拷贝（128 MB → 24 ms），已在上一轮记录。
 
+### 11.6.26 `WORD_LIMIT` 对齐到遍历限制（128 MiB → 64 MiB）
+
+`capnp-rpc/src/tcp.rs` 的 `WORD_LIMIT` 原是 `16 * 1024 * 1024` words（128 MiB），
+文档理由只有一句「对 call/return 协议很宽裕」——**没有依据**。查证后的结论：
+
+**C++ 的实现明确反对这种宽容。** `c++/src/capnp/serialize.c++` 在读取流式消息时：
+
+```cpp
+KJ_REQUIRE(totalWords <= options.traversalLimitInWords, "Message is too large.");
+```
+
+注释原文：
+
+> **"Don't accept a message which the receiver couldn't possibly traverse without
+> hitting the traversal limit."**
+
+`serialize-async.c++` 也有对应的一条（`incoming RPC message exceeds size limit`）。
+`serialize.h` 本身没有任何消息大小常量——大小完全由 `ReaderOptions` 决定，默认
+`traversalLimitInWords = 8 * 1024 * 1024` words = 64 MiB，与我们的
+`DEFAULT_TRAVERSAL_LIMIT_WORDS` 一致。RPC 层不自设上限，`rpc.c++` 里没有构造自定义
+`ReaderOptions`。
+
+于是我们内部原本是矛盾的：
+
+| 常量 | 值 | 依据 |
+|---|---|---|
+| `capnp::message::DEFAULT_TRAVERSAL_LIMIT_WORDS` | 8M words = 64 MiB | 「matching upstream's `ReaderOptions::new()`」 |
+| `capnp_rpc::tcp::WORD_LIMIT` | 16M words = 128 MiB | 「很宽裕」（无依据） |
+
+而 `loop_::receive` 正是用 `Budget::default_limits()`（8M words）解析入站帧。也就是说
+128 MiB 的传输上限**从来没有实际收益**：8M–16M words 的帧会被读进内存、被 `handle`
+的 `bytes.to_vec()` 拷贝（128 MiB 约 24 ms），然后在解析阶段被预算拒绝。
+
+改为 `WORD_LIMIT = capnp::message::DEFAULT_TRAVERSAL_LIMIT_WORDS`，并把 C++ 的那句
+原则写进文档。顺带把最坏情况的拷贝从 24 ms 降到约 1.5 ms。
+
+**新增三条测试**，其中一条是这次的关键：
+
+- `the_word_limit_is_the_traversal_limit`——断言两者相等。边界测试用的是**符号**
+  `WORD_LIMIT`，所以把常量改大后它们照样通过（验证过：改回 128 MiB 时 MISSED）。
+  真正能抓到「传输层比解析器更宽容」的是这条等式。
+- `a_frame_over_the_word_limit_is_refused_at_the_header`——声明一个大到越界的段，
+  只写表头，断言拒绝。段字数是 `u32`，一个表项让对端用四字节声明 32 GiB 的 body。
+- `the_word_limit_itself_passes_the_length_check`——确认不是 off-by-one。
+
 ### 11.7 codegen 在 RPC 压力下修掉的四个缺陷
 
 RPC 层第一次真正**读取**生成代码，暴露了四个「能编译但读错字」的缺陷。它们都不是
@@ -2015,8 +2060,30 @@ level 3。这张表是按 `rpc.capnp` 每个声明后的 `# **(level N)**` 标�
 | 3 | `Provide` `Accept` `ThirdPartyAnswer` `ThirdPartyCapDescriptor`（三方移交） |
 | 4 | `Join`（三方**引入**的认证，比 level 3 更靠后） |
 
-本实现的覆盖：level 0 与 level 1 全部；level 2 及以上未实现（`SturdyRef` 属于持久
-能力，需要地址簿，与传输无关）。
+本实现的覆盖：level 0 与 level 1 全部；level 2 及以上未实现。
+
+**C++ 参考实现也只到 level 1**（2026-12 查证）。证据有三条：
+
+1. `c++/src/capnp/rpc.c++` 的 `handleMessage` 只分派九种消息——`UNIMPLEMENTED`、
+   `ABORT`、`BOOTSTRAP`、`CALL`、`RETURN`、`FINISH`、`RESOLVE`、`RELEASE`、
+   `DISEMBARGO`。没有 `PROVIDE`/`ACCEPT`（level 3）、没有 `JOIN`（level 4），其余
+   走 `default:` 回 `unimplemented`。
+2. level 3 的 `thirdPartyHosted` 描述符只被当作 vine 透传，注释直说
+   `// We don't support third-party caps, so use the vine instead.`——这正是
+   `rpc.capnp` 给 level 1/2 规定的降级路径（「may simply send calls to its vine」）。
+3. `rpc.h` 里的 `ProvisionId` / `RecipientId` / `ThirdPartyCapId` / `JoinResult`
+   只出现在 `VatNetwork` 的模板参数中——接口预留了形状，`rpc.c++` 从不构造这些消息。
+
+所以 level 2/3/4 的缺口不是「我们落后于参考实现」，而是**协议只给了形状、没给内容**：
+`SturdyRef`、`ProvisionId`、`RecipientId`、`ThirdPartyCapId`、`JoinResult` 在
+`rpc.capnp` 里全是 `AnyPointer`，其内容由各网络自行定义（「All vats in a vat network
+must agree on these parameters」）。不同实现之间除非共享同一套参数定义，否则无法互通——
+这里没有可对照的互操作目标。
+
+`rpc.capnp` 自己也把 level 1 当作实际目标：「For many applications, level 1 support
+will be sufficient」；level 0 是「temporary stepping-stone toward level 1」；level 4
+的 join 在「每对 vat 最多一条连接」的网络里「will rarely -- perhaps never -- be
+needed」。
 
 **教训**：`Resolve` 曾经被我归进「level 3 与 unimplemented 都合规」，实际是 level 1，
 于是它在 PLAN 里以「范围」的面目存在了好几轮，而它是个真实缺口。凭记忆分层会漏掉
