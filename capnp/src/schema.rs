@@ -723,13 +723,18 @@ impl<'a> DynamicStruct<'a> {
 /// The mirror of [`DynamicStruct`]: a generated accessor knows its field offsets because
 /// they are compiled in, and this applies the same offsets from data instead. Both
 /// follow the `value XOR default` rule and both select a union member before writing it.
+///
+/// Gated on `alloc` like every other builder: writing a struct needs an
+/// `Allocator`, and the no-allocator build has no `Arena` to write into.
+#[cfg(feature = "alloc")]
 #[derive(Clone, Copy)]
 pub struct DynamicStructBuilder<'a, A: crate::message::Allocator = crate::message::HeapAllocator> {
     builder: crate::message::StructBuilder<'a, A>,
     schema: &'static StructSchema,
 }
 
-impl<A: crate::message::Allocator> std::fmt::Debug for DynamicStructBuilder<'_, A> {
+#[cfg(feature = "alloc")]
+impl<A: crate::message::Allocator> core::fmt::Debug for DynamicStructBuilder<'_, A> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("DynamicStructBuilder")
             .field("schema", &self.schema.name)
@@ -737,6 +742,7 @@ impl<A: crate::message::Allocator> std::fmt::Debug for DynamicStructBuilder<'_, 
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
     /// Wraps a struct handle with a schema.
     #[must_use]
@@ -903,6 +909,7 @@ impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
 /// A struct field is inline storage, not a pointer, so "setting" one means allocating it
 /// at the field's shape and writing every field — there is no way to point at another
 /// message's struct.
+#[cfg(feature = "alloc")]
 fn write_struct_into<A: crate::message::Allocator + Copy>(
     parent: &crate::message::StructBuilder<'_, A>,
     offset: usize,
@@ -932,6 +939,7 @@ fn write_struct_into<A: crate::message::Allocator + Copy>(
 }
 
 /// Writes every field of `source` into `child`, which must have `schema`'s shape.
+#[cfg(feature = "alloc")]
 fn copy_struct_body_fields<A: crate::message::Allocator + Copy>(
     child: &crate::message::StructBuilder<'_, A>,
     source: &DynamicStruct<'_>,
@@ -953,6 +961,7 @@ fn copy_struct_body_fields<A: crate::message::Allocator + Copy>(
 /// The destination is allocated at the source's length and element size, then each
 /// element is written. A list cannot be shared between messages: its elements are
 /// pointers into the source, which mean nothing in the destination.
+#[cfg(feature = "alloc")]
 fn copy_list_into<A: crate::message::Allocator + Copy>(
     parent: &crate::message::StructBuilder<'_, A>,
     offset: usize,
