@@ -737,6 +737,53 @@ mod tests {
         assert_eq!(second_row.element_count, 0, "the empty nested list survived");
     }
 
+    /// Reading an inactive union member is an error, not the active member's value.
+    ///
+    /// Union members share storage, so `plain` and `flag` inhabit the same slot: a
+    /// dynamic reader that skips the discriminant returns whatever the selected member
+    /// holds, and the caller has no way to notice. The check belongs in the reader
+    /// because that is the only place the discriminant is in scope.
+    ///
+    /// The schema is the generated one, so the offsets are the compiler's — a hand-built
+    /// table here would test my arithmetic instead.
+    #[test]
+    fn reading_an_inactive_union_member_is_an_error() {
+        use super::shapes_capnp::shapes::choice;
+        use ::capnp::schema::Value;
+
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(6, 15).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+        // Select `missing` (a Void member) and write nothing: the storage stays zero,
+        // so any member read without the discriminant check would report its default
+        // rather than "not selected".
+        shapes
+            .reborrow_choice()
+            .set_which(choice::ChoiceWhich::Missing)
+            .unwrap();
+        let bytes = builder.to_bytes().unwrap();
+
+        let (reader, mut budget) = read(&bytes);
+        let dynamic =
+            ::capnp::schema::read_root(&reader, &super::shapes_capnp::shapes::SHAPES_SCHEMA, &mut budget)
+                .expect("the root reads");
+
+        // The group holding the union is itself a field of the struct.
+        let Value::Struct(choice) = dynamic.get("choice").expect("the group reads") else {
+            panic!("a group reads as a struct view");
+        };
+        assert_eq!(choice.which().unwrap(), Some(3), "`missing` is the fourth member");
+
+        // An inactive data member must be refused. `plain` is UInt16 with a default of
+        // 500; reading it anyway would report 500 and look entirely plausible.
+        assert!(
+            matches!(choice.get("plain"), Err(::capnp::error::Error::BuildFailed(_))),
+            "an inactive member has no value to report"
+        );
+        // A Void member has no storage at all, so it is readable when selected.
+        assert!(matches!(choice.get("missing"), Ok(Value::Void)));
+    }
+
     /// The generated schema table carries each field's default as data.
     ///
     /// A dynamic reader applies the same `value XOR default` rule the generated

@@ -437,11 +437,28 @@ impl<'a> DynamicStruct<'a> {
     /// Reads the field described by `field`.
     ///
     /// A field belonging to a union that is not active still reads (its slot exists in
-    /// the message); callers wanting union semantics should check [`Self::which`] first.
+    /// the message).
+    ///
+    /// ## A union member must be active
+    ///
+    /// Union members share storage, so reading an inactive member returns whatever the
+    /// active one holds — a plausible number with nothing to compare against. The
+    /// discriminant is therefore checked here rather than left to the caller: reporting
+    /// a value that belongs to a different member is the failure mode a dynamic reader
+    /// cannot make visible afterwards.
     ///
     /// # Errors
-    /// [`Error::OutOfBounds`] when a data slot or pointer slot is missing.
+    /// - [`Error::BuildFailed`] when `field` is a union member that is not selected.
+    /// - [`Error::OutOfBounds`] when a data slot or pointer slot is missing.
     pub fn get_field(&self, field: &'static Field) -> Result<Value<'a>> {
+        if let Some(expected) = field.discriminant {
+            let actual = self.which()?;
+            if actual != Some(expected) {
+                return Err(Error::BuildFailed(
+                    "field is not the active member of its union",
+                ));
+            }
+        }
         let offset = usize::try_from(field.offset).map_err(|_| Error::OutOfBounds)?;
         // `value XOR default` applies to every data field, so the mask travels with the
         // read rather than with the type. A field with no default has a zero mask, and

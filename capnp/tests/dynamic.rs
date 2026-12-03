@@ -223,18 +223,21 @@ fn unknown_field_is_an_error() {
 
 #[test]
 fn schema_reports_the_union_discriminant() {
+    // Both members are 16-bit at offset 0, so each occupies bytes 0..2 of word 0 and
+    // the 16-bit discriminant at slot 1 occupies 2..4. A 32-bit member would span
+    // 0..4 and overlap the discriminant.
     static UNION_FIELDS: &[Field] = &[
         Field {
             name: "a",
             offset: 0,
-            ty: Type::UInt(32),
+            ty: Type::UInt(16),
             discriminant: Some(0),
             default: FieldDefault::Zero,
         },
         Field {
             name: "b",
             offset: 0,
-            ty: Type::UInt(32),
+            ty: Type::UInt(16),
             discriminant: Some(1),
             default: FieldDefault::Zero,
         },
