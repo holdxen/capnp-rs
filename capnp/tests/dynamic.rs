@@ -7,7 +7,7 @@
 
 use capnp::error::Error;
 use capnp::message::{Budget, Builder, Reader};
-use capnp::schema::{self, Field, StructSchema, Type, Value};
+use capnp::schema::{self, Field, FieldDefault, StructSchema, Type, Value};
 
 /// Schema for the struct built below:
 ///
@@ -33,6 +33,7 @@ static CHILD_FIELDS: &[Field] = &[Field {
     offset: 0,
     ty: Type::UInt(16),
     discriminant: None,
+    default: FieldDefault::Zero,
 }];
 
 static CHILD_SCHEMA: StructSchema = StructSchema {
@@ -49,42 +50,49 @@ static SPAN_FIELDS: &[Field] = &[
         offset: 0,
         ty: Type::UInt(32),
         discriminant: None,
+        default: FieldDefault::Zero,
     },
     Field {
         name: "count",
         offset: 1,
         ty: Type::UInt(64),
         discriminant: None,
+        default: FieldDefault::Zero,
     },
     Field {
         name: "ratio",
         offset: 1,
         ty: Type::Float(64),
         discriminant: None,
+        default: FieldDefault::Zero,
     },
     Field {
         name: "ready",
         offset: 128,
         ty: Type::Bool,
         discriminant: None,
+        default: FieldDefault::Zero,
     },
     Field {
         name: "name",
         offset: 0,
         ty: Type::Text,
         discriminant: None,
+        default: FieldDefault::Zero,
     },
     Field {
         name: "blob",
         offset: 1,
         ty: Type::Data,
         discriminant: None,
+        default: FieldDefault::Zero,
     },
     Field {
         name: "child",
         offset: 2,
         ty: Type::Struct(&CHILD_SCHEMA),
         discriminant: None,
+        default: FieldDefault::Zero,
     },
 ];
 
@@ -221,12 +229,14 @@ fn schema_reports_the_union_discriminant() {
             offset: 0,
             ty: Type::UInt(32),
             discriminant: Some(0),
+            default: FieldDefault::Zero,
         },
         Field {
             name: "b",
             offset: 0,
             ty: Type::UInt(32),
             discriminant: Some(1),
+            default: FieldDefault::Zero,
         },
     ];
     static UNION_SCHEMA: StructSchema = StructSchema {
@@ -275,13 +285,14 @@ fn dynamic_struct_is_send_and_sync() {
 /// struct Item { value @0 :UInt16; }
 /// ```
 mod lists {
-    use super::{Budget, Builder, Field, Reader, StructSchema, Type, Value, schema};
+    use super::{Budget, Builder, Field, FieldDefault, Reader, StructSchema, Type, Value, schema};
 
     static ITEM_FIELDS: &[Field] = &[Field {
         name: "value",
         offset: 0,
         ty: Type::UInt(16),
         discriminant: None,
+        default: FieldDefault::Zero,
     }];
 
     static ITEM_SCHEMA: StructSchema = StructSchema {
@@ -300,6 +311,7 @@ mod lists {
         offset: 0,
         ty: ITEM_LIST_TYPE,
         discriminant: None,
+        default: FieldDefault::Zero,
     }];
 
     static LISTS_SCHEMA: StructSchema = StructSchema {

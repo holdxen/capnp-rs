@@ -167,6 +167,7 @@ pub mod hello_world {
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
         pub fn set_name(&self, value: &str) -> ::capnp::error::Result<()> {
+
             self.builder.set_text(0, value)
         }
     }
@@ -185,6 +186,7 @@ pub mod hello_world {
             offset: 0,
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
@@ -250,6 +252,7 @@ pub mod hello_world {
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
         pub fn init_request(&self) -> ::capnp::error::Result<super::hello_request::Builder<'a>> {
+
             let inner = self.builder.init_struct(0, 0, 1)?;
             Ok(super::hello_request::Builder { builder: inner })
         }
@@ -269,6 +272,7 @@ pub mod hello_world {
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::hello_request::HELLO_REQUEST_SCHEMA),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
@@ -336,6 +340,7 @@ pub mod hello_world {
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
         pub fn set_message(&self, value: &str) -> ::capnp::error::Result<()> {
+
             self.builder.set_text(0, value)
         }
     }
@@ -354,6 +359,7 @@ pub mod hello_world {
             offset: 0,
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
@@ -419,6 +425,7 @@ pub mod hello_world {
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
         pub fn init_reply(&self) -> ::capnp::error::Result<super::hello_reply::Builder<'a>> {
+
             let inner = self.builder.init_struct(0, 0, 1)?;
             Ok(super::hello_reply::Builder { builder: inner })
         }
@@ -438,6 +445,7 @@ pub mod hello_world {
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::hello_reply::HELLO_REPLY_SCHEMA),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }

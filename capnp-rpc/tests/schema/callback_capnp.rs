@@ -447,6 +447,7 @@ pub mod greeter {
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
         pub fn set_name(&self, value: &str) -> ::capnp::error::Result<()> {
+
             self.builder.set_text(0, value)
         }
         /// Sets `replyTo` to capability table index `index`.
@@ -473,12 +474,14 @@ pub mod greeter {
             offset: 0,
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "replyTo",
             offset: 1,
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
@@ -546,6 +549,7 @@ pub mod greeter {
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
         pub fn set_message(&self, value: &str) -> ::capnp::error::Result<()> {
+
             self.builder.set_text(0, value)
         }
     }
@@ -564,6 +568,7 @@ pub mod greeter {
             offset: 0,
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }

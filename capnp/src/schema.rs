@@ -111,6 +111,46 @@ impl Type {
     }
 }
 
+/// A data field's declared default, in the form `value XOR default` needs.
+///
+/// ## Why the bits, not a typed value
+///
+/// Cap'n Proto stores every data field as `value XOR default`, so a reader that wants the
+/// logical value has to know the default's bit pattern in the field's own width. A typed
+/// representation would have to carry every width anyway, and the accessors it feeds
+/// (`get_u16_masked`, `set_u16_masked`, ...) take the mask as an integer. The bits are
+/// therefore kept as a `u64` and narrowed at the call site.
+///
+/// Only data fields have one. A pointer field's default is an object in another message
+/// — text and data literals are handled separately by the generated accessors, and a
+/// struct or list default is not expressible here at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldDefault {
+    /// No declared default, or a default whose bits are all zero: no mask is needed.
+    Zero,
+    /// A non-zero default, already narrowed to the field's width.
+    Bits(u64),
+}
+
+impl FieldDefault {
+    /// The bits, or `0` when there is no default.
+    ///
+    /// Lets a caller read a field without branching: XOR with zero is the identity.
+    #[must_use]
+    pub const fn bits(self) -> u64 {
+        match self {
+            Self::Zero => 0,
+            Self::Bits(bits) => bits,
+        }
+    }
+
+    /// Whether the default contributes a non-zero mask.
+    #[must_use]
+    pub const fn is_zero(self) -> bool {
+        matches!(self, Self::Zero)
+    }
+}
+
 /// One field of a struct.
 #[derive(Debug)]
 pub struct Field {
@@ -122,6 +162,11 @@ pub struct Field {
     pub ty: Type,
     /// Union discriminant value, or `None` when the field is not in a union.
     pub discriminant: Option<u16>,
+    /// The field's declared default, for the `value XOR default` rule.
+    ///
+    /// A dynamic reader needs this to produce the logical value; a generated accessor
+    /// has the mask baked into its body and does not read this field.
+    pub default: FieldDefault,
 }
 
 /// A struct's shape: its size and its fields.
@@ -477,18 +522,21 @@ mod tests {
                 offset: 0,
                 ty: Type::UInt(32),
                 discriminant: None,
+                default: FieldDefault::Zero,
             },
             Field {
                 name: "name",
                 offset: 0,
                 ty: Type::Text,
                 discriminant: None,
+                default: FieldDefault::Zero,
             },
             Field {
                 name: "items",
                 offset: 1,
                 ty: Type::List(&TEXT),
                 discriminant: None,
+                default: FieldDefault::Zero,
             },
         ];
         static SCHEMA: StructSchema = StructSchema {

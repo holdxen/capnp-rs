@@ -364,90 +364,105 @@ pub mod message {
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&self::MESSAGE_SCHEMA),
             discriminant: Some(0),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "abort",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::exception::EXCEPTION_SCHEMA),
             discriminant: Some(1),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "bootstrap",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::bootstrap::BOOTSTRAP_SCHEMA),
             discriminant: Some(8),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "call",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::call::CALL_SCHEMA),
             discriminant: Some(2),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "return",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::r#return::RETURN_SCHEMA),
             discriminant: Some(3),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "finish",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::finish::FINISH_SCHEMA),
             discriminant: Some(4),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "resolve",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::resolve::RESOLVE_SCHEMA),
             discriminant: Some(5),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "release",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::release::RELEASE_SCHEMA),
             discriminant: Some(6),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "disembargo",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::disembargo::DISEMBARGO_SCHEMA),
             discriminant: Some(13),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "obsoleteSave",
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(7),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "obsoleteDelete",
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(9),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "provide",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::provide::PROVIDE_SCHEMA),
             discriminant: Some(10),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "accept",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::accept::ACCEPT_SCHEMA),
             discriminant: Some(11),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "thirdPartyAnswer",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::third_party_answer::THIRD_PARTY_ANSWER_SCHEMA),
             discriminant: Some(14),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "join",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::join::JOIN_SCHEMA),
             discriminant: Some(12),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
 }
@@ -618,36 +633,42 @@ pub mod exception {
             offset: 0,
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "type",
             offset: 2,
             ty: ::capnp::schema::Type::UInt(16),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "obsoleteIsCallersFault",
             offset: 0,
             ty: ::capnp::schema::Type::Bool,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "obsoleteDurability",
             offset: 1,
             ty: ::capnp::schema::Type::UInt(16),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "trace",
             offset: 1,
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "details",
             offset: 2,
             ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Struct(&self::detail::DETAIL_SCHEMA)),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     pub mod r#type {
@@ -735,12 +756,14 @@ impl Type {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(64),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "data",
             offset: 0,
             ty: ::capnp::schema::Type::Data,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
@@ -965,54 +988,63 @@ pub mod call {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "target",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::message_target::MESSAGE_TARGET_SCHEMA),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "interfaceId",
             offset: 1,
             ty: ::capnp::schema::Type::UInt(64),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "methodId",
             offset: 2,
             ty: ::capnp::schema::Type::UInt(16),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "allowThirdPartyTailCall",
             offset: 128,
             ty: ::capnp::schema::Type::Bool,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "noPromisePipelining",
             offset: 129,
             ty: ::capnp::schema::Type::Bool,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "onlyPromisePipeline",
             offset: 130,
             ty: ::capnp::schema::Type::Bool,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "params",
             offset: 1,
             ty: ::capnp::schema::Type::Struct(&super::payload::PAYLOAD_SCHEMA),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "sendResultsTo",
             offset: 0,
             ty: ::capnp::schema::Type::Group(&self::send_results_to::SEND_RESULTS_TO_SCHEMA),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     pub mod send_results_to {
@@ -1107,18 +1139,21 @@ pub mod call {
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(0),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "yourself",
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(1),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "thirdParty",
             offset: 2,
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(2),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
@@ -1342,54 +1377,63 @@ pub mod r#return {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "releaseParamCaps",
             offset: 32,
             ty: ::capnp::schema::Type::Bool,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Bits(1),
         },
         ::capnp::schema::Field {
             name: "noFinishNeeded",
             offset: 33,
             ty: ::capnp::schema::Type::Bool,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "results",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::payload::PAYLOAD_SCHEMA),
             discriminant: Some(0),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "exception",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::exception::EXCEPTION_SCHEMA),
             discriminant: Some(1),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "canceled",
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(2),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "resultsSentElsewhere",
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(3),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "takeFromOtherQuestion",
             offset: 2,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: Some(4),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "awaitFromThirdParty",
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(5),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
 }
@@ -1494,18 +1538,21 @@ pub mod finish {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "releaseResultCaps",
             offset: 32,
             ty: ::capnp::schema::Type::Bool,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Bits(1),
         },
         ::capnp::schema::Field {
             name: "requireEarlyCancellationWorkaround",
             offset: 33,
             ty: ::capnp::schema::Type::Bool,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Bits(1),
         },
     ];
 }
@@ -1673,18 +1720,21 @@ pub mod resolve {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "cap",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::cap_descriptor::CAP_DESCRIPTOR_SCHEMA),
             discriminant: Some(0),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "exception",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::exception::EXCEPTION_SCHEMA),
             discriminant: Some(1),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
 }
@@ -1776,12 +1826,14 @@ pub mod release {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "referenceCount",
             offset: 1,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
 }
@@ -1864,12 +1916,14 @@ pub mod bootstrap {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "deprecatedObjectId",
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
 }
@@ -1971,18 +2025,21 @@ pub mod provide {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "target",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::message_target::MESSAGE_TARGET_SCHEMA),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "recipient",
             offset: 1,
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
 }
@@ -2080,18 +2137,21 @@ pub mod accept {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "provision",
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "embargo",
             offset: 1,
             ty: ::capnp::schema::Type::Data,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
 }
@@ -2193,18 +2253,21 @@ pub mod join {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "target",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::message_target::MESSAGE_TARGET_SCHEMA),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "keyPart",
             offset: 1,
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
 }
@@ -2301,12 +2364,14 @@ pub mod disembargo {
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::message_target::MESSAGE_TARGET_SCHEMA),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "context",
             offset: 0,
             ty: ::capnp::schema::Type::Group(&self::context::CONTEXT_SCHEMA),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     pub mod context {
@@ -2434,18 +2499,21 @@ pub mod disembargo {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: Some(0),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "receiverLoopback",
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: Some(1),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "accept",
             offset: 1,
             ty: ::capnp::schema::Type::Data,
             discriminant: Some(2),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
@@ -2529,12 +2597,14 @@ pub mod third_party_answer {
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "answerId",
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
 }
@@ -2683,12 +2753,14 @@ pub mod message_target {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: Some(0),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "promisedAnswer",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::promised_answer::PROMISED_ANSWER_SCHEMA),
             discriminant: Some(1),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
 }
@@ -2783,12 +2855,14 @@ pub mod payload {
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "capTable",
             offset: 1,
             ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Struct(&super::cap_descriptor::CAP_DESCRIPTOR_SCHEMA)),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
 }
@@ -2892,12 +2966,14 @@ pub mod promised_answer {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "transform",
             offset: 0,
             ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Struct(&self::op::OP_SCHEMA)),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     pub mod op {
@@ -2998,12 +3074,14 @@ pub mod promised_answer {
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(0),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "getPointerField",
             offset: 1,
             ty: ::capnp::schema::Type::UInt(16),
             discriminant: Some(1),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
@@ -3251,42 +3329,49 @@ pub mod cap_descriptor {
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(0),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "senderHosted",
             offset: 1,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: Some(1),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "senderPromise",
             offset: 1,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: Some(2),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "receiverHosted",
             offset: 1,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: Some(3),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "receiverAnswer",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::promised_answer::PROMISED_ANSWER_SCHEMA),
             discriminant: Some(4),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "thirdPartyHosted",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::third_party_cap_descriptor::THIRD_PARTY_CAP_DESCRIPTOR_SCHEMA),
             discriminant: Some(5),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "attachedFd",
             offset: 2,
             ty: ::capnp::schema::Type::UInt(8),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
 }
@@ -3369,12 +3454,14 @@ pub mod third_party_cap_descriptor {
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "vineId",
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
 }

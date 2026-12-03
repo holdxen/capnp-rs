@@ -737,6 +737,46 @@ mod tests {
         assert_eq!(second_row.element_count, 0, "the empty nested list survived");
     }
 
+    /// The generated schema table carries each field's default as data.
+    ///
+    /// A dynamic reader applies the same `value XOR default` rule the generated
+    /// accessors bake into their bodies, so it needs the mask at run time. Without it
+    /// every defaulted field would read as its default — a silent misread, and the one
+    /// failure mode that looks correct until compared against the static read.
+    ///
+    /// The assertions are on the *bits*, because that is the form `FieldDefault` stores
+    /// and the form the accessors take.
+    #[test]
+    fn the_schema_table_records_each_fields_default() {
+        use super::shapes_capnp::shapes::SHAPES_SCHEMA;
+        use ::capnp::schema::FieldDefault;
+
+        let bits = |name: &str| {
+            SHAPES_SCHEMA
+                .field(name)
+                .unwrap_or_else(|| panic!("the schema declares {name}"))
+                .default
+        };
+
+        // Every width, plus the two non-integer kinds that have representable defaults.
+        assert_eq!(bits("u16Default"), FieldDefault::Bits(1000));
+        // `-2` as a 64-bit pattern.
+        assert_eq!(bits("i64Default"), FieldDefault::Bits(18_446_744_073_709_551_614));
+        // `1.5f32` is 0x3fc00000.
+        assert_eq!(bits("f32Default"), FieldDefault::Bits(1_069_547_520));
+        assert_eq!(bits("boolDefaultTrue"), FieldDefault::Bits(1));
+        // An enum default is the enumerant's ordinal: `second` is code 1.
+        assert_eq!(bits("kindDefault"), FieldDefault::Bits(1));
+
+        // A field with no declared default has none, and so does a pointer default:
+        // a text literal is an object the table cannot hold, so the generated accessor
+        // keeps handling it.
+        assert_eq!(bits("u8Field"), FieldDefault::Zero);
+        assert_eq!(bits("kindPlain"), FieldDefault::Zero);
+        assert_eq!(bits("textDefault"), FieldDefault::Zero);
+        assert_eq!(bits("dataDefault"), FieldDefault::Zero);
+    }
+
     /// A plain enum field (no declared default) must NOT be XORed: it stores the code
     /// directly. A generator that applied a mask everywhere would pass the defaulted
     /// test above and fail this one.

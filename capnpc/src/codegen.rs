@@ -967,6 +967,15 @@ fn write_schema_table(out: &mut String, node: &Node, path: &[String], modules: &
             format!("Some({})", field.discriminant_value)
         };
         let _ = writeln!(out, "            discriminant: {discriminant},");
+        // The default is data, not code: a dynamic reader applies it at run time with
+        // the same `value XOR default` rule the generated accessors bake into their
+        // bodies. Pointer defaults (text, data) are not representable here and report
+        // `Zero`; the generated accessor handles them with a literal.
+        let default = match default_bits(&field.default) {
+            Some(bits) => format!("::capnp::schema::FieldDefault::Bits({bits})"),
+            None => "::capnp::schema::FieldDefault::Zero".to_string(),
+        };
+        let _ = writeln!(out, "            default: {default},");
         let _ = writeln!(out, "        }},");
     }
     let _ = writeln!(out, "    ];");
@@ -1822,6 +1831,39 @@ fn list_module_path(from: &[String], to: &[String], suffix: &str) -> Option<Stri
 ///
 /// `None` means the default is zero (no mask) or cannot be represented, and the plain
 /// accessor is emitted.
+/// The bits a field's default contributes, for the schema table's `FieldDefault`.
+///
+/// Separate from [`int_mask`], which formats a Rust literal for the generated body.
+/// This one returns the number, because the table states the default as data rather
+/// than as code — a dynamic reader applies it at run time.
+///
+/// `None` means "no mask": either no default, a zero default, a float whose bits happen
+/// to be zero, or a default this stage cannot express (a pointer default such as text).
+fn default_bits(default: &crate::schema::Default) -> Option<u64> {
+    use crate::schema::Default;
+    let bits: u64 = match *default {
+        Default::Int8(v) => u64::from(v.cast_unsigned()),
+        Default::Int16(v) => u64::from(v.cast_unsigned()),
+        Default::Int32(v) => u64::from(v.cast_unsigned()),
+        Default::Int64(v) => v.cast_unsigned(),
+        Default::UInt8(v) => u64::from(v),
+        Default::UInt16(v) => u64::from(v),
+        Default::UInt32(v) => u64::from(v),
+        Default::UInt64(v) => v,
+        Default::Enum(code) => u64::from(code),
+        Default::Bool(true) => 1,
+        Default::Float32(v) => u64::from(v.to_bits()),
+        Default::Float64(v) => v.to_bits(),
+        // `Zero` and pointer defaults need no bits: a zero mask is the identity, and a
+        // text or data default is an object the schema table cannot hold.
+        _ => return None,
+    };
+    if bits == 0 {
+        return None;
+    }
+    Some(bits)
+}
+
 fn int_mask(default: &crate::schema::Default, width: u32) -> Option<String> {
     use crate::schema::Default;
     // Signed and unsigned defaults share a bit pattern, so each is reduced to the

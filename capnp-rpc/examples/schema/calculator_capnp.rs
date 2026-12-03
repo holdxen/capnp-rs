@@ -345,7 +345,7 @@ pub mod calculator {
         #[must_use]
         #[inline]
         pub fn get_parameter(self) -> u32 {
-            self.reader.get_u32(0) ^ 0u32
+            self.reader.get_u32(0)
         }
         /// A view of the `call` group, sharing this struct's storage.
         #[must_use]
@@ -381,6 +381,8 @@ pub mod calculator {
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
         pub fn set_literal(&self, value: f64) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(4, 0)?;
+
             self.builder.set_f64_masked(0, value, 0x0000000000000000u64)
         }
         /// Sets `previousResult` to capability table index `index`.
@@ -397,7 +399,9 @@ pub mod calculator {
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
         pub fn set_parameter(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32_masked(0, value, 0u32)
+            self.builder.set_u16(4, 2)?;
+
+            self.builder.set_u32(0, value)
         }
         /// A mutable view of the `call` group, sharing this struct's storage.
         #[must_use]
@@ -421,24 +425,28 @@ pub mod calculator {
             offset: 0,
             ty: ::capnp::schema::Type::Float(64),
             discriminant: Some(0),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "previousResult",
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(1),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "parameter",
             offset: 0,
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: Some(2),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "call",
             offset: 0,
             ty: ::capnp::schema::Type::Group(&self::call::CALL_SCHEMA),
             discriminant: Some(3),
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
         pub mod call {
@@ -494,6 +502,7 @@ pub mod calculator {
         /// [`::capnp::error::Error::OutOfBounds`] when the field index or count is out of range.
         #[inline]
         pub fn init_params(&self, count: usize) -> ::capnp::error::Result<Vec<super::Builder<'a>>> {
+
             let list = self.builder.init_struct_list(1, count, 2, 2)?;
             let mut elements = Vec::with_capacity(count);
             for index in 0..count {
@@ -518,12 +527,14 @@ pub mod calculator {
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "params",
             offset: 1,
             ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Struct(&super::EXPRESSION_SCHEMA)),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
         }
@@ -590,6 +601,7 @@ pub mod calculator {
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
         pub fn init_expression(&self) -> ::capnp::error::Result<super::expression::Builder<'a>> {
+
             let inner = self.builder.init_struct(0, 2, 2)?;
             Ok(super::expression::Builder { builder: inner })
         }
@@ -609,6 +621,7 @@ pub mod calculator {
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::expression::EXPRESSION_SCHEMA),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
@@ -861,6 +874,7 @@ pub mod calculator {
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
         pub fn set_value(&self, value: f64) -> ::capnp::error::Result<()> {
+
             self.builder.set_f64_masked(0, value, 0x0000000000000000u64)
         }
     }
@@ -879,6 +893,7 @@ pub mod calculator {
             offset: 0,
             ty: ::capnp::schema::Type::Float(64),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
         }
@@ -966,6 +981,7 @@ pub mod calculator {
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
@@ -1010,7 +1026,7 @@ pub mod calculator {
         #[must_use]
         #[inline]
         pub fn get_param_count(self) -> i32 {
-            (self.reader.get_u32(0) ^ 0u32) as i32
+            self.reader.get_u32(0) as i32
         }
         #[inline]
         pub fn get_body(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::expression::Reader<'a>> {
@@ -1036,7 +1052,8 @@ pub mod calculator {
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
         pub fn set_param_count(&self, value: i32) -> ::capnp::error::Result<()> {
-            self.builder.set_u32_masked(0, value as u32, 0u32)
+
+            self.builder.set_u32(0, value as u32)
         }
         /// Initializes `body`, overwriting any previous value.
         ///
@@ -1044,6 +1061,7 @@ pub mod calculator {
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
         pub fn init_body(&self) -> ::capnp::error::Result<super::expression::Builder<'a>> {
+
             let inner = self.builder.init_struct(0, 2, 2)?;
             Ok(super::expression::Builder { builder: inner })
         }
@@ -1063,12 +1081,14 @@ pub mod calculator {
             offset: 0,
             ty: ::capnp::schema::Type::Int(32),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
         ::capnp::schema::Field {
             name: "body",
             offset: 0,
             ty: ::capnp::schema::Type::Struct(&super::expression::EXPRESSION_SCHEMA),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
@@ -1266,6 +1286,7 @@ pub mod calculator {
         /// [`::capnp::error::Error::OutOfBounds`] when the field index or count is out of range.
         #[inline]
         pub fn init_params(&self, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
+
             self.builder.init_list(0, ::capnp::wire::ElementSize::EightBytes, count)
         }
     }
@@ -1284,6 +1305,7 @@ pub mod calculator {
             offset: 0,
             ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Float(64)),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
         }
@@ -1344,6 +1366,7 @@ pub mod calculator {
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
         pub fn set_value(&self, value: f64) -> ::capnp::error::Result<()> {
+
             self.builder.set_f64_masked(0, value, 0x0000000000000000u64)
         }
     }
@@ -1362,6 +1385,7 @@ pub mod calculator {
             offset: 0,
             ty: ::capnp::schema::Type::Float(64),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
         }
@@ -1449,6 +1473,7 @@ pub mod calculator {
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
@@ -1506,6 +1531,14 @@ impl Operator {
         }
     }
 }
+
+impl ::core::convert::TryFrom<u16> for Operator {
+    type Error = u16;
+
+    fn try_from(code: u16) -> ::core::result::Result<Self, u16> {
+        Self::from_code(code).ok_or(code)
+    }
+}
     }
     pub mod get_operator_params {
     #[derive(Clone, Copy, Debug)]
@@ -1535,6 +1568,7 @@ impl Operator {
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
         pub fn set_op(&self, value: super::operator::Operator) -> ::capnp::error::Result<()> {
+
             self.builder.set_u16(0, value as u16)
         }
     }
@@ -1553,6 +1587,7 @@ impl Operator {
             offset: 0,
             ty: ::capnp::schema::Type::UInt(16),
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
@@ -1639,6 +1674,7 @@ impl Operator {
             offset: 0,
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
+            default: ::capnp::schema::FieldDefault::Zero,
         },
     ];
     }
