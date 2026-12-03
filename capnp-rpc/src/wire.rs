@@ -832,6 +832,46 @@ pub fn resolve_to_export(promise_id: u32, export_id: u32) -> Result<Arc<Vec<u8>>
     encode(&builder)
 }
 
+/// Builds a `Resolve` whose target is a capability inside a peer answer.
+///
+/// `transform` is the list of pointer fields to follow from the answer's result root.
+/// A level-0 implementation resolves only the empty transform (a `Bootstrap` result is
+/// a bare capability), so this exists to build the cases that are *refused* — a test
+/// that a non-empty transform is reported rather than guessed at needs to construct one.
+///
+/// # Errors
+/// Propagates build and serialization errors.
+pub fn resolve_to_promised_answer(
+    promise_id: u32,
+    question_id: u32,
+    transform: &[u16],
+) -> Result<Arc<Vec<u8>>> {
+    let builder = capnp::message::Builder::new_default();
+    {
+        let root = builder.init_root_struct(1, 1)?;
+        root.set_u16(0, MessageKind::Resolve.to_discriminant().unwrap_or(5))?;
+        let resolve = root.init_struct(0, 1, 1)?;
+        resolve.set_u32(0, promise_id)?;
+        resolve.set_u16(2, 0)?; // cap
+        let cap = resolve.init_struct(0, 1, 1)?;
+        cap.set_u16(0, 4)?; // receiverAnswer
+        let answer = cap.init_struct(0, 1, 1)?;
+        answer.set_u32(0, question_id)?;
+        if !transform.is_empty() {
+            // `PromisedAnswer` declares one data word and one pointer: `transform`
+            // occupies the only pointer slot.
+            let ops = answer.init_struct_list(0, transform.len(), 1, 0)?;
+            for (index, &field) in transform.iter().enumerate() {
+                let op = answer.get_struct_element(ops, index)?;
+                // `Op.which` = getPointerField, discriminant 0.
+                op.set_u16(0, 0)?;
+                op.set_u16(1, field)?;
+            }
+        }
+    }
+    encode(&builder)
+}
+
 /// Builds a `Resolve` saying the promise broke, with `reason`.
 ///
 /// # Errors

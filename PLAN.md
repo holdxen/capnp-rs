@@ -2004,6 +2004,34 @@ assert_eq!(written, REFERENCE_PACKED,
 实测：`PackedWrite` 确实产出与 C++ 相同的字节，断言一次通过。变异验证：让
 `pack_one_word` 在无压缩运行后多吐一个字节（自洽但仍可解码），这条断言失败。
 
+### 11.6.33 `Resolve` 的四个目标：两个被测，两个没有
+
+`ResolveTarget` 有四个变体，`connection.rs` 的处理是：
+
+```rust
+ResolveTarget::Export(id) | ResolveTarget::Imported(id) => Redirect::Export(id),
+ResolveTarget::Answer { .. } => 走 pipeline.resolve，
+ResolveTarget::Broken(reason) => Redirect::Broken(reason),
+```
+
+用例覆盖：`Export` 有（`a_resolved_promise_redirects_its_calls`），`Broken` 有
+（`a_broken_promise_refuses_calls`），`Imported` 与 `Export` 共用同一个分支所以一并覆盖。
+
+**`Answer` 没被覆盖。** 补了
+`wire::resolve_to_promised_answer(promise, question, transform)` 与一条测试
+`an_unknown_answer_resolve_breaks_the_promise`：本侧不持有那个 question 时，promise 必须
+报 broken，而不是把它当成某个已知 export。
+
+**另一个分支仍然没有覆盖，原因记录在此而非忽略**：`PromiseResult::Retained` 的处理
+（`pipeline.resolve` 返回「结果存在但根是 struct」）。要触发它，本侧必须同时是 callee
+（answer 表有条目）和 promise 持有者，且该 answer 的 `result` 字段非空。我尝试了四轮构造
+（bootstrap + call 产生 answer、然后自 resolve），`eprintln` 每次都显示走的是 `_` 分支的
+「holds no capability」，说明 answer 的 `result` 为 `None`——不是 `Retained`。
+
+**这个分支的语义是对的**（文档 §340-350 明确：非空 transform 需要保留的结果字节与对端的
+capability 表，level 0/1 不保留），只是构造它需要的铺垫比这个测试应得的更多。测试撤掉，
+事实记在这里。
+
 ### 11.6.28 过时的生成代码，以及一次查错仓库
 
 重新生成 checked-in 的 `rpc_capnp.rs`（它比生成器落后好几代修复）暴露了一个真缺陷，也

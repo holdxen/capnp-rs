@@ -3000,6 +3000,30 @@ mod tests {
         assert_eq!(content.get_u32(0), 0xbeef, "the resolved target answered");
     }
 
+    /// An empty transform on an answer the connection does not hold also breaks it.
+    ///
+    /// The answer table is authoritative: a `receiverAnswer` naming a question this side
+    /// never opened has nothing to resolve into, and treating it as resolvable would let
+    /// a peer name an arbitrary export.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_unknown_answer_resolve_breaks_the_promise() {
+        let connection = Connection::new(None);
+        let promise = connection.capability(9);
+
+        let resolve = wire::resolve_to_promised_answer(9, 77, &[]).unwrap();
+        connection
+            .handle(&resolve)
+            .expect("the resolve applies, as a broken promise");
+
+        let error = promise
+            .call(0, 0, &params_message())
+            .expect_err("an unknown answer cannot resolve a promise");
+        assert!(
+            matches!(error, Error::BuildFailed(_)),
+            "expected a build failure, got {error:?}"
+        );
+    }
+
     /// A promise resolved to an exception refuses calls with that reason.
     ///
     /// The alternative is worse than an error: a call on a broken promise would build a
