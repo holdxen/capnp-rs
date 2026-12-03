@@ -737,6 +737,64 @@ mod tests {
         assert_eq!(second_row.element_count, 0, "the empty nested list survived");
     }
 
+    /// A dynamically-read struct prints its fields, not its wire words.
+    ///
+    /// The derived `Debug` would show segment ids and word indexes; what a caller
+    /// looking at a message wants is the content. This asserts the shape of the output
+    /// rather than its exact text, because the field order and separators are
+    /// cosmetic — but a field appearing at all is not.
+    #[test]
+    fn a_dynamic_read_prints_its_fields() {
+        let builder = Builder::new_default();
+        let root = builder.init_root_struct(6, 15).unwrap();
+        let shapes = super::shapes_capnp::shapes::Builder { builder: root };
+        shapes.set_u8_field(42).unwrap();
+        shapes.set_i32_field(7).unwrap();
+        shapes.set_u16_default(1200).unwrap();
+        shapes.set_target(0).unwrap();
+        // The union's setters live on the group's own view.
+        let choice = shapes.reborrow_choice();
+        choice.set_which(super::shapes_capnp::shapes::choice::ChoiceWhich::Flag).unwrap();
+        choice.set_flag(false).unwrap();
+        let bytes = builder.to_bytes().unwrap();
+
+        let (reader, mut budget) = read(&bytes);
+        let dynamic = ::capnp::schema::read_root(
+            &reader,
+            &super::shapes_capnp::shapes::SHAPES_SCHEMA,
+            &mut budget,
+        )
+        .expect("the root reads");
+
+        let printed = format!("{dynamic:?}");
+        // A field name has to appear, and the value it holds rather than a variant name.
+        assert!(printed.contains("u8Field"), "field names are printed: {printed}");
+        assert!(printed.contains("42"), "values are printed: {printed}");
+        assert!(
+            printed.contains("1200"),
+            "the defaulted field reads through its mask: {printed}"
+        );
+        // The union prints only its selected member: `plain` is not selected.
+        assert!(
+            !printed.contains("plain"),
+            "an inactive union member must not appear: {printed}"
+        );
+        // A pointer field's declared default is *not* applied: `textDefault` declares
+        // "unset" but the schema table cannot hold a message, so the dynamic reader
+        // reports the empty string. That is a real difference from the generated
+        // accessor, which embeds the literal; keeping it asserted means it cannot
+        // silently become something else.
+        assert!(
+            printed.contains("textDefault: \"\""),
+            "a pointer default is not applied by the dynamic reader: {printed}"
+        );
+        // Internals must not leak: no segment ids, no word indexes.
+        assert!(
+            !printed.contains("word_index") && !printed.contains("segment_id"),
+            "the wire layout is not the content: {printed}"
+        );
+    }
+
     /// Reading an inactive union member is an error, not the active member's value.
     ///
     /// Union members share storage, so `plain` and `flag` inhabit the same slot: a

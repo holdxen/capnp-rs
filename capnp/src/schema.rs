@@ -237,7 +237,7 @@ pub enum Value<'a> {
 /// Holds the resolved body and the message, so elements are read on demand rather than
 /// decoded up front: a list the caller only measures costs nothing more than the
 /// pointer follow that produced it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct ListValue<'a> {
     list: crate::wire::ListBody,
     msg: &'a Reader<'a>,
@@ -272,6 +272,28 @@ impl<'a> ListValue<'a> {
     ///   which a schema-evolution mismatch can cause.
     pub fn get(&self, index: usize, budget: &mut Budget) -> Result<Value<'a>> {
         read_element(self.list, self.element, index, self.msg, budget)
+    }
+}
+
+/// Prints the elements, not the wire shape.
+///
+/// Elements are read with an unlimited budget: `fmt` cannot take one, and the caller
+/// already chose how much to trust the message by constructing the reader.
+impl std::fmt::Debug for ListValue<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut seq = f.debug_list();
+        for index in 0..self.len() {
+            let mut budget = Budget::new(usize::MAX);
+            match self.get(index, &mut budget) {
+                Ok(value) => {
+                    seq.entry(&Printable(value));
+                }
+                Err(error) => {
+                    seq.entry(&format_args!("<{error}>"));
+                }
+            }
+        }
+        seq.finish()
     }
 }
 
@@ -375,10 +397,74 @@ fn read_element<'a>(
 }
 
 /// A dynamically-typed view of a struct.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct DynamicStruct<'a> {
     reader: StructReader<'a, 'a>,
     schema: &'static StructSchema,
+}
+
+/// Prints the struct as the fields it holds, not the words it occupies.
+///
+/// A derived `Debug` would show segment ids and word indexes, which say nothing about
+/// the message's content — the one thing a caller looking at a dynamic value wants.
+/// Fields whose read fails print the error rather than being skipped: a value that
+/// could not be produced is information, and `fmt` has no way to report it otherwise.
+impl std::fmt::Debug for DynamicStruct<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut map = f.debug_map();
+        for field in self.schema.fields {
+            // A union's inactive members have no value; printing them would show
+            // whatever the selected member holds.
+            if field.discriminant.is_some() && self.which().ok() != Some(field.discriminant) {
+                continue;
+            }
+            match self.get_field(field) {
+                Ok(value) => {
+                    map.entry(&FieldName(field.name), &Printable(value));
+                }
+                Err(error) => {
+                    map.entry(&FieldName(field.name), &format_args!("<{error}>"));
+                }
+            }
+        }
+        map.finish()
+    }
+}
+
+/// A newtype whose `Debug` is the same as its inner [`Value`]'s.
+///
+/// `Value` derives `Debug`, which prints the *shape* (`UInt(64)`). Inside a struct's
+/// map the value is already labelled by its field name, so the variant name is noise:
+/// `UInt(7)` reads as `7`.
+struct Printable<'a>(Value<'a>);
+
+/// A field name printed without the quotes `debug_map` would add.
+///
+/// A map key is normally a string, so `Debug` for `str` quotes it. Field names are
+/// identifiers, not data: `"u8Field": 42` reads as a dict with a string key, which is
+/// not what a Cap'n Proto struct is.
+struct FieldName<'a>(&'a str);
+
+impl std::fmt::Debug for FieldName<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::fmt::Debug for Printable<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Value::Void => f.write_str("void"),
+            Value::Bool(b) => write!(f, "{b}"),
+            Value::UInt(v) => write!(f, "{v}"),
+            Value::Int(v) => write!(f, "{v}"),
+            Value::Float(v) => write!(f, "{v}"),
+            Value::Text(bytes) => write!(f, "{:?}", String::from_utf8_lossy(bytes)),
+            Value::Data(bytes) => write!(f, "{bytes:?}"),
+            Value::Struct(s) => write!(f, "{s:?}"),
+            Value::List(l) => write!(f, "{l:?}"),
+        }
+    }
 }
 
 impl<'a> DynamicStruct<'a> {
