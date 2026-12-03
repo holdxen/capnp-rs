@@ -689,8 +689,11 @@ impl Connection {
     ///   unknown question, a call on an open answer id, a release of an unknown
     ///   export, or a dispatch that cannot be answered.
     pub fn handle(&self, bytes: &[u8]) -> Result<Vec<Arc<Vec<u8>>>> {
-        let frame = wire::Frame::parse(Arc::new(bytes.to_vec()))?;
-        let inbound = loop_::receive(&frame, bytes)?;
+        // Only the discriminant is needed before the body is parsed. Building a
+        // `Frame` here would copy the whole inbound message into a new `Arc` just
+        // to read one `u16`; `receive` re-parses these same bytes anyway.
+        let kind = MessageKind::from_frame_bytes(bytes)?;
+        let inbound = loop_::receive(kind, bytes)?;
         let mut out = Vec::new();
         match inbound {
             Inbound::None => {}
@@ -1680,8 +1683,8 @@ mod tests {
 
         // Question 99 was never opened on this side.
         let bytes = wire::promised_call_frame(2, 99, 0, 0).unwrap();
-        let frame = wire::Frame::parse(bytes.clone()).unwrap();
-        let crate::loop_::Inbound::Call(call) = crate::loop_::receive(&frame, &bytes).unwrap()
+        let kind = MessageKind::from_frame_bytes(&bytes).unwrap();
+        let crate::loop_::Inbound::Call(call) = crate::loop_::receive(kind, &bytes).unwrap()
         else {
             panic!("expected a call");
         };
@@ -2779,7 +2782,7 @@ mod tests {
         // A return that sets `releaseParamCaps`, which is the schema's default.
         let bytes = wire::encode_return_with_params_released(question, 0x5a5a).unwrap();
         let frame = wire::Frame::parse(bytes.clone()).unwrap();
-        let inbound = crate::loop_::receive(&frame, &bytes).unwrap();
+        let inbound = crate::loop_::receive(frame.kind(), &bytes).unwrap();
         let crate::loop_::Inbound::Return(ret) = inbound else {
             panic!("expected a return");
         };
@@ -2811,7 +2814,7 @@ mod tests {
 
         let bytes = wire::encode_return_with_params_retained(question, 0x5a5a).unwrap();
         let frame = wire::Frame::parse(bytes.clone()).unwrap();
-        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(&frame, &bytes).unwrap()
+        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(frame.kind(), &bytes).unwrap()
         else {
             panic!("expected a return");
         };
@@ -2848,7 +2851,7 @@ mod tests {
         // An exception return for this question.
         let bytes = wire::exception_return_typed(question, "boom", false).unwrap();
         let frame = wire::Frame::parse(bytes.clone()).unwrap();
-        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(&frame, &bytes).unwrap()
+        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(frame.kind(), &bytes).unwrap()
         else {
             panic!("expected a return");
         };
@@ -2885,7 +2888,7 @@ mod tests {
 
         let bytes = wire::exception_return_with_release(question, "boom", false).unwrap();
         let frame = wire::Frame::parse(bytes.clone()).unwrap();
-        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(&frame, &bytes).unwrap()
+        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(frame.kind(), &bytes).unwrap()
         else {
             panic!("expected a return");
         };
@@ -2921,7 +2924,7 @@ mod tests {
 
         let frame = wire::Frame::parse(outcome.reply.clone()).unwrap();
         let crate::loop_::Inbound::Return(ret) =
-            crate::loop_::receive(&frame, &outcome.reply).unwrap()
+            crate::loop_::receive(frame.kind(), &outcome.reply).unwrap()
         else {
             panic!("expected a return");
         };
@@ -2955,7 +2958,7 @@ mod tests {
 
         let bytes = wire::encode_return_with_params_released(question, 0x1).unwrap();
         let frame = wire::Frame::parse(bytes.clone()).unwrap();
-        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(&frame, &bytes).unwrap()
+        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(frame.kind(), &bytes).unwrap()
         else {
             panic!("expected a return");
         };
@@ -2977,7 +2980,7 @@ mod tests {
 
         let bytes = wire::encode_return_with_params_released(question, 0x1).unwrap();
         let frame = wire::Frame::parse(bytes.clone()).unwrap();
-        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(&frame, &bytes).unwrap()
+        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(frame.kind(), &bytes).unwrap()
         else {
             panic!("expected a return");
         };
@@ -2989,7 +2992,7 @@ mod tests {
         // assertion that the right message was built, not merely that some frame was.
         let parsed = wire::Frame::parse(finish.clone()).expect("the frame parses");
         let crate::loop_::Inbound::Finish(parsed_finish) =
-            crate::loop_::receive(&parsed, &finish).expect("a Finish re-parses")
+            crate::loop_::receive(parsed.kind(), &finish).expect("a Finish re-parses")
         else {
             panic!("expected a Finish, got a different message kind");
         };
@@ -3055,7 +3058,7 @@ mod tests {
         // `handle` has no matching arm for "a return that takes", so the test drives
         // the step directly.
         let frame = wire::Frame::parse(forwarded.clone()).unwrap();
-        let inbound = crate::loop_::receive(&frame, &forwarded).unwrap();
+        let inbound = crate::loop_::receive(frame.kind(), &forwarded).unwrap();
         let crate::loop_::Inbound::Return(ret) = inbound else {
             panic!("expected a return");
         };

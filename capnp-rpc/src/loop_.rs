@@ -245,21 +245,24 @@ pub struct Release {
 
 /// Reads and classifies one frame.
 ///
+/// `kind` is the discriminant already read from these bytes by
+/// [`MessageKind::from_frame_bytes`]. Taking the kind rather than a [`wire::Frame`]
+/// lets the receive path work on borrowed bytes: a `Frame` owns its bytes, so
+/// building one here would copy an inbound frame just to read one `u16`.
+///
 /// # Errors
-/// - Whatever [`wire::Frame::parse`] returns for malformed bytes.
+/// - [`capnp::error::Error::Truncated`] / [`capnp::error::Error::OutOfBounds`]
+///   for malformed bytes.
 /// - [`capnp::error::Error::BuildFailed`] for a `Call` whose payload is missing, or
 ///   a `Return` whose union member is absent.
-pub fn receive(frame: &wire::Frame, bytes: &[u8]) -> Result<Inbound> {
-    // The frame holds its own copy of the bytes for the sender path; the caller
-    // passes the same bytes here so payloads can be borrowed rather than copied.
-    let _ = frame.bytes();
+pub fn receive(kind: MessageKind, bytes: &[u8]) -> Result<Inbound> {
     let reader = capnp::message::Reader::new(bytes)?;
     // A hostile message is bounded by the same limits as any other traversal.
     let mut budget = Budget::default_limits();
     let root = reader.root(&mut budget)?;
     let msg = wire::rpc_capnp::message::Reader { reader: root };
 
-    match frame.kind() {
+    match kind {
         MessageKind::Bootstrap => {
             let bootstrap = msg.get_bootstrap(&mut budget)?;
             Ok(Inbound::Bootstrap(bootstrap.get_question_id()))
@@ -702,8 +705,8 @@ mod tests {
     use std::sync::Arc;
 
     fn receive_bytes(bytes: &Arc<Vec<u8>>) -> Result<Inbound> {
-        let frame = wire::Frame::parse(bytes.clone()).unwrap();
-        receive(&frame, bytes)
+        let kind = MessageKind::from_frame_bytes(bytes).unwrap();
+        receive(kind, bytes)
     }
 
     fn call_frame(question_id: u32, interface: u64, method: u16) -> Arc<Vec<u8>> {

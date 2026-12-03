@@ -69,6 +69,23 @@ pub enum MessageKind {
 }
 
 impl MessageKind {
+    /// Reads the `Message` union discriminant from borrowed frame bytes.
+    ///
+    /// This is all the receive path needs before it parses the body. Going
+    /// through [`Frame::parse`] instead would force an inbound frame — which
+    /// the transport already owns as a borrow — into a fresh `Arc<Vec<u8>>`
+    /// purely to read one `u16`, then parse the same bytes a second time.
+    ///
+    /// # Errors
+    /// - [`Error::Truncated`] when the bytes are not a message.
+    /// - [`Error::OutOfBounds`] when the root is not a struct.
+    pub fn from_frame_bytes(bytes: &[u8]) -> Result<Self> {
+        let reader = Reader::new(bytes)?;
+        let mut budget = Budget::new(usize::MAX);
+        let root = reader.root(&mut budget)?;
+        Ok(Self::from_discriminant(root.get_u16(0)))
+    }
+
     /// Maps the `Message` union discriminant.
     #[must_use]
     pub fn from_discriminant(value: u16) -> Self {
@@ -131,12 +148,7 @@ impl Frame {
     /// - [`Error::Truncated`] when the bytes are not a message.
     /// - [`Error::OutOfBounds`] when the root is not a struct.
     pub fn parse(bytes: Arc<Vec<u8>>) -> Result<Self> {
-        let reader = Reader::new(&bytes)?;
-        let kind = {
-            let mut budget = Budget::new(usize::MAX);
-            let root = reader.root(&mut budget)?;
-            MessageKind::from_discriminant(root.get_u16(0))
-        };
+        let kind = MessageKind::from_frame_bytes(&bytes)?;
         Ok(Self { bytes, kind })
     }
 
@@ -1338,6 +1350,25 @@ mod tests {
             let frame = Frame::parse(bytes).expect("parse");
             assert_eq!(frame.kind(), kind, "kind survives the round trip");
         }
+    }
+
+    /// The borrowed path `handle()` now uses must agree with [`Frame::parse`], which
+    /// the send path and the tests still use.
+    #[test]
+    fn kind_from_borrowed_bytes_matches_frame_parse() {
+        for kind in [
+            MessageKind::Call,
+            MessageKind::Return,
+            MessageKind::Bootstrap,
+            MessageKind::Abort,
+        ] {
+            let bytes = encode_kind(kind, 1).expect("encode");
+            let borrowed = MessageKind::from_frame_bytes(&bytes).expect("borrowed kind");
+            let owned = Frame::parse(bytes).expect("frame").kind();
+            assert_eq!(borrowed, owned, "both entry points classify a frame alike");
+        }
+        // The error path must match too: a truncated frame is rejected by both.
+        assert!(MessageKind::from_frame_bytes(&[]).is_err());
     }
 
     #[test]
