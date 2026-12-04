@@ -357,6 +357,95 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
         ))
     }
 
+    /// Sets pointer field `i` to a **copy** of an untyped [`crate::any::AnyPointer`].
+    ///
+    /// This is the write half of an `AnyPointer` field: the source may be a struct, a
+    /// list, or text in another message, and its shape is discovered while copying. A
+    /// null source leaves the field at its default (null), which is how a dynamic setter
+    /// clears a field it has no value for.
+    ///
+    /// # Errors
+    /// - [`Error::OutOfBounds`] when the field or the source is malformed.
+    /// - [`Error::LimitExceeded`] when the copy exceeds the traversal budget.
+    pub fn set_any_pointer(
+        &self,
+        i: usize,
+        value: &crate::any::AnyPointer<'_, '_>,
+    ) -> Result<()> {
+        let Some((segment_id, word_index)) = value.words() else {
+            return Ok(());
+        };
+        let mut budget = crate::message::Budget::default_limits();
+        crate::message::copy::copy_pointer_at(
+            self,
+            i,
+            value.message(),
+            segment_id,
+            word_index,
+            &mut budget,
+        )
+    }
+
+    /// Initializes an `AnyPointer` field as a struct of the given shape.
+    ///
+    /// The typed [`Self::init_struct`] already does the work; this alias states the
+    /// intent for an `AnyPointer` slot, whose target shape is otherwise unknown.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the field index is out of range.
+    pub fn init_any_pointer_as_struct(
+        &self,
+        i: usize,
+        data_words: usize,
+        pointer_count: usize,
+    ) -> Result<StructBuilder<'a, A>> {
+        self.init_struct(i, data_words, pointer_count)
+    }
+
+    /// Copies an untyped [`crate::any::AnyPointer`] into element `index` of a
+    /// pointer-element list (a `List(AnyPointer)` slot).
+    ///
+    /// A list element is a bare pointer word, not a struct field, so this cannot go
+    /// through [`Self::set_any_pointer`]. It builds a one-slot view whose pointer slot 0
+    /// *is* the element word, then reuses the shared copy machinery to write there.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when `list` is not a pointer-element list.
+    /// - [`Error::OutOfBounds`] when `index` is out of range.
+    /// - Copy/limit errors from the source object.
+    pub fn set_pointer_list_any_pointer(
+        &self,
+        list: crate::wire::ListBody,
+        index: usize,
+        value: &crate::any::AnyPointer<'_, '_>,
+    ) -> Result<()> {
+        if list.element_size != crate::wire::ElementSize::Pointer {
+            return Err(Error::NotAList);
+        }
+        if index >= list.element_count {
+            return Err(Error::OutOfBounds);
+        }
+        let Some((segment_id, word_index)) = value.words() else {
+            return Ok(());
+        };
+        let element_word = list
+            .word_index
+            .checked_add(index)
+            .ok_or(Error::OutOfBounds)?;
+        // A zero-data, one-pointer struct whose body starts at the element word: slot 0
+        // is `element_word`, exactly where the copied object's pointer must go.
+        let slot = StructBuilder::new(self.arena, list.segment_id, element_word, 0, 1);
+        let mut budget = crate::message::Budget::default_limits();
+        crate::message::copy::copy_pointer_at(
+            &slot,
+            0,
+            value.message(),
+            segment_id,
+            word_index,
+            &mut budget,
+        )
+    }
+
     /// Reads pointer field `i` as a struct of shape `(data_words, pointer_count)`,
     /// upgrading it in place when the existing object is smaller.
     ///

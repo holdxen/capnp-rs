@@ -61,6 +61,7 @@ pub const BYTES_PER_WORD: usize = 8;
 /// Number of bits in one Cap'n Proto word.
 pub const BITS_PER_WORD: usize = 64;
 
+pub mod any;
 pub mod error;
 pub mod message;
 pub mod schema;

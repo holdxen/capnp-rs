@@ -276,6 +276,16 @@ impl<'a> Reader<'a> {
             None => Ok(StructReader::null(self)),
         }
     }
+
+    /// The root as an untyped [`crate::any::AnyPointer`].
+    ///
+    /// The counterpart of [`Self::root`] for a schema that names the root `AnyPointer`:
+    /// the caller decides at read time whether it is a struct or a list. A message with
+    /// no root yields a null pointer.
+    #[must_use]
+    pub fn root_any_pointer(&self) -> crate::any::AnyPointer<'_, 'a> {
+        crate::any::AnyPointer::new(self, self.root_location)
+    }
 }
 
 #[cfg(test)]

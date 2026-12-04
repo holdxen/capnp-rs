@@ -43,6 +43,8 @@ pub enum Type {
     /// `Void`, which made a dynamic read of an interface field indistinguishable from an
     /// absent one.
     Interface,
+    /// An untyped pointer: the target is a struct or list decided at read time.
+    AnyPointer,
     /// A **group**: a named view of the parent's storage, not a pointer.
     ///
     /// A group's fields use the *parent's* data and pointer sections with offsets the
@@ -65,7 +67,8 @@ impl PartialEq for Type {
             (Self::Void, Self::Void)
             | (Self::Bool, Self::Bool)
             | (Self::Text, Self::Text)
-            | (Self::Data, Self::Data) => true,
+            | (Self::Data, Self::Data)
+            | (Self::AnyPointer, Self::AnyPointer) => true,
             (Self::UInt(a), Self::UInt(b))
             | (Self::Int(a), Self::Int(b))
             | (Self::Float(a), Self::Float(b)) => *a == *b,
@@ -89,6 +92,7 @@ impl Type {
             Self::Text
             | Self::Data
             | Self::Interface
+            | Self::AnyPointer
             | Self::List(_)
             | Self::Struct(_)
             | Self::Group(_) => None,
@@ -120,6 +124,7 @@ impl Type {
             Self::Text
             | Self::Data
             | Self::Interface
+            | Self::AnyPointer
             | Self::List(_)
             | Self::Struct(_)
             | Self::Group(_) => ElementSize::Pointer,
@@ -266,6 +271,8 @@ pub enum Value<'a> {
     /// The wire carries an index, not an object; resolving it belongs to the RPC layer,
     /// the same as [`StructReader::get_capability`].
     Capability(u32),
+    /// An untyped pointer, viewable as a struct or list on demand.
+    AnyPointer(crate::any::AnyPointer<'a, 'a>),
     /// A list, left as the resolved shape rather than decoded element by element.
     List(ListValue<'a>),
 }
@@ -355,6 +362,7 @@ impl core::fmt::Debug for ListValue<'_> {
 }
 
 /// Reads one element of `list` as the declared `element` type.
+#[allow(clippy::too_many_lines)] // one arm per element type, kept together for parity
 fn read_element<'a>(
     list: crate::wire::ListBody,
     element: &'static Type,
@@ -363,6 +371,16 @@ fn read_element<'a>(
     budget: &mut Budget,
 ) -> Result<Value<'a>> {
     match element {
+        Type::AnyPointer => {
+            if index >= list.element_count {
+                return Err(Error::OutOfBounds);
+            }
+            let word = list.word_index.checked_add(index).ok_or(Error::OutOfBounds)?;
+            Ok(Value::AnyPointer(crate::any::AnyPointer::new(
+                msg,
+                Some((list.segment_id, word)),
+            )))
+        }
         Type::Void => Ok(Value::Void),
         Type::Interface => {
             if index >= list.element_count {
@@ -538,6 +556,9 @@ impl core::fmt::Debug for Printable<'_> {
             }
             Value::Data(bytes) => write!(f, "{bytes:?}"),
             Value::Capability(index) => write!(f, "capability({index})"),
+            Value::AnyPointer(pointer) => {
+                write!(f, "anyPointer(null={})", pointer.is_null())
+            }
             Value::Struct(s) => write!(f, "{s:?}"),
             Value::List(l) => write!(f, "{l:?}"),
         }
@@ -630,6 +651,7 @@ impl<'a> DynamicStruct<'a> {
         match field.ty {
             Type::Void => Ok(Value::Void),
             Type::Interface => Ok(Value::Capability(self.reader.get_capability(offset)?)),
+            Type::AnyPointer => Ok(Value::AnyPointer(self.reader.any_pointer(offset)?)),
             Type::Bool => {
                 let default = matches!(bits, FieldDefault::Bits(b) if b != 0);
                 Ok(Value::Bool(
@@ -894,6 +916,9 @@ impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
             (Type::Interface, Value::Capability(index)) => {
                 self.builder.set_capability(offset, *index)
             }
+            (Type::AnyPointer, Value::AnyPointer(source)) => {
+                self.builder.set_any_pointer(offset, source)
+            }
             // A list needs its element count before the elements, and the source may be
             // any length, so it is a copy rather than a reference.
             (Type::List(element), Value::List(source)) => {
@@ -1019,6 +1044,17 @@ fn copy_list_into<A: crate::message::Allocator + Copy>(
                     return Err(Error::NotACapability);
                 };
                 parent.set_pointer_list_capability(list, index, index_value)?;
+            }
+            Ok(())
+        }
+        Type::AnyPointer => {
+            let list = parent.init_list(offset, crate::wire::ElementSize::Pointer, count)?;
+            for index in 0..count {
+                let value = source.get(index, &mut Budget::new(usize::MAX))?;
+                let Value::AnyPointer(pointer) = value else {
+                    return Err(Error::NotAList);
+                };
+                parent.set_pointer_list_any_pointer(list, index, &pointer)?;
             }
             Ok(())
         }

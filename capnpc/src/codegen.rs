@@ -1328,6 +1328,7 @@ fn schema_type(
         // not describe; `Void` says so rather than naming a type that is not one. An
         // unsupported type is in the same position, so it degrades the same way.
         SchemaType::Interface(_) => "::capnp::schema::Type::Interface".to_string(),
+        SchemaType::AnyPointer => "::capnp::schema::Type::AnyPointer".to_string(),
         // A `Void` field and a type this run cannot describe both report `Void`: the
         // former genuinely holds no value, and the latter has no schema to point at.
         SchemaType::Void | SchemaType::Parameter(_) | SchemaType::Unsupported(_) => "::capnp::schema::Type::Void".to_string(),
@@ -1371,6 +1372,7 @@ fn list_element_static(element: &Type, from: &[String], modules: &[(u64, String)
         SchemaType::Float(w) => format!("&::capnp::schema::Type::Float({w})"),
         // An interface element is a table index in a pointer slot, so it reads as one.
         SchemaType::Interface(_) => "&::capnp::schema::Type::Interface".to_string(),
+        SchemaType::AnyPointer => "&::capnp::schema::Type::AnyPointer".to_string(),
         // A void element is a real shape; a list of lists would need a static per
         // level, and `Void` keeps the table honest about not describing it rather than
         // naming a type that does not exist.
@@ -1570,6 +1572,30 @@ fn write_mutators(
     let select = select.as_deref().unwrap_or("");
 
     match &field.ty {
+        Type::AnyPointer => {
+            let _ = writeln!(out, "        /// Sets `{}` to a copy of an untyped pointer.", field.name);
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(out, "        /// Propagates copy errors from the source object.");
+            let _ = writeln!(
+                out,
+                "        pub fn {setter}(&self, value: &::capnp::any::AnyPointer<'_, '_>) -> ::capnp::error::Result<()> {{"
+            );
+            let _ = writeln!(out, "{select}");
+            let _ = writeln!(out, "            self.builder.set_any_pointer({offset}, value)");
+            let _ = writeln!(out, "        }}");
+            let _ = writeln!(out, "        /// Initializes `{}` as a struct of the given shape.", field.name);
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(out, "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range.");
+            let _ = writeln!(
+                out,
+                "        pub fn {init}_struct(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder<'a>> {{"
+            );
+            let _ = writeln!(out, "{select}");
+            let _ = writeln!(out, "            self.builder.init_struct({offset}, data_words, pointer_count)");
+            let _ = writeln!(out, "        }}");
+        }
         Type::Int(width) | Type::UInt(width) => {
             // Signedness decides the Rust type the caller sees; the accessor is chosen
             // by width alone, because a signed integer is written as its bit pattern.
@@ -2512,6 +2538,22 @@ fn write_accessors(
     let offset = field.offset;
 
     match &field.ty {
+        Type::AnyPointer => {
+            let _ = writeln!(out, "        /// Reads `{}` as an untyped pointer.", field.name);
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(out, "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range.");
+            let _ = writeln!(
+                out,
+                "        pub fn {getter}(self) -> ::capnp::error::Result<::capnp::any::AnyPointer<'a, 'a>> {{"
+            );
+            let _ = writeln!(out, "            self.reader.any_pointer({offset})");
+            let _ = writeln!(out, "        }}");
+            let _ = writeln!(out, "        #[must_use]");
+            let _ = writeln!(out, "        pub fn {presence}(&self) -> bool {{");
+            let _ = writeln!(out, "            self.reader.is_pointer_non_null({offset})");
+            let _ = writeln!(out, "        }}");
+        }
         Type::Int(width) | Type::UInt(width) => {
             // `accessor` is the *runtime* method; `getter` is the generated method
             // name and must not be shadowed here, or every integer field would come

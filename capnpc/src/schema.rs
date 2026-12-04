@@ -447,6 +447,8 @@ pub enum Type {
     /// A reference to an interface node. An interface field is a capability pointer:
     /// the wire carries an index into the message's capability table, never the object.
     Interface(u64),
+    /// An untyped pointer (`AnyPointer`), whose target shape is decided at read time.
+    AnyPointer,
     /// A reference to a type parameter of an enclosing generic declaration,
     /// identified by its index in `Node.parameters`.
     Parameter(TypeParameter),
@@ -912,7 +914,7 @@ fn read_type_struct(ty: &capnp::message::StructReader<'_, '_>, budget: &mut Budg
             if scope != 0 {
                 Type::Parameter(TypeParameter { scope_id: scope, index })
             } else {
-                Type::Unsupported(18)
+                Type::AnyPointer
             }
         }
         _ => Type::Unsupported(which),
@@ -959,7 +961,7 @@ fn read_type_at(
             if scope != 0 {
                 Type::Parameter(TypeParameter { scope_id: scope, index })
             } else {
-                Type::Unsupported(18)
+                Type::AnyPointer
             }
         }
         _ => Type::Unsupported(which),
@@ -999,7 +1001,12 @@ pub fn element_size_of(ty: &Type) -> Option<ElementSize> {
         // did) makes `init_list` allocate pointer-sized elements that a 2-byte write
         // cannot address, and makes `EnumList::new` reject the list it just built.
         Type::Enum(_) => Some(ElementSize::TwoBytes),
-        Type::Struct(_) | Type::Interface(_) | Type::List(_) | Type::Text | Type::Data => {
+        Type::Struct(_)
+        | Type::Interface(_)
+        | Type::AnyPointer
+        | Type::List(_)
+        | Type::Text
+        | Type::Data => {
             Some(ElementSize::Pointer)
         }
         Type::Parameter(_) | Type::Unsupported(_) => None,

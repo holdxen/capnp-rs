@@ -271,6 +271,18 @@ impl<'m, 'a> StructReader<'m, 'a> {
         Ok(Some((self.body.segment_id, ptr_word)))
     }
 
+    /// Reads pointer field `i` as an untyped [`crate::any::AnyPointer`].
+    ///
+    /// Unlike [`Self::get_any_pointer`], which hands back bare coordinates, the returned
+    /// handle carries the message too, so the caller can reinterpret it as a struct or a
+    /// list without reaching back for the reader. A null field yields a null pointer.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the word does not exist.
+    pub fn any_pointer(&self, i: usize) -> Result<crate::any::AnyPointer<'m, 'a>> {
+        Ok(crate::any::AnyPointer::new(self.msg, self.get_any_pointer(i)?))
+    }
+
     /// Reads pointer field `i` as a capability pointer, returning its table index.
     ///
     /// A capability is not data: the pointer holds only an index into the message's

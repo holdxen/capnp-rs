@@ -28,7 +28,7 @@
 //! the budget allows.
 
 use crate::error::{Error, Result};
-use crate::message::Budget;
+use crate::message::{Allocator, Budget};
 use crate::message::reader::Reader;
 use crate::message::struct_builder::StructBuilder;
 use crate::wire::{self, BYTES_PER_WORD, ElementSize, Kind, Pointer, StructBody};
@@ -46,8 +46,8 @@ use crate::wire::{self, BYTES_PER_WORD, ElementSize, Kind, Pointer, StructBody};
 ///   hold the copy.
 /// - [`Error::LimitExceeded`] when `budget` runs out. Copying is proportional to
 ///   message size, so the budget is what bounds it.
-pub fn copy_root(
-    dst: &StructBuilder<'_>,
+pub fn copy_root<A: Allocator>(
+    dst: &StructBuilder<'_, A>,
     slot: usize,
     src: &Reader<'_>,
     budget: &mut Budget,
@@ -144,8 +144,8 @@ pub fn copy_object_as_root(
 ///
 /// # Errors
 /// Out-of-bounds and limit errors from the copy.
-fn emit_described(
-    dst: &StructBuilder<'_>,
+fn emit_described<A: Allocator>(
+    dst: &StructBuilder<'_, A>,
     slot: usize,
     src: &Reader<'_>,
     target: wire::Target,
@@ -224,8 +224,8 @@ fn resolve_described(
 /// # Errors
 /// As [`copy_root`], plus [`Error::NotACapability`] never arises: a capability is
 /// copied as an index.
-pub fn copy_pointer_at(
-    dst: &StructBuilder<'_>,
+pub fn copy_pointer_at<A: Allocator>(
+    dst: &StructBuilder<'_, A>,
     slot: usize,
     src: &Reader<'_>,
     segment_id: usize,
@@ -236,8 +236,8 @@ pub fn copy_pointer_at(
 }
 
 /// The shared implementation: resolve, then re-emit.
-fn copy_pointer(
-    dst: &StructBuilder<'_>,
+fn copy_pointer<A: Allocator>(
+    dst: &StructBuilder<'_, A>,
     slot: usize,
     src: &Reader<'_>,
     segment_id: usize,
@@ -261,8 +261,8 @@ fn copy_pointer(
 }
 
 /// Copies a struct body: data words verbatim, then each pointer slot.
-fn copy_struct_body(
-    dst: &StructBuilder<'_>,
+fn copy_struct_body<A: Allocator>(
+    dst: &StructBuilder<'_, A>,
     src: &Reader<'_>,
     body: StructBody,
     budget: &mut Budget,
@@ -290,8 +290,8 @@ fn copy_struct_body(
 /// A pointer list cannot be copied as bytes: its elements are pointers into the
 /// *source* message, which mean nothing in the destination. Every element has to be
 /// resolved and re-emitted.
-fn copy_plain_list(
-    dst: &StructBuilder<'_>,
+fn copy_plain_list<A: Allocator>(
+    dst: &StructBuilder<'_, A>,
     slot: usize,
     src: &Reader<'_>,
     target: &wire::Target,
@@ -340,8 +340,8 @@ fn copy_plain_list(
 }
 
 /// Copies a struct list element by element, preserving the declared element shape.
-fn copy_struct_list(
-    dst: &StructBuilder<'_>,
+fn copy_struct_list<A: Allocator>(
+    dst: &StructBuilder<'_, A>,
     slot: usize,
     src: &Reader<'_>,
     target: &wire::Target,
