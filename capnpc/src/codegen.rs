@@ -71,12 +71,41 @@ pub fn generate(request: &Request<'_, '_>) -> Result<String, Error> {
         })
         .collect();
 
+    // Collect generic declarations and the distinct binding sets used at call sites.
+    // Codegen monomorphizes each (generic node, binding set) into its own module,
+    // which keeps the emitted Rust free of type-parameter plumbing.
+    let generic_nodes: Vec<u64> = nodes
+        .iter()
+        .filter(|n| !n.parameters.is_empty())
+        .map(|n| n.id)
+        .collect();
+    let mut bindings_by_node: Vec<(u64, Vec<Vec<crate::schema::Type>>)> = Vec::new();
+    for id in &generic_nodes {
+        let mut sets: Vec<Vec<crate::schema::Type>> = Vec::new();
+        for n in &nodes {
+            for f in &n.fields {
+                if f.bindings.is_empty() { continue; }
+                let target = match &f.ty {
+                    crate::schema::Type::Struct(t) | crate::schema::Type::Enum(t)
+                    | crate::schema::Type::Interface(t) => *t,
+                    _ => continue,
+                };
+                if target == *id && !sets.contains(&f.bindings) {
+                    sets.push(f.bindings.clone());
+                }
+            }
+        }
+        bindings_by_node.push((*id, sets));
+    }
+
     write_tree(
         &mut out,
         &emittable,
         &paths,
         &modules,
         &enums,
+        &generic_nodes,
+        &bindings_by_node,
         &nodes,
         &[],
         0,
@@ -116,13 +145,15 @@ fn add_inline_attributes(source: &str) -> String {
 /// For each path prefix, a `pub mod` is opened, the type declared *at* that path is
 /// emitted inside it, and then the longer paths are recursed into. A struct that also
 /// contains nested types therefore yields `pub mod name { <Reader>; pub mod nested { .. } }`.
-#[allow(clippy::too_many_arguments)] // module tree context; splitting would need a struct
+#[allow(clippy::too_many_arguments, clippy::only_used_in_recursion)] // module tree context; splitting would need a struct
 fn write_tree(
     out: &mut String,
     nodes: &[&Node],
     paths: &[(u64, Vec<String>)],
     modules: &[(u64, String)],
     enums: &[(u64, String, String)],
+    generic_nodes: &[u64],
+    bindings_by_node: &[(u64, Vec<Vec<crate::schema::Type>>)],
     all: &[Node],
     prefix: &[String],
     depth: usize,
@@ -144,7 +175,33 @@ fn write_tree(
             NodeKind::Struct if node.is_group => {
                 write_group(out, node, prefix, modules, enums, all)?;
             }
-            NodeKind::Struct => write_struct(out, node, prefix, paths, modules, enums, all)?,
+            NodeKind::Struct => {
+                write_struct(out, node, prefix, paths, modules, enums, all)?;
+                // Monomorphized specializations: one module per distinct binding set
+                // used at call sites. Each module has its own Reader/Builder with the
+                // type parameters replaced by concrete types.
+                if !node.parameters.is_empty() {
+                    if let Some((_, sets)) = bindings_by_node.iter().find(|(id, _)| *id == node.id) {
+                        for bindings in sets {
+                            let suffix = binding_suffix(bindings, all);
+                            let spec = specialize_node(node, bindings);
+                            // The specialized module is emitted INSIDE the base
+                            // module's braces, so append a segment rather than
+                            // replacing the last one.
+                            let mut spec_prefix = prefix.to_vec();
+                            if let Some(last) = spec_prefix.last().cloned() {
+                                spec_prefix.push(format!("{last}_{suffix}"));
+                            } else {
+                                spec_prefix.push(suffix.clone());
+                            }
+                            let indent = "    ".repeat(depth);
+                            let _ = writeln!(out, "{indent}pub mod {last_name} {{", last_name = spec_prefix.last().cloned().unwrap_or_default());
+                            write_struct(out, &spec, &spec_prefix, paths, modules, enums, all)?;
+                            let _ = writeln!(out, "{indent}}}");
+                        }
+                    }
+                }
+            }
             NodeKind::Enum => write_enum(out, node, prefix),
             NodeKind::Interface => write_interface(out, node, prefix, modules, all)?,
             NodeKind::Const => write_const(out, node)?,
@@ -176,6 +233,8 @@ fn write_tree(
             paths,
             modules,
             enums,
+            generic_nodes,
+            bindings_by_node,
             all,
             &child_prefix,
             depth + 1,
@@ -261,6 +320,48 @@ fn module_path(node: &Node, _nodes: &[Node]) -> Vec<String> {
     }
 }
 
+/// A stable module-name suffix for a binding set, e.g. `item` or `text`.
+fn binding_suffix(bindings: &[crate::schema::Type], all: &[Node]) -> String {
+    use crate::schema::Type;
+    let parts: Vec<String> = bindings.iter().map(|b| match b {
+        Type::Text => "text".to_string(),
+        Type::Data => "data".to_string(),
+        Type::Struct(id) | Type::Enum(id) | Type::Interface(id) => all
+            .iter()
+            .find(|n| n.id == *id)
+            .map_or_else(|| "any".to_string(), |n| to_snake_case(&short_name(n))),
+        Type::List(inner) => format!("list_{}", binding_suffix(std::slice::from_ref(inner), all)),
+        _ => "any".to_string(),
+    }).collect();
+    parts.join("_")
+}
+
+/// Builds a monomorphized copy of a generic struct node by replacing every
+/// `Type::Parameter(i)` field with the concrete type from `bindings`.
+/// Non-parameter fields are unchanged. The copy keeps the original node id so
+/// cross-references (schemas, paths) still resolve through the same tables.
+fn specialize_node(node: &Node, bindings: &[crate::schema::Type]) -> Node {
+    let mut specialized = node.clone();
+    for field in &mut specialized.fields {
+        let param_info = match &field.ty {
+            crate::schema::Type::Parameter(param) => Some((param.scope_id, param.index)),
+            _ => None,
+        };
+        if let Some((scope_id, index)) = param_info {
+            // For a free type parameter on the specialized node, bindings holds
+            // that node's own parameters in order. A parameter belonging to an
+            // outer scope is resolved through the enclosing brand chain (not
+            // yet emitted); leave it as a parameter rather than bind the wrong one.
+            if scope_id == node.id {
+                if let Some(concrete) = bindings.get(index as usize) {
+                    field.ty = concrete.clone();
+                }
+            }
+        }
+    }
+    specialized
+}
+
 /// Emits the reader module for one struct.
 fn write_struct(
     out: &mut String,
@@ -322,7 +423,7 @@ fn write_struct(
                 let _ = writeln!(out, "        }}");
             }
         } else {
-            write_accessors(out, field, modules, enums, path)?;
+            write_accessors(out, field, modules, enums, path, all)?;
         }
     }
 
@@ -366,7 +467,7 @@ fn write_group(
     // `path` is the group's own module path, which is exactly what a member's
     // cross-reference to another type must be resolved against.
     for field in sorted_fields(node) {
-        write_accessors(out, field, modules, enums, path)?;
+        write_accessors(out, field, modules, enums, path, all)?;
     }
     let _ = writeln!(out, "    }}");
     // The group's mutable view holds the parent's builder unchanged, so its setters use
@@ -1142,7 +1243,7 @@ fn schema_type(
         SchemaType::Interface(_) => "::capnp::schema::Type::Interface".to_string(),
         // A `Void` field and a type this run cannot describe both report `Void`: the
         // former genuinely holds no value, and the latter has no schema to point at.
-        SchemaType::Void | SchemaType::Unsupported(_) => "::capnp::schema::Type::Void".to_string(),
+        SchemaType::Void | SchemaType::Parameter(_) | SchemaType::Unsupported(_) => "::capnp::schema::Type::Void".to_string(),
         SchemaType::List(element) => {
             // `Type::List` holds a `&'static Type`, so the element type must live
             // somewhere `'static`; `list_element_static` supplies that expression.
@@ -1439,7 +1540,7 @@ fn write_mutators(
         // A `Void` field occupies no space — selecting it in the union is the whole
         // write. `Unsupported(18)` is AnyPointer, which has its own mutators below;
         // other unsupported types keep only their read-only accessor.
-        Type::Void => {}
+        Type::Void | Type::Parameter(_) => {}
         Type::Unsupported(_) if !matches!(field.ty, Type::Unsupported(18)) => {}
         Type::Text => {
             let _ = writeln!(out, "        /// Sets `{}` from UTF-8 text.", field.name);
@@ -1553,7 +1654,14 @@ fn write_mutators(
             let Some((data_words, pointer_count)) = struct_shape(all, *id) else {
                 return Ok(());
             };
-            let target = module_of(*id, modules, self_path);
+            let mut target = module_of(*id, modules, self_path);
+            if !field.bindings.is_empty() {
+                // A bound generic field refers to the monomorphized module, which
+                // is nested INSIDE the base module.
+                let suffix = binding_suffix(&field.bindings, all);
+                let base = target.rsplit("::").next().unwrap_or(&target).to_string();
+                target = format!("{target}::{base}_{suffix}");
+            }
             let _ = writeln!(
                 out,
                 "        /// Initializes `{}`, overwriting any previous value.",
@@ -2260,6 +2368,7 @@ fn write_accessors(
     modules: &[(u64, String)],
     enums: &[(u64, String, String)],
     self_path: &[String],
+    all: &[Node],
 ) -> Result<(), Error> {
     let raw_name = to_snake_case(&field.name);
     let name = &raw_name;
@@ -2399,8 +2508,15 @@ fn write_accessors(
                     // this module's own `Reader` rather than a dangling path.
                     || "self".to_string(),
                     |(_, module)| {
-                        let segments: Vec<String> =
+                        let mut segments: Vec<String> =
                             module.split("::").map(str::to_string).collect();
+                        // A bound generic field refers to the monomorphized module,
+                        // whose name is the base module plus the binding suffix.
+                        if !field.bindings.is_empty() {
+                            let suffix = binding_suffix(&field.bindings, all);
+                            let base = segments.last().cloned().unwrap_or_default();
+                            segments.push(format!("{base}_{suffix}"));
+                        }
                         path_to(self_path, &segments)
                     },
                 );
@@ -2546,6 +2662,9 @@ fn write_accessors(
             let _ = writeln!(out, "            self.reader.get_any_pointer({offset})");
             let _ = writeln!(out, "        }}");
         }
+        // A type parameter is resolved by the generic struct emitter; no direct
+        // accessor is emitted for the bare parameter reference here.
+        Type::Parameter(_) => {}
         Type::Unsupported(which) => {
             return Err(Error::BuildFailed(match *which {
                 15..=17 => "enum and interface types are not generated yet",

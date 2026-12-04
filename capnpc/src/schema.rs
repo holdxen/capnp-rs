@@ -103,6 +103,26 @@ mod node_field {
     pub const CONST_TYPE: usize = 3;
     /// Pointer slot 4: `const.value`.
     pub const CONST_VALUE: usize = 4;
+    /// Pointer slot 5: `parameters` (generic type parameters).
+    pub const PARAMETERS: usize = 5;
+}
+
+/// Data- and pointer-section slots of `Node.Parameter`.
+mod parameter_field {
+    /// Pointer slot 0: the parameter's name.
+    pub const NAME: usize = 0;
+}
+
+/// Data- and pointer-section slots of `Brand` and its groups.
+mod brand_field {
+    /// Pointer slot 0: `Brand.scopes`.
+    pub const SCOPES: usize = 0;
+    /// Data slot 0: `Brand.Scope.scopeId`.
+    pub const SCOPE_ID: usize = 0;
+    /// Pointer slot 0: `Brand.Scope.bind` (list of Binding).
+    pub const BIND: usize = 0;
+    /// Pointer slot 0: `Brand.Binding.type`.
+    pub const BINDING_TYPE: usize = 0;
 }
 
 /// Data- and pointer-section slots of `Field`.
@@ -168,6 +188,8 @@ mod type_field {
     pub const ELEMENT_TYPE: usize = 0;
     /// Data slot 1: `struct.typeId` / `enum.typeId` / `interface.typeId`.
     pub const TYPE_ID: usize = 1;
+    /// Pointer slot 0: `struct.brand` / `enum.brand` / `interface.brand`.
+    pub const BRAND: usize = 0;
 }
 
 /// The kind of a `Node`, from the union discriminant.
@@ -234,6 +256,9 @@ pub struct Node {
     /// Whether this struct is a *group*: a named sub-section that shares its parent's
     /// storage rather than being an independently sized object.
     pub is_group: bool,
+    /// Type parameters declared by this node (`Node.parameters`), in declaration order.
+    /// Non-empty only for generic declarations such as `struct Box(T)`.
+    pub parameters: Vec<String>,
     /// Methods declared by an interface, in declaration order.
     pub methods: Vec<Method>,
     /// The declaration's constant value, when `kind` is `NodeKind::Const`.
@@ -367,8 +392,20 @@ pub struct Field {
     pub offset: u32,
     /// The field's type.
     pub ty: Type,
+    /// Brand bindings for a generic target type, in the target's parameter order.
+    /// Empty when the field's type is not generic.
+    pub bindings: Vec<Type>,
     /// Union discriminant value, or `u16::MAX` when not in a union.
     pub discriminant_value: u16,
+}
+
+/// A reference to a type parameter, identified by its declaring scope and index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeParameter {
+    /// ID of the generic node that declares the parameter.
+    pub scope_id: u64,
+    /// Index within that node's parameter list.
+    pub index: u16,
 }
 
 /// A type reference.
@@ -398,6 +435,9 @@ pub enum Type {
     /// A reference to an interface node. An interface field is a capability pointer:
     /// the wire carries an index into the message's capability table, never the object.
     Interface(u64),
+    /// A reference to a type parameter of an enclosing generic declaration,
+    /// identified by its index in `Node.parameters`.
+    Parameter(TypeParameter),
     /// Something this generator does not handle.
     Unsupported(u16),
 }
@@ -566,6 +606,16 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
         None
     };
 
+    // Generic type parameters (Node.parameters, pointer slot 5).
+    let mut parameters = Vec::new();
+    if node.is_pointer_non_null(node_field::PARAMETERS) {
+        let params = node.get_struct_list(node_field::PARAMETERS, budget)?;
+        for i in 0..params.element_count {
+            let p = node.get_struct_from_list(params, i, budget)?;
+            parameters.push(text(&p, parameter_field::NAME, budget)?);
+        }
+    }
+
     Ok(Node {
         id,
         display_name,
@@ -579,6 +629,7 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
         discriminant_count,
         discriminant_offset,
         is_group,
+        parameters,
         methods,
         const_value,
     })
@@ -601,12 +652,21 @@ fn read_field(f: capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> R
     } else {
         None
     };
-    let ty = if group_id.is_some() {
-        // The members of the group carry the real types; the marker field itself has
-        // no value of its own.
-        Type::Void
+    let (ty, bindings) = if group_id.is_some() {
+        (Type::Void, Vec::new())
     } else {
-        read_type_at(&f, field_field::TYPE, budget)?
+        let ty = read_type_at(&f, field_field::TYPE, budget)?;
+        let bindings = if f.is_pointer_non_null(field_field::TYPE) {
+            let type_struct = f.get_struct(field_field::TYPE, budget)?;
+            let scope = match ty {
+                Type::Struct(id) | Type::Enum(id) | Type::Interface(id) => id,
+                _ => 0,
+            };
+            read_brand_at(&type_struct, scope, budget)?
+        } else {
+            Vec::new()
+        };
+        (ty, bindings)
     };
 
     let default = read_default(&f, budget)?;
@@ -618,6 +678,7 @@ fn read_field(f: capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> R
         code_order,
         offset,
         ty,
+        bindings,
         discriminant_value,
     })
 }
@@ -747,6 +808,90 @@ fn read_const_value(
 }
 
 /// Reads a `Type` located in pointer slot `field` of `container`.
+/// Reads the `Brand` attached to a `Type` (the `struct`/`enum`/`interface`
+/// group's `brand` field, which shares pointer slot 0 with `list.elementType`).
+/// Returns bindings in the target type's parameter order, using the scope whose
+/// id matches `scope_id` when present.
+fn read_brand_at(
+    ty: &capnp::message::StructReader<'_, '_>,
+    scope_id: u64,
+    budget: &mut Budget,
+) -> Result<Vec<Type>> {
+    if !ty.is_pointer_non_null(type_field::BRAND) {
+        return Ok(Vec::new());
+    }
+    // Pointer slot 0 is shared with list.elementType and other union members;
+    // a plain type may have unrelated content there. Treat anything that is not
+    // a Brand with a struct-list `scopes` field as "no bindings".
+    let Ok(brand) = ty.get_struct(type_field::BRAND, budget) else {
+        return Ok(Vec::new());
+    };
+    let Ok(scopes) = brand.get_struct_list(brand_field::SCOPES, budget) else {
+        return Ok(Vec::new());
+    };
+    for i in 0..scopes.element_count {
+        let scope = brand.get_struct_from_list(scopes, i, budget)?;
+        if scope.get_u64(brand_field::SCOPE_ID) != scope_id {
+            continue;
+        }
+        let Ok(bindings) = scope.get_struct_list(brand_field::BIND, budget) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::with_capacity(bindings.element_count);
+        for j in 0..bindings.element_count {
+            let binding = scope.get_struct_from_list(bindings, j, budget)?;
+            // Brand.Binding's union discriminant is in data slot 0; `type` is 1.
+            let b = if binding.get_u16(0) == 1 && binding.is_pointer_non_null(brand_field::BINDING_TYPE) {
+                let inner = binding.get_struct(brand_field::BINDING_TYPE, budget)?;
+                read_type_struct(&inner, budget)?
+            } else {
+                Type::Unsupported(0)
+            };
+            out.push(b);
+        }
+        return Ok(out);
+    }
+    Ok(Vec::new())
+}
+
+/// Reads a `Type` directly from a `StructReader` that is already the Type struct.
+fn read_type_struct(ty: &capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> Result<Type> {
+    let which = ty.get_u16(type_field::WHICH);
+    Ok(match which {
+        0 => Type::Void,
+        1 => Type::Bool,
+        2 => Type::Int(8),
+        3 => Type::Int(16),
+        4 => Type::Int(32),
+        5 => Type::Int(64),
+        6 => Type::UInt(8),
+        7 => Type::UInt(16),
+        8 => Type::UInt(32),
+        9 => Type::UInt(64),
+        10 => Type::Float(32),
+        11 => Type::Float(64),
+        12 => Type::Text,
+        13 => Type::Data,
+        14 => {
+            let element = read_type_at(ty, type_field::ELEMENT_TYPE, budget)?;
+            Type::List(Box::new(element))
+        }
+        15 => Type::Enum(ty.get_u64(type_field::TYPE_ID)),
+        16 => Type::Struct(ty.get_u64(type_field::TYPE_ID)),
+        17 => Type::Interface(ty.get_u64(type_field::TYPE_ID)),
+        18 => {
+            let index = ty.get_u16(5);
+            let scope = ty.get_u64(2);
+            if scope != 0 {
+                Type::Parameter(TypeParameter { scope_id: scope, index })
+            } else {
+                Type::Unsupported(18)
+            }
+        }
+        _ => Type::Unsupported(which),
+    })
+}
+
 fn read_type_at(
     container: &capnp::message::StructReader<'_, '_>,
     field: usize,
@@ -779,6 +924,17 @@ fn read_type_at(
         15 => Type::Enum(ty.get_u64(type_field::TYPE_ID)),
         16 => Type::Struct(ty.get_u64(type_field::TYPE_ID)),
         17 => Type::Interface(ty.get_u64(type_field::TYPE_ID)),
+        18 => {
+            // `Type.anyPointer.parameter`: scopeId at data slot 2, parameterIndex
+            // at data slot 5 (u16). An unconstrained AnyPointer has zero there.
+            let index = ty.get_u16(5);
+            let scope = ty.get_u64(2);
+            if scope != 0 {
+                Type::Parameter(TypeParameter { scope_id: scope, index })
+            } else {
+                Type::Unsupported(18)
+            }
+        }
         _ => Type::Unsupported(which),
     })
 }
@@ -819,6 +975,6 @@ pub fn element_size_of(ty: &Type) -> Option<ElementSize> {
         Type::Struct(_) | Type::Interface(_) | Type::List(_) | Type::Text | Type::Data => {
             Some(ElementSize::Pointer)
         }
-        Type::Unsupported(_) => None,
+        Type::Parameter(_) | Type::Unsupported(_) => None,
     }
 }
