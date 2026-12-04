@@ -177,6 +177,12 @@ mod method_field {
     pub const RESULT_STRUCT_TYPE: usize = 2;
 }
 
+/// Data- and pointer-section slots of `Node.Superclass`.
+mod superclass_field {
+    /// Data slot 0: `id` (`Superclass.id`).
+    pub const ID: usize = 0;
+}
+
 /// Data- and pointer-section slots of `Type`.
 #[allow(dead_code)] // documents the full wire layout; not every slot is read yet
 mod type_field {
@@ -261,6 +267,12 @@ pub struct Node {
     pub parameters: Vec<String>,
     /// Methods declared by an interface, in declaration order.
     pub methods: Vec<Method>,
+    /// Interfaces this interface directly extends (`Node.interface.superclasses`), by id.
+    ///
+    /// A derived interface's methods are its own plus everything the superclasses carry,
+    /// and a call to an inherited method names the **declaring** interface's id. Empty
+    /// for non-interfaces and for interfaces with no `extends`.
+    pub superclasses: Vec<u64>,
     /// The declaration's constant value, when `kind` is `NodeKind::Const`.
     ///
     /// A constant's type and value come from the `Node.const` group (pointer slots
@@ -520,6 +532,7 @@ fn struct_list_or_empty(
 }
 
 /// Reads one `Node`.
+#[allow(clippy::too_many_lines)] // one linear pass over the node's kind-specific groups
 fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> Result<Node> {
     let id = node.get_u64(node_field::ID);
     let display_name = text(&node, node_field::DISPLAY_NAME, budget)?;
@@ -575,7 +588,20 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
         Vec::new()
     };
 
-    // Present only for structs that declare a union.
+    // Direct superclasses of an interface (`Node.interface.superclasses`, pointer slot 4).
+    // Each `Superclass` is `{ id @0 :Id; brand @1 :Brand }`; only the id matters here.
+    let superclasses = if kind == NodeKind::Interface {
+        let list = struct_list_or_empty(&node, node_field::SUPERCLASSES, budget)?;
+        let mut ids = Vec::with_capacity(list.element_count);
+        for i in 0..list.element_count {
+            let s = node.get_struct_from_list(list, i, budget)?;
+            ids.push(s.get_u64(superclass_field::ID));
+        }
+        ids
+    } else {
+        Vec::new()
+    };
+
     let discriminant_count = if kind == NodeKind::Struct {
         node.get_u16(node_field::DISCRIMINANT_COUNT)
     } else {
@@ -631,6 +657,7 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
         is_group,
         parameters,
         methods,
+        superclasses,
         const_value,
     })
 }

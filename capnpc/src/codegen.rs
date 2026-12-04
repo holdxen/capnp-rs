@@ -575,6 +575,45 @@ fn params_hold_capabilities(param_struct: u64, all: &[Node]) -> bool {
         .is_some_and(|node| node_has_cap(node, all))
 }
 
+/// Every interface `node` transitively extends, deduplicated and ordered by id.
+///
+/// A call to an inherited method names the **declaring** interface's id, and that id may
+/// be a grandparent (interface inheritance is transitive), so the dispatcher must accept
+/// every ancestor, not just the direct superclasses. The sort keeps generated code stable.
+fn transitive_superclasses<'a>(node: &Node, all: &'a [Node]) -> Vec<&'a Node> {
+    let mut seen = vec![node.id];
+    let mut out = Vec::new();
+    let mut stack = node.superclasses.clone();
+    while let Some(id) = stack.pop() {
+        if seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        if let Some(ancestor) = all
+            .iter()
+            .find(|n| n.id == id && n.kind == NodeKind::Interface)
+        {
+            out.push(ancestor);
+            stack.extend(ancestor.superclasses.iter().copied());
+        }
+    }
+    out.sort_by_key(|n| n.id);
+    out
+}
+
+/// The last path segment of a node's module, e.g. `node` for `a::node`.
+///
+/// Used to name an inheritance accessor (`as_node`); the full module path is still what
+/// the accessor returns.
+fn module_last_segment(id: u64, modules: &[(u64, String)]) -> Option<String> {
+    modules
+        .iter()
+        .find(|(node_id, _)| *node_id == id)
+        .and_then(|(_, module)| module.rsplit("::").next())
+        .map(str::to_string)
+        .filter(|segment| !segment.is_empty())
+}
+
 /// Emits the client side of an interface.
 ///
 /// A generated client wraps `capnp_rpc::connection::Cap`, which pairs a connection with
@@ -791,8 +830,27 @@ fn write_interface(
         let _ = writeln!(out, "        }}");
     }
 
+    // A derived interface's client can be viewed through each inherited interface, so a
+    // caller can reach a superclass's methods on the same capability. The base `Client`
+    // wraps the same `Cap`, so this is a cheap re-wrap, not a new call or export.
+    for base in transitive_superclasses(node, all) {
+        let Some(segment) = module_last_segment(base.id, modules) else {
+            continue;
+        };
+        let base_module = module_of(base.id, modules, path);
+        let accessor = escape_keyword(&format!("as_{segment}"));
+        let _ = writeln!(
+            out,
+            "        /// This capability through its inherited `{segment}` interface."
+        );
+        let _ = writeln!(out, "        #[must_use]");
+        let _ = writeln!(out, "        pub fn {accessor}(&self) -> {base_module}::Client {{");
+        let _ = writeln!(out, "            {base_module}::Client::new(self.cap.clone())");
+        let _ = writeln!(out, "        }}");
+    }
+
     let _ = writeln!(out, "    }}");
-    write_server(out, node, path, modules)?;
+    write_server(out, node, path, modules, all)?;
     Ok(())
 }
 
@@ -815,6 +873,7 @@ fn write_server(
     node: &Node,
     path: &[String],
     modules: &[(u64, String)],
+    all: &[Node],
 ) -> Result<(), Error> {
     let _ = writeln!(out, "\n    /// The service side of this interface.");
     let _ = writeln!(out, "    ///");
@@ -823,8 +882,24 @@ fn write_server(
         "    /// An implementation sees only its own parameters and results: no ordinals,"
     );
     let _ = writeln!(out, "    /// no envelopes, no question ids.");
+    // A derived interface's `Server` extends its superclasses' `Server` traits, so an
+    // implementation also satisfies them and the dispatcher can reach inherited methods
+    // through `<S as Base::Server>`. The supertrait chain carries the transitive ones.
+    let mut supertraits = String::new();
+    for superclass in &node.superclasses {
+        if all
+            .iter()
+            .any(|n| n.id == *superclass && n.kind == NodeKind::Interface)
+        {
+            supertraits.push_str(&module_of(*superclass, modules, path));
+            supertraits.push_str("::Server + ");
+        }
+    }
     let _ = writeln!(out, "    #[::capnp_rpc::async_trait]");
-    let _ = writeln!(out, "    pub trait Server: Send + Sync + 'static {{");
+    let _ = writeln!(
+        out,
+        "    pub trait Server: {supertraits}Send + Sync + 'static {{"
+    );
     for method in &node.methods {
         let name = escape_keyword(&to_snake_case(&method.name));
         let _ = writeln!(out, "        /// Handles `{}`.", method.name);
@@ -903,39 +978,51 @@ fn write_server(
         out,
         "        ) -> ::capnp::error::Result<::capnp_rpc::Results> {{"
     );
-    // A call addressed to another interface is a caller error, not a method this
-    // server implements. Reporting it as an exception is what a reference
-    // implementation does, and it beats dispatching by ordinal alone: two interfaces
-    // can reuse an ordinal for different methods.
-    let _ = writeln!(
-        out,
-        "                if interface_id != {:#x} && interface_id != 0 {{",
-        node.id
-    );
-    let _ = writeln!(
-        out,
-        "                    return Err(::capnp::error::Error::BuildFailed(\
-         \"call addressed to a different interface\"));"
-    );
-    let _ = writeln!(out, "                }}");
-    let _ = writeln!(out, "                match method {{");
+    // Dispatch is keyed by interface id first: an inherited method names the id of the
+    // interface that **declared** it, so the same capability must answer its own id and
+    // every ancestor's. Method ordinals are per-interface, so they are matched inside
+    // each id's arm rather than in one flat ordinal match.
+    let ancestors = transitive_superclasses(node, all);
+    let own_id = node.id;
+    let _ = writeln!(out, "                match interface_id {{");
+    let _ = writeln!(out, "                    {own_id:#x} | 0 => match method {{");
     for method in &node.methods {
         let name = escape_keyword(&to_snake_case(&method.name));
         let _ = writeln!(
             out,
-            "                    {} => <S as Server>::{name}(&self.server, params).await,",
+            "                        {} => <S as Server>::{name}(&self.server, params).await,",
             method.ordinal
         );
     }
     let _ = writeln!(
         out,
-        "                    _ => Err(::capnp::error::Error::BuildFailed(\"unknown method\")),"
+        "                        _ => Err(::capnp::error::Error::BuildFailed(\"unknown method\")),"
+    );
+    let _ = writeln!(out, "                    }},");
+    for ancestor in &ancestors {
+        let base_module = module_of(ancestor.id, modules, path);
+        let _ = writeln!(out, "                    {:#x} => match method {{", ancestor.id);
+        for method in &ancestor.methods {
+            let name = escape_keyword(&to_snake_case(&method.name));
+            let _ = writeln!(
+                out,
+                "                        {} => <S as {base_module}::Server>::{name}(&self.server, params).await,",
+                method.ordinal
+            );
+        }
+        let _ = writeln!(
+            out,
+            "                        _ => Err(::capnp::error::Error::BuildFailed(\"unknown method\")),"
+        );
+        let _ = writeln!(out, "                    }},");
+    }
+    let _ = writeln!(
+        out,
+        "                    _ => Err(::capnp::error::Error::BuildFailed(\"call addressed to a different interface\")),"
     );
     let _ = writeln!(out, "                }}");
     let _ = writeln!(out, "        }}");
     let _ = writeln!(out, "    }}");
-    let _ = &path;
-    let _ = &modules;
     Ok(())
 }
 
