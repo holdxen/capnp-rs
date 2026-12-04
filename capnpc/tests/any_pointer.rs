@@ -45,6 +45,11 @@ fn an_any_pointer_field_is_generated_and_round_trips() {
         source.contains("pub fn init_value_struct"),
         "struct initializer:\n{source}"
     );
+    assert!(source.contains("pub fn init_value_list"), "list initializer:\n{source}");
+    assert!(
+        source.contains("pub fn init_value_struct_list"),
+        "struct-list initializer:\n{source}"
+    );
 
     let generated = dir.join("out").join("any_pointer_capnp.rs");
     std::fs::write(&generated, &source).unwrap();
@@ -100,6 +105,16 @@ pub fn round_trip() -> capnp::error::Result<u32> {{
     }};
     let value = holder.get_value()?;
     Ok(value.as_struct(&mut budget)?.get_u32(0))
+}}
+
+/// Exercises the generated list initializers too.
+pub fn init_lists() -> capnp::error::Result<()> {{
+    let builder = Builder::new_default();
+    let root = builder.init_root_struct(0, 1)?;
+    let holder = any_pointer_capnp::holder::Builder {{ builder: root }};
+    let _ = holder.init_value_list(capnp::wire::ElementSize::Byte, 2)?;
+    let _ = holder.init_value_struct_list(3, 1, 0)?;
+    Ok(())
 }}
 ",
             generated = generated.display()

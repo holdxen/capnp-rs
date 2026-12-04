@@ -1595,6 +1595,28 @@ fn write_mutators(
             let _ = writeln!(out, "{select}");
             let _ = writeln!(out, "            self.builder.init_struct({offset}, data_words, pointer_count)");
             let _ = writeln!(out, "        }}");
+            let _ = writeln!(out, "        /// Initializes `{}` as a primitive/pointer list.", field.name);
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(out, "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range.");
+            let _ = writeln!(
+                out,
+                "        pub fn {init}_list(&self, element_size: ::capnp::wire::ElementSize, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+            );
+            let _ = writeln!(out, "{select}");
+            let _ = writeln!(out, "            self.builder.init_list({offset}, element_size, count)");
+            let _ = writeln!(out, "        }}");
+            let _ = writeln!(out, "        /// Initializes `{}` as a struct list of the given shape.", field.name);
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(out, "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range.");
+            let _ = writeln!(
+                out,
+                "        pub fn {init}_struct_list(&self, count: usize, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+            );
+            let _ = writeln!(out, "{select}");
+            let _ = writeln!(out, "            self.builder.init_struct_list({offset}, count, data_words, pointer_count)");
+            let _ = writeln!(out, "        }}");
         }
         Type::Int(width) | Type::UInt(width) => {
             // Signedness decides the Rust type the caller sees; the accessor is chosen
