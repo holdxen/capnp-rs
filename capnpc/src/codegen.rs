@@ -1404,10 +1404,55 @@ fn write_builder(
             Some((node.discriminant_offset, field.discriminant_value))
         };
         write_mutators(out, field, modules, enums, path, all, discriminant)?;
+        write_orphan_methods(out, field);
     }
 
     let _ = writeln!(out, "    }}");
     Ok(())
+}
+
+/// Emits disown/adopt methods for a pointer field. These move the field's
+/// allocated object between slots without copying it, using the runtime's
+/// `Orphan` handle.
+fn write_orphan_methods(out: &mut String, field: &Field) {
+    let name = to_snake_case(&field.name);
+    let offset = field.offset;
+    let is_pointer = matches!(
+        field.ty,
+        crate::schema::Type::Struct(_)
+            | crate::schema::Type::Enum(_)
+            | crate::schema::Type::Interface(_)
+            | crate::schema::Type::List(_)
+            | crate::schema::Type::Text
+            | crate::schema::Type::Data
+            | crate::schema::Type::Parameter(_)
+            | crate::schema::Type::Unsupported(18)
+    );
+    if !is_pointer {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "        /// Detaches `{}` into an orphan without copying its object. The field becomes null.",
+        field.name
+    );
+    let _ = writeln!(
+        out,
+        "        pub fn disown_{name}(&self) -> ::capnp::error::Result<::capnp::message::Orphan<'a>> {{"
+    );
+    let _ = writeln!(out, "            self.builder.disown({offset})");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(
+        out,
+        "        /// Attaches an orphan to `{}` without copying its object.",
+        field.name
+    );
+    let _ = writeln!(
+        out,
+        "        pub fn adopt_{name}(&self, orphan: ::capnp::message::Orphan<'a>) -> ::capnp::error::Result<()> {{"
+    );
+    let _ = writeln!(out, "            self.builder.adopt({offset}, orphan)");
+    let _ = writeln!(out, "        }}");
 }
 
 /// Emits setters and initializers for one field.

@@ -1587,6 +1587,240 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
     }
 }
 
+/// An allocated object with no pointer referring to it.
+///
+/// Disowning a field detaches its object from the message graph without copying
+/// it; adopting the orphan into another field re-attaches the same bytes. The
+/// object stays in the arena throughout — only pointer words change. An orphan
+/// is move-only (not `Clone`/`Copy`) so it cannot be adopted twice; dropping one
+/// that was never adopted zeroes its words.
+pub struct Orphan<'a, A: Allocator = super::word::HeapAllocator> {
+    arena: &'a Arena<A>,
+    segment_id: usize,
+    /// First word of the object (struct body or list body).
+    word_index: usize,
+    /// Words occupied by the object.
+    words: usize,
+    /// The detached pointer word: kind and upper half describe the object's shape,
+    /// while its offset is relative to the old pointer slot and is rebased on adopt.
+    shape: u64,
+    /// Whether this orphan still owns the object (cleared by `adopt`).
+    active: bool,
+}
+
+impl<A: Allocator> core::fmt::Debug for Orphan<'_, A> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Orphan")
+            .field("segment_id", &self.segment_id)
+            .field("word_index", &self.word_index)
+            .field("words", &self.words)
+            .field("active", &self.active)
+            .finish()
+    }
+}
+
+impl<'a, A: Allocator> Orphan<'a, A> {
+    /// A mutable struct view over this orphan's body, using a shape read from
+    /// the detached pointer word. The orphan stays owned; dropping it still
+    /// zeroes the object if it was never adopted.
+    pub fn get_struct(&self) -> Result<StructBuilder<'a, A>> {
+        let kind = Kind::from_bits((self.shape & 0xffff_ffff) as u32);
+        let upper = (self.shape >> 32) as u32;
+        if kind != Kind::Struct {
+            return Err(Error::NotAStruct);
+        }
+        let data_words = (upper & 0xffff) as usize;
+        let pointer_count = (upper >> 16) as usize;
+        Ok(StructBuilder::new(
+            self.arena,
+            self.segment_id,
+            self.word_index,
+            data_words,
+            pointer_count,
+        ))
+    }
+}
+
+impl<'a, A: Allocator> Orphan<'a, A> {
+    /// A writable list view of this orphan. Returns the list body (shape, count)
+    /// and a builder handle used by `set_primitive_list_element` and friends.
+    pub fn get_list(&self) -> Result<(crate::wire::ListBody, StructBuilder<'a, A>)> {
+        let kind = Kind::from_bits((self.shape & 0xffff_ffff) as u32);
+        let upper = (self.shape >> 32) as u32;
+        if kind != Kind::List {
+            return Err(Error::NotAList);
+        }
+        let element_size = crate::wire::ElementSize::from_bits(upper & 7);
+        let count = (upper >> 3) as usize;
+        let step_bits = element_size.data_bits();
+        let body = crate::wire::ListBody {
+            segment_id: self.segment_id,
+            word_index: self.word_index,
+            element_count: count,
+            element_size,
+            step_bits,
+            struct_data_bits: step_bits,
+            struct_pointer_count: 0,
+        };
+        // A list body is written through a one-pointer struct handle at its start.
+        let builder = StructBuilder::new(self.arena, self.segment_id, self.word_index, 0, 1);
+        Ok((body, builder))
+    }
+}
+
+impl<A: Allocator> Drop for Orphan<'_, A> {
+    fn drop(&mut self) {
+        if self.active {
+            for offset in 0..self.words {
+                let _ = self.arena.write_word(self.segment_id, self.word_index + offset, 0);
+            }
+        }
+    }
+}
+
+/// Allocates orphan objects independently of any field, like C++ `Orphanage`.
+/// The objects live in the message's arena but no pointer refers to them until
+/// they are adopted into a field.
+pub struct Orphanage<'a, A: Allocator = super::word::HeapAllocator> {
+    arena: &'a Arena<A>,
+    segment_id: usize,
+}
+
+impl<'a, A: Allocator> Orphanage<'a, A> {
+    /// Creates an orphanage that allocates in `segment_id` of `arena`.
+    pub fn new(arena: &'a Arena<A>, segment_id: usize) -> Self {
+        Self { arena, segment_id }
+    }
+
+    /// Allocates a struct orphan of the given shape, initially zeroed.
+    pub fn new_orphan_struct(
+        &self,
+        data_words: usize,
+        pointer_count: usize,
+    ) -> Result<Orphan<'a, A>> {
+        let words = data_words.checked_add(pointer_count).ok_or(Error::OutOfBounds)?;
+        let word_index = self.arena.reserve(self.segment_id, words)?;
+        // A struct pointer's upper half carries data/pointer sizes; the offset
+        // is filled in when the orphan is adopted into a field.
+        let upper = struct_upper(data_words, pointer_count)?;
+        Ok(Orphan {
+            arena: self.arena,
+            segment_id: self.segment_id,
+            word_index,
+            words,
+            shape: u64::from(upper) << 32,
+            active: true,
+        })
+    }
+
+    /// Allocates a primitive list orphan of `count` elements, initially zeroed.
+    pub fn new_orphan_list(
+        &self,
+        element_size: crate::wire::ElementSize,
+        count: usize,
+    ) -> Result<Orphan<'a, A>> {
+        let bits = u64::from(element_size.data_bits())
+            .checked_mul(u64::try_from(count).map_err(|_| Error::OutOfBounds)?)
+            .ok_or(Error::OutOfBounds)?;
+        let words = usize::try_from(bits.div_ceil(64)).map_err(|_| Error::OutOfBounds)?;
+        let word_index = self.arena.reserve(self.segment_id, words)?;
+        // A list pointer's upper half: element size in low bits, count from bit 3.
+        let upper = (element_size as u32)
+            | ((u32::try_from(count).map_err(|_| Error::OutOfBounds)?) << 3);
+        Ok(Orphan {
+            arena: self.arena,
+            segment_id: self.segment_id,
+            word_index,
+            words,
+            shape: (u64::from(Kind::List as u32)) | (u64::from(upper) << 32),
+            active: true,
+        })
+    }
+}
+
+impl<'a, A: Allocator> StructBuilder<'a, A> {
+    /// Detaches pointer field `i` into an orphan without copying its object.
+    ///
+    /// The field becomes null. A null field produces an empty orphan, harmless to
+    /// adopt or drop. Far pointers and capability pointers carry no directly
+    /// detachable same-segment body and are rejected.
+    ///
+    /// # Errors
+    /// - [`Error::OutOfBounds`] when the field index is out of range.
+    /// - [`Error::NotAStruct`] when the slot holds a far/capability pointer.
+    pub fn disown(&self, i: usize) -> Result<Orphan<'a, A>> {
+        let ptr_word = self.pointer_word(i).ok_or(Error::OutOfBounds)?;
+        let raw = self.arena.read_word(self.segment_id, ptr_word)?;
+        self.arena.write_word(self.segment_id, ptr_word, 0)?;
+        let ptr = Pointer::decode(raw);
+        if ptr.is_null() {
+            return Ok(Orphan {
+                arena: self.arena,
+                segment_id: self.segment_id,
+                word_index: ptr_word,
+                words: 0,
+                shape: 0,
+                active: true,
+            });
+        }
+        let (segment_id, word_index, words) = match ptr.kind() {
+            Kind::Struct => {
+                let body = body_word_index(ptr_word, ptr.signed_offset()).ok_or(Error::OutOfBounds)?;
+                (self.segment_id, body, ptr.struct_word_size())
+            }
+            Kind::List => {
+                let body = body_word_index(ptr_word, ptr.signed_offset()).ok_or(Error::OutOfBounds)?;
+                (self.segment_id, body, crate::wire::list_body_words(ptr)?)
+            }
+            _ => return Err(Error::NotAStruct),
+        };
+        Ok(Orphan {
+            arena: self.arena,
+            segment_id,
+            word_index,
+            words,
+            shape: raw,
+            active: true,
+        })
+    }
+
+    /// Attaches `orphan` to pointer field `i` without copying its object.
+    ///
+    /// The pointer is re-encoded relative to its new slot, preserving the object's
+    /// shape (struct/list and sizes) from the detached pointer word. The orphan is
+    /// marked consumed so dropping it will not zero the now-owned object.
+    ///
+    /// # Errors
+    /// - [`Error::OutOfBounds`] when the field index is out of range or the object
+    ///   lives in another segment.
+    pub fn adopt(&self, i: usize, mut orphan: Orphan<'a, A>) -> Result<()> {
+        let ptr_word = self.pointer_word(i).ok_or(Error::OutOfBounds)?;
+        if orphan.words == 0 {
+            self.arena.write_word(self.segment_id, ptr_word, 0)?;
+            orphan.active = false;
+            return Ok(());
+        }
+        if orphan.segment_id != self.segment_id {
+            return Err(Error::OutOfBounds);
+        }
+        let offset = i64::try_from(orphan.word_index)
+            .ok()
+            .and_then(|t| t.checked_sub(i64::try_from(ptr_word).ok()?).and_then(|d| d.checked_sub(1)))
+            .and_then(|d| i32::try_from(d).ok())
+            .ok_or(Error::OutOfBounds)?;
+        let lower = ((offset << 2).cast_unsigned())
+            | ((orphan.shape & 0xffff_ffff) as u32 & 3); // preserve the pointer kind
+        let upper = (orphan.shape >> 32) as u32; // preserve struct/list sizes
+        self.arena.write_word(
+            self.segment_id,
+            ptr_word,
+            u64::from(lower) | (u64::from(upper) << 32),
+        )?;
+        orphan.active = false;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1685,3 +1919,4 @@ mod tests {
         assert_eq!(arena.read_word(0, slot).unwrap(), 0);
     }
 }
+
