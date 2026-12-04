@@ -45,18 +45,18 @@ impl hello_world_capnp::hello_world::Server for HelloWorld {
         // `params`' root is `SayHelloParams`, which is what the generated reader expects.
         let reader = params.reader()?;
         let mut budget = Budget::new(1 << 20);
-        let root = reader.root(&mut budget)?;
-        let say_hello = hello_world_capnp::hello_world::say_hello_params::Reader { reader: root };
+        let say_hello =
+            hello_world_capnp::hello_world::say_hello_params::Reader::read(&reader, &mut budget)?;
         let name = read_name(say_hello, &mut budget)?;
 
-        // `SayHelloResults.reply` is a group, so the results root holds a pointer to
-        // `HelloReply`; the generated builder would express the same shape.
-        let mut builder = capnp::message::Builder::new_default();
-        let results = builder.init_root_struct(0, 1)?;
-        let reply = results.init_struct(builder.arena_mut(), 0, 0, 1)?;
-        let reply = hello_world_capnp::hello_world::hello_reply::Builder { builder: reply };
-        reply.set_message(builder.arena_mut(), &format!("Hello, {name}!"))?;
-        Results::new(Arc::new(builder.to_bytes()?))
+        // The generated builder allocates the results struct at the message root, so no
+        // data-word/pointer-count arithmetic appears here.
+        let mut message = capnp::message::MessageBuilder::new_default();
+        let results =
+            hello_world_capnp::hello_world::say_hello_results::Builder::new_root(&mut message)?;
+        let reply = results.init_reply(&mut message)?;
+        reply.set_message(&mut message, &format!("Hello, {name}!"))?;
+        Results::from_message(message)
     }
 }
 

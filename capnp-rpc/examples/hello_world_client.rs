@@ -52,15 +52,16 @@ async fn main() -> Result<()> {
     let client =
         hello_world_capnp::hello_world::Client::new(transport.connection().capability(export_id));
 
-    // `sayHello`'s params, assembled by the generated builder: `init_request` creates
-    // the nested `HelloRequest` and `set_name` writes its text.
-    let mut params_builder = capnp::message::Builder::new_default();
+    // `sayHello`'s params, assembled by the generated builder: `new_root` places the
+    // params struct at the message root, `init_request` creates the nested `HelloRequest`
+    // and `set_name` writes its text.
+    let mut params_builder = capnp::message::MessageBuilder::new_default();
     {
-        let params = params_builder.init_root_struct(0, 1)?;
-        let say_hello =
-            hello_world_capnp::hello_world::say_hello_params::Builder { builder: params };
-        let request = say_hello.init_request(params_builder.arena_mut(), )?;
-        request.set_name(params_builder.arena_mut(), "Rust")?;
+        let say_hello = hello_world_capnp::hello_world::say_hello_params::Builder::new_root(
+            &mut params_builder,
+        )?;
+        let request = say_hello.init_request(&mut params_builder)?;
+        request.set_name(&mut params_builder, "Rust")?;
     }
     let params = params_builder.to_bytes()?;
 
@@ -74,10 +75,10 @@ async fn main() -> Result<()> {
     }
 
     let results = client.take_say_hello(&reply)?;
-    let reader = capnp::message::Reader::new(&results)?;
+    let reader = capnp::message::MessageReader::new(&results)?;
     let mut budget = Budget::new(1 << 20);
-    let root = reader.root(&mut budget)?;
-    let say_hello = hello_world_capnp::hello_world::say_hello_results::Reader { reader: root };
+    let say_hello =
+        hello_world_capnp::hello_world::say_hello_results::Reader::read(&reader, &mut budget)?;
     let show = say_hello.get_reply(&mut budget)?;
     println!(
         "{}",

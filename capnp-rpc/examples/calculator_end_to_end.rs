@@ -39,17 +39,12 @@ struct ValueCap {
 
 #[capnp_rpc::async_trait]
 impl calculator_capnp::calculator::value::Server for ValueCap {
-    async fn read(
-        self: &Arc<Self>,
-        _params: Params,
-    ) -> Result<Results> {
-        let mut builder = capnp::message::Builder::new_default();
-        let root = builder.init_root_struct(1, 0)?;
+    async fn read(self: &Arc<Self>, _params: Params) -> Result<Results> {
+        let mut message = capnp::message::MessageBuilder::new_default();
         let results =
-            calculator_capnp::calculator::value::read_results::Builder { builder: root };
-        results.set_value(builder.arena_mut(), self.value)?;
-        Results::new(Arc::new(builder.to_bytes()?))
-
+            calculator_capnp::calculator::value::read_results::Builder::new_root(&mut message)?;
+        results.set_value(&mut message, self.value)?;
+        Results::from_message(message)
     }
 }
 
@@ -58,14 +53,11 @@ struct Calculator;
 
 #[capnp_rpc::async_trait]
 impl calculator_capnp::calculator::Server for Calculator {
-    async fn evaluate(
-        self: &Arc<Self>,
-        params: Params,
-    ) -> Result<Results> {
+    async fn evaluate(self: &Arc<Self>, params: Params) -> Result<Results> {
         let reader = params.reader()?;
         let mut budget = Budget::new(1 << 20);
-        let root = reader.root(&mut budget)?;
-        let params = calculator_capnp::calculator::evaluate_params::Reader { reader: root };
+        let params =
+            calculator_capnp::calculator::evaluate_params::Reader::read(&reader, &mut budget)?;
         let expression = params.get_expression(&mut budget)?;
 
         // Only a literal is evaluated; everything else is refused rather than
@@ -87,32 +79,22 @@ impl calculator_capnp::calculator::Server for Calculator {
                 2,
             ));
 
-        let mut builder = capnp::message::Builder::new_default();
-        let root = builder.init_root_struct(0, 1)?;
-        let results = calculator_capnp::calculator::evaluate_results::Builder { builder: root };
+        let mut message = capnp::message::MessageBuilder::new_default();
+        let results =
+            calculator_capnp::calculator::evaluate_results::Builder::new_root(&mut message)?;
         // Content capability index 0 addresses the table's first entry.
-        results.set_value(builder.arena_mut(), 0)?;
-        Results::with_cap_table(
-            Arc::new(builder.to_bytes()?),
-            CapTable::from_capabilities(vec![value_cap]),
-        )
-
+        results.set_value(&mut message, 0)?;
+        Results::from_message_with_cap_table(message, CapTable::from_capabilities(vec![value_cap]))
     }
 
     /// Not implemented, and saying so is the honest answer: a `Function` this service
     /// cannot provide would otherwise be a capability that fails on first use.
-    async fn def_function(
-        self: &Arc<Self>,
-        _params: Params,
-    ) -> Result<Results> {
+    async fn def_function(self: &Arc<Self>, _params: Params) -> Result<Results> {
         Err(Error::BuildFailed("defFunction is not implemented"))
     }
 
     /// As above: the operator table is a `Function` this example does not build.
-    async fn get_operator(
-        self: &Arc<Self>,
-        _params: Params,
-    ) -> Result<Results> {
+    async fn get_operator(self: &Arc<Self>, _params: Params) -> Result<Results> {
         Err(Error::BuildFailed("getOperator is not implemented"))
     }
 }
@@ -153,13 +135,16 @@ async fn main() -> Result<()> {
     );
 
     // Build the params: `evaluate(literal(6.5))`.
-    let mut params_builder = capnp::message::Builder::new_default();
+    let mut params_builder = capnp::message::MessageBuilder::new_default();
     {
-        let root = params_builder.init_root_struct(0, 1)?;
-        let params = calculator_capnp::calculator::evaluate_params::Builder { builder: root };
-        let expression = params.init_expression(params_builder.arena_mut(), )?;
-        expression.set_which(params_builder.arena_mut(), calculator_capnp::calculator::expression::ExpressionWhich::Literal)?;
-        expression.set_literal(params_builder.arena_mut(), 6.5)?;
+        let params =
+            calculator_capnp::calculator::evaluate_params::Builder::new_root(&mut params_builder)?;
+        let expression = params.init_expression(&mut params_builder)?;
+        expression.set_which(
+            &mut params_builder,
+            calculator_capnp::calculator::expression::ExpressionWhich::Literal,
+        )?;
+        expression.set_literal(&mut params_builder, 6.5)?;
     }
     let params = params_builder.to_bytes()?;
 

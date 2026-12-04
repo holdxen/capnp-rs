@@ -20,6 +20,34 @@ pub mod hello_world {
         pub fn export_id(&self) -> u32 {
             self.cap.export_id()
         }
+        /// A client for a capability the peer sent back.
+        ///
+        /// The slot in a result's capability table is an
+        /// `Arc<dyn Capability>`, which knows what to call but not which
+        /// interface it implements — the schema does. An imported one recovers
+        /// its `Cap` through `Capability::as_cap`, so the generated
+        /// `*Request()` helpers work on it.
+        ///
+        /// # Errors
+        /// [`::capnp::error::Error::BuildFailed`] when the capability is local:
+        /// a local object has no export to address.
+        #[inline]
+        pub fn from_capability(
+            capability: ::std::sync::Arc<dyn ::capnp_rpc::Capability>,
+        ) -> ::capnp::error::Result<Self> {
+            let cap = capability.as_cap().ok_or_else(|| {
+                ::capnp::error::Error::BuildFailed(
+                    "a locally-implemented capability cannot address a peer",
+                )
+            })?;
+            Ok(Self { cap })
+        }
+        /// The capability this client wraps.
+        #[must_use]
+        #[inline]
+        pub fn cap(&self) -> &::capnp_rpc::connection::Cap {
+            &self.cap
+        }
         /// This interface's schema id, as `Call.interfaceId` carries it.
         pub const TYPE_ID: u64 = 0x801072b8b640fa59;
         /// Starts `sayHello`.
@@ -111,12 +139,12 @@ pub mod hello_world {
             method: u16,
             params: ::capnp_rpc::Params,
         ) -> ::capnp::error::Result<::capnp_rpc::Results> {
-                if interface_id != 0x801072b8b640fa59 && interface_id != 0 {
-                    return Err(::capnp::error::Error::BuildFailed("call addressed to a different interface"));
-                }
-                match method {
-                    0 => <S as Server>::say_hello(&self.server, params).await,
-                    _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
+                match interface_id {
+                    0x801072b8b640fa59 | 0 => match method {
+                        0 => <S as Server>::say_hello(&self.server, params).await,
+                        _ => Err(::capnp::error::Error::BuildFailed("unknown method")),
+                    },
+                    _ => Err(::capnp::error::Error::BuildFailed("call addressed to a different interface")),
                 }
         }
     }
@@ -128,6 +156,15 @@ pub mod hello_world {
     }
 
     impl<'a> Reader<'a> {
+        /// Reads this struct as the root of `reader`.
+        ///
+        /// # Errors
+        /// Propagates the root pointer's resolution errors.
+        #[inline]
+        pub fn read(reader: &'a ::capnp::message::Reader<'a>, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Self> {
+            let root = reader.root(budget)?;
+            Ok(Self { reader: root })
+        }
         #[inline]
         pub fn get_name(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
             if !self.reader.is_pointer_non_null(0) {
@@ -148,6 +185,15 @@ pub mod hello_world {
     }
 
     impl Builder {
+        /// Allocates this struct as the root of `message`.
+        ///
+        /// # Errors
+        /// Propagates allocation errors.
+        #[inline]
+        pub fn new_root<A: ::capnp::message::Allocator>(message: &mut ::capnp::message::Builder<A>) -> ::capnp::error::Result<Self> {
+            let root = message.init_root_struct(0, 1)?;
+            Ok(Self { builder: root })
+        }
         /// Sets `name` from UTF-8 text.
         ///
         /// # Errors
@@ -156,6 +202,16 @@ pub mod hello_world {
         pub fn set_name(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
             self.builder.set_text(arena, 0, value)
+        }
+        /// Detaches `name` into an orphan without copying its object. The field becomes null.
+        #[inline]
+        pub fn disown_name(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<::capnp::message::Orphan> {
+            self.builder.disown(arena, 0)
+        }
+        /// Attaches an orphan to `name` without copying its object.
+        #[inline]
+        pub fn adopt_name(&self, arena: &mut ::capnp::message::Arena, orphan: ::capnp::message::Orphan) -> ::capnp::error::Result<()> {
+            self.builder.adopt(arena, 0, orphan)
         }
     }
     /// The schema description for [`Reader`].
@@ -173,7 +229,7 @@ pub mod hello_world {
             offset: 0,
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
-            default: ::capnp::schema::FieldDefault::Zero,
+            default: ::capnp::schema::FieldDefault::Bytes(b""),
         },
     ];
     }
@@ -215,6 +271,15 @@ pub mod hello_world {
     }
 
     impl<'a> Reader<'a> {
+        /// Reads this struct as the root of `reader`.
+        ///
+        /// # Errors
+        /// Propagates the root pointer's resolution errors.
+        #[inline]
+        pub fn read(reader: &'a ::capnp::message::Reader<'a>, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Self> {
+            let root = reader.root(budget)?;
+            Ok(Self { reader: root })
+        }
         #[inline]
         pub fn get_request(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::hello_request::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
@@ -233,6 +298,15 @@ pub mod hello_world {
     }
 
     impl Builder {
+        /// Allocates this struct as the root of `message`.
+        ///
+        /// # Errors
+        /// Propagates allocation errors.
+        #[inline]
+        pub fn new_root<A: ::capnp::message::Allocator>(message: &mut ::capnp::message::Builder<A>) -> ::capnp::error::Result<Self> {
+            let root = message.init_root_struct(0, 1)?;
+            Ok(Self { builder: root })
+        }
         /// Initializes `request`, overwriting any previous value.
         ///
         /// # Errors
@@ -242,6 +316,25 @@ pub mod hello_world {
 
             let inner = self.builder.init_struct(arena, 0, 0, 1)?;
             Ok(super::hello_request::Builder { builder: inner })
+        }
+        /// Returns a mutable view of `request`, upgrading it in place when it was written with an older, smaller schema.
+        ///
+        /// # Errors
+        /// [`::capnp::error::Error::NotAStruct`] when the field holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
+        #[inline]
+        pub fn get_request(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::hello_request::Builder> {
+            let inner = self.builder.get_struct_at(arena, 0, 0, 1)?;
+            Ok(super::hello_request::Builder { builder: inner })
+        }
+        /// Detaches `request` into an orphan without copying its object. The field becomes null.
+        #[inline]
+        pub fn disown_request(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<::capnp::message::Orphan> {
+            self.builder.disown(arena, 0)
+        }
+        /// Attaches an orphan to `request` without copying its object.
+        #[inline]
+        pub fn adopt_request(&self, arena: &mut ::capnp::message::Arena, orphan: ::capnp::message::Orphan) -> ::capnp::error::Result<()> {
+            self.builder.adopt(arena, 0, orphan)
         }
     }
     /// The schema description for [`Reader`].
@@ -301,6 +394,15 @@ pub mod hello_world {
     }
 
     impl<'a> Reader<'a> {
+        /// Reads this struct as the root of `reader`.
+        ///
+        /// # Errors
+        /// Propagates the root pointer's resolution errors.
+        #[inline]
+        pub fn read(reader: &'a ::capnp::message::Reader<'a>, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Self> {
+            let root = reader.root(budget)?;
+            Ok(Self { reader: root })
+        }
         #[inline]
         pub fn get_message(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<&'a [u8]> {
             if !self.reader.is_pointer_non_null(0) {
@@ -321,6 +423,15 @@ pub mod hello_world {
     }
 
     impl Builder {
+        /// Allocates this struct as the root of `message`.
+        ///
+        /// # Errors
+        /// Propagates allocation errors.
+        #[inline]
+        pub fn new_root<A: ::capnp::message::Allocator>(message: &mut ::capnp::message::Builder<A>) -> ::capnp::error::Result<Self> {
+            let root = message.init_root_struct(0, 1)?;
+            Ok(Self { builder: root })
+        }
         /// Sets `message` from UTF-8 text.
         ///
         /// # Errors
@@ -329,6 +440,16 @@ pub mod hello_world {
         pub fn set_message(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
             self.builder.set_text(arena, 0, value)
+        }
+        /// Detaches `message` into an orphan without copying its object. The field becomes null.
+        #[inline]
+        pub fn disown_message(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<::capnp::message::Orphan> {
+            self.builder.disown(arena, 0)
+        }
+        /// Attaches an orphan to `message` without copying its object.
+        #[inline]
+        pub fn adopt_message(&self, arena: &mut ::capnp::message::Arena, orphan: ::capnp::message::Orphan) -> ::capnp::error::Result<()> {
+            self.builder.adopt(arena, 0, orphan)
         }
     }
     /// The schema description for [`Reader`].
@@ -346,7 +467,7 @@ pub mod hello_world {
             offset: 0,
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
-            default: ::capnp::schema::FieldDefault::Zero,
+            default: ::capnp::schema::FieldDefault::Bytes(b""),
         },
     ];
     }
@@ -388,6 +509,15 @@ pub mod hello_world {
     }
 
     impl<'a> Reader<'a> {
+        /// Reads this struct as the root of `reader`.
+        ///
+        /// # Errors
+        /// Propagates the root pointer's resolution errors.
+        #[inline]
+        pub fn read(reader: &'a ::capnp::message::Reader<'a>, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Self> {
+            let root = reader.root(budget)?;
+            Ok(Self { reader: root })
+        }
         #[inline]
         pub fn get_reply(self, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<super::hello_reply::Reader<'a>> {
             let inner = self.reader.get_struct(0, budget)?;
@@ -406,6 +536,15 @@ pub mod hello_world {
     }
 
     impl Builder {
+        /// Allocates this struct as the root of `message`.
+        ///
+        /// # Errors
+        /// Propagates allocation errors.
+        #[inline]
+        pub fn new_root<A: ::capnp::message::Allocator>(message: &mut ::capnp::message::Builder<A>) -> ::capnp::error::Result<Self> {
+            let root = message.init_root_struct(0, 1)?;
+            Ok(Self { builder: root })
+        }
         /// Initializes `reply`, overwriting any previous value.
         ///
         /// # Errors
@@ -415,6 +554,25 @@ pub mod hello_world {
 
             let inner = self.builder.init_struct(arena, 0, 0, 1)?;
             Ok(super::hello_reply::Builder { builder: inner })
+        }
+        /// Returns a mutable view of `reply`, upgrading it in place when it was written with an older, smaller schema.
+        ///
+        /// # Errors
+        /// [`::capnp::error::Error::NotAStruct`] when the field holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
+        #[inline]
+        pub fn get_reply(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::hello_reply::Builder> {
+            let inner = self.builder.get_struct_at(arena, 0, 0, 1)?;
+            Ok(super::hello_reply::Builder { builder: inner })
+        }
+        /// Detaches `reply` into an orphan without copying its object. The field becomes null.
+        #[inline]
+        pub fn disown_reply(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<::capnp::message::Orphan> {
+            self.builder.disown(arena, 0)
+        }
+        /// Attaches an orphan to `reply` without copying its object.
+        #[inline]
+        pub fn adopt_reply(&self, arena: &mut ::capnp::message::Arena, orphan: ::capnp::message::Orphan) -> ::capnp::error::Result<()> {
+            self.builder.adopt(arena, 0, orphan)
         }
     }
     /// The schema description for [`Reader`].

@@ -49,6 +49,34 @@
 //! are the library's business; an implementation writes only business logic. The
 //! `hello_world` example is the same thing over a socket with generated bindings.
 //!
+//! Framing, the question/answer/export tables, pipelining and the `Finish` discipline
+//!
+//! ## Writing a server method
+//!
+//! The generated `Server` trait hands a method its params as an opaque [`Params`] and
+//! expects a [`Results`] back. Both sides convert through generated code, so no word
+//! count or pointer slot is written by hand:
+//!
+//! ```ignore
+//! async fn say_hello(self: &Arc<Self>, params: Params) -> Result<Results> {
+//!     // Bytes -> typed reader, root resolved by the generated `read`.
+//!     let reader = params.reader()?;
+//!     let mut budget = Budget::new(1 << 20);
+//!     let params = hello::say_hello_params::Reader::read(&reader, &mut budget)?;
+//!     let name = params.get_request(&mut budget)?.get_name(&mut budget)?;
+//!
+//!     // Typed builder -> message -> `Results`; `new_root` knows the struct's shape and
+//!     // `from_message` serializes once, at the end.
+//!     let mut message = capnp::message::MessageBuilder::new_default();
+//!     let results = hello::say_hello_results::Builder::new_root(&mut message)?;
+//!     results.init_reply(&mut message)?.set_message(&mut message, name)?;
+//!     Results::from_message(message)
+//! }
+//! ```
+//!
+//! A result that names capabilities uses
+//! [`Results::from_message_with_cap_table`]; see the `calculator` example.
+//!
 //! ## Where the locks live (decision D8)
 //!
 //! Capabilities are shared, reference-counted handles. That is a semantic requirement,
@@ -438,6 +466,37 @@ impl Results {
         })
     }
 
+    /// Turns a message a server method built into a results payload.
+    ///
+    /// This is the counterpart of [`crate::Params::reader`]: build the root with
+    /// `XxxResults::Builder::new_root(&mut message)`, fill it in, then hand the
+    /// finished message here. Serializing is handled once, here, rather than at
+    /// every method body.
+    ///
+    /// # Errors
+    /// [`Error::Truncated`] when the message does not serialize to a parseable payload.
+    #[allow(clippy::needless_pass_by_value)] // taking the message ends the caller's ability to keep writing it
+    pub fn from_message<A: capnp::message::Allocator>(
+        message: capnp::message::Builder<A>,
+    ) -> Result<Self> {
+        Self::new(Arc::new(message.to_bytes()?))
+    }
+
+    /// Like [`Self::from_message`], for a result that names capabilities.
+    ///
+    /// `cap_table` describes each pointer index the payload references; see
+    /// [`Self::with_cap_table`].
+    ///
+    /// # Errors
+    /// [`Error::Truncated`] when the message does not serialize to a parseable payload.
+    #[allow(clippy::needless_pass_by_value)] // same reason as `from_message`
+    pub fn from_message_with_cap_table<A: capnp::message::Allocator>(
+        message: capnp::message::Builder<A>,
+        cap_table: CapTable,
+    ) -> Result<Self> {
+        Self::with_cap_table(Arc::new(message.to_bytes()?), cap_table)
+    }
+
     /// Wraps an inbound payload whose content root sits at `(segment, word)` of
     /// a larger frame, avoiding a copy into a standalone message.
     pub(crate) fn with_root(
@@ -630,7 +689,10 @@ impl core::fmt::Debug for DynamicClient {
 impl DynamicClient {
     /// Wraps a capability together with the interface id its methods belong to.
     pub fn new(capability: Arc<dyn Capability>, interface_id: u64) -> Self {
-        Self { capability, interface_id }
+        Self {
+            capability,
+            interface_id,
+        }
     }
 
     /// The interface id used for every call through this client.
@@ -681,9 +743,11 @@ impl DynamicClient {
         let dynamic = capnp::schema::DynamicStruct::new(root, schema);
         let value = dynamic.get(field_name)?;
         match value {
-            capnp::schema::Value::Capability(index) => {
-                Ok(Self::from_cap_table(results.cap_table(), index, interface_id))
-            }
+            capnp::schema::Value::Capability(index) => Ok(Self::from_cap_table(
+                results.cap_table(),
+                index,
+                interface_id,
+            )),
             capnp::schema::Value::Void => Ok(None), // null interface field
             _ => Err(Error::BuildFailed("field is not an interface")),
         }
@@ -955,8 +1019,9 @@ mod tests {
             root.set_capability(b.arena_mut(), 0, 0).unwrap();
             b.to_bytes().unwrap()
         };
-        let results = Results::with_cap_table(Arc::new(bytes), CapTable::from_capabilities(vec![cap]))
-            .expect("valid results");
+        let results =
+            Results::with_cap_table(Arc::new(bytes), CapTable::from_capabilities(vec![cap]))
+                .expect("valid results");
 
         let client = DynamicClient::from_results_field(&results, &CAP_FIELD_SCHEMA, "cap", 0x55)
             .expect("field parses")
@@ -973,5 +1038,33 @@ mod tests {
         let mut budget = capnp::message::Budget::new(1 << 20);
         let root = reader.root(&mut budget).expect("root");
         assert_eq!(root.get_u64(0), 3);
+    }
+
+    /// `Results::from_message` takes a finished message as-is, with no re-serialization
+    /// step in the method body.
+    #[test]
+    fn results_from_message_round_trips() {
+        let mut message = capnp::message::Builder::new_default();
+        let root = message.init_root_struct(1, 0).unwrap();
+        root.set_u64(message.arena_mut(), 0, 0x1234).unwrap();
+
+        let results = Results::from_message(message).expect("valid message");
+        let reader = results.reader().expect("payload parses");
+        let mut budget = capnp::message::Budget::new(16);
+        assert_eq!(reader.root(&mut budget).unwrap().get_u64(0), 0x1234);
+    }
+
+    /// The capability-carrying variant keeps the table it was given.
+    #[test]
+    fn results_from_message_with_cap_table_keeps_the_table() {
+        let cap: Arc<dyn Capability> = Arc::new(Echo { id: 9 });
+        let table = CapTable::from_capabilities(vec![cap]);
+
+        let mut message = capnp::message::Builder::new_default();
+        let root = message.init_root_struct(0, 1).unwrap();
+        root.set_capability(message.arena_mut(), 0, 0).unwrap();
+
+        let results = Results::from_message_with_cap_table(message, table).expect("valid message");
+        assert_eq!(results.cap_table().len(), 1);
     }
 }

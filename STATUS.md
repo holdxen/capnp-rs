@@ -44,6 +44,7 @@
 | **指针字段的 `disown_x` / `adopt_x`** | `capnpc/tests/orphan.rs` |
 | **泛型（单态化）**：每个（泛型节点, 绑定集）生成独立模块 | `capnpc/tests/generics.rs` |
 | **根构造函数**：`X::Builder::new_root(&mut message)`，形状取自 schema，无 `init_root_struct(dw, pc)` 的两个魔法数 | `capnpc/tests/generated_code_macro.rs` |
+| **方法体的 typed 转换**：`X::Params::Reader::read(&params.reader()?, &mut budget)?` 得 reader；`X::Results::Builder::new_root(&mut message)?` + `Results::from_message(message)`（带 capability 用 `from_message_with_cap_table`）得返回载荷 | `capnp-rpc/examples/{hello_world,calculator}` |
 | `generated_code!` 宏 | 真实 crate 带 `build.rs` |
 | `capnpc-rust` 插件 | `capnp compile -orust:dir` 直接可用 |
 
@@ -241,6 +242,7 @@ struct（那是 payload 的形状），解析层把包装去掉，让 list 本�
 | 多字节 primitive list 无零拷贝 `as_slice` | 逐元素 `from_le_bytes`；`u8`/`i8` 保留零拷贝 | PLAN §1.3 |
 | 32 位目标：本机只能 `cargo check` | macOS 没有 i686-linux 链接器；CI 在 Linux 上装 `gcc-multilib` 跑完整测试 | `.github/workflows/ci.yml` |
 | `source` 布局手写时易错 | body 从「指针后一个 word」起；`Kind::Other = 3`；list 的 `size \| count << 3` | 见 §5 |
+| 生成的 `Server` trait 参数/结果仍是擦除类型 | trait 方法签名是 `params: Params` / `-> Result<Results>`，不是上游的 `XxxParams`/`XxxResults`；方法体靠 `X::Params::Reader::read` 与 `Results::from_message` 做类型化，类型错误在运行时而非编译期暴露。上游的 typed 参数同样是 `PhantomData + hook` 的包装，并非运行时真类型 | `capnpc/src/codegen.rs::write_server` |
 | 反射的 `Debug` 在无 `alloc` 时只打印类型名与长度 | 格式化文本需要堆 | PLAN §11.6.30 |
 
 ---
