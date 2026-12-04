@@ -21,10 +21,11 @@
 | `List(Struct)` / `List(Text)` / `List(Data)` / `List(Enum)` / `List(Bool)` / `List(Interface)` / `List(List(...))` | `capnp::wire::list_types` | 每种有直接单元测试 + 生成代码端到端 |
 | 非零默认值（`value XOR default`） | `StructReader::get_*_masked` | 每种宽度 + C++ 字节对照 |
 | 多段消息与 far / double-far 指针（**读**） | `capnp::wire::resolve` | `lists.rs` / `foreign_layout.rs` |
+| **多段写**（far pointer、按段上限自动分段） | `Builder::with_segment_limit` + `StructBuilder::write_pointer` | `capnp/tests/multi_segment.rs`；`capnpc/tests/multi_segment.rs` 用 `capnp decode` 独立解码 |
 | packed 编解码 | `capnp::serialize_packed` | 与 `capnp convert` 逐字节双向对照 |
 | 深拷贝 | `capnp::message::copy` | 跨段 / double-far 列表 |
 | **`AnyPointer`（读写）** | `capnp::any` | `AnyPointer::{as_struct, as_list}`、`AnyList::{get_struct, get_pointer, get_data_element}`；写走 `StructBuilder::{set_any_pointer, init_any_pointer_as_struct, set_pointer_list_any_pointer}`，`copy` 层按目标 arena 泛型化。`capnp/tests/any_pointer.rs` |
-| **`Orphan` / `Orphanage`（免拷贝搬运）** | `StructBuilder::{disown, adopt}`、`Orphanage::{new_orphan_struct, new_orphan_list}` | 只改指针字、对象不动；orphan 是 move-only，未 adopt 就 drop 会清零。`capnpc/tests/orphan.rs` + 单元测试 |
+| **`Orphan` / `Orphanage`（免拷贝搬运，可跨段）** | `StructBuilder::{disown, adopt}`、`Orphanage::{new_orphan_struct, new_orphan_list}` | 只改指针字、对象不动；跨段 adopt 写 far pointer。orphan 是 move-only，未 adopt 就 drop 会清零。`capnpc/tests/orphan.rs` + `capnp/tests/multi_segment.rs` |
 | 规范化检查 | `capnp::wire::canonical` | 6 条规则各一测试 |
 | **非零的 struct / list 默认值** | `FieldDefault::Pointer` + 生成的 `static` reader | 默认对象作为单段 `static` 消息嵌进生成码，空指针时由 `Reader::from_segments`（`const fn`）读回，不分配也不拷进被读消息。`capnpc/tests/defaults.rs` 编译并运行生成码 |
 | 反射：按字段名/索引**动态读写** | `capnp::schema` | 读：动态与静态每类字段一致；写：字节与生成 setter 相同。`Type::{Interface, AnyPointer}` 各有对应的 `Value` 变体 |
@@ -91,17 +92,23 @@ SturdyRef, ProvisionId, RecipientId, ThirdPartyCapId, JoinResult
 「schema 是编译期常量表」的设计直接冲突。约 2400 行手写的反射层 + 16000 行
 `schema.capnp` 绑定。
 
-### 多段消息的**写**
+### 默认仍是单段（多段写是显式的）
 
-写侧仍然是单段。`Arena::add_segment` 存在，但只有 `Builder` 首次取根、以及测试会调用它：
-所有子对象都在父的 `segment_id` 里 `reserve`，`ensure_segment` 走的是 `grow_to` 把同一段
-加长；`write_pointer` 只写同段相对偏移，**从不生成 far pointer**；`StructBuilder::adopt` 对
-跨段 orphan 直接返回 `OutOfBounds`。
+没有 `with_segment_limit` 时，`Arena` 的段上限是 `usize::MAX`：所有对象都在父的 `segment_id`
+里 `reserve`，`ensure_segment` 用 `grow_to` 把同一段加长，写出的消息永远只有一个段。
 
-「有 `add_segment` API」不等于「写路径支持多段」，核对要看调用方。读侧完整支持多段/far。
+`Builder::with_segment_limit(n)` 打开多段写：新对象放不下就 `add_segment`，从别的段指过来
+的指针写成 far pointer——目标段里先放一个 landing pad，pad 里是普通指针，槽位里是
+`(Far, segment, pad 位置)`。pad 分配在对象之后，靠有符号 offset 指回对象，所以不需要
+double-far。`Orphan` 也跟随这条规则：跨段的 `adopt` 直接写 far pointer，`disown` 会把已有
+far pointer 解析回真实段与 body。
 
-这是**未实现**而非缺陷：没有场景要求它，且 C++ 也会在容量不足时新建段——将来要做，是独立
-的一块工作（far pointer 的分配与 rebase）。
+默认不开的理由是**可预测**：单段消息更紧凑、段表更小，且既有测试与 canonical 检查都按单段
+写。需要大消息或固定段大小时再显式开启。C++ 的默认行为是按分配器增长自动分段，这一差别是
+策略选择，不是协议能力差异。
+
+就地扩容（schema evolution 的 `get_struct_at` / `get_list_as`）仍在对象自己的段里搬，可能让
+那一段超过上限；上限只约束新分配。
 
 ### interface 默认值
 
@@ -149,8 +156,8 @@ struct（那是 payload 的形状），解析层把包装去掉，让 list 本�
 |---|---|---|
 | `layout.c++/h` | `capnp/src/wire/*` | 指针解析、列表、元素尺寸 |
 | `arena.c++/h` | `capnp/src/message/arena.rs` | 索引化 arena（`RefCell` 式，无 `unsafe`） |
-| `message.c++/h` | `message/{reader,builder,struct_*}.rs` | 读写句柄 |
-| `orphan.h` | `message/struct_builder.rs` 的 `Orphan` / `Orphanage` | 只改指针字，不拷贝；跨段不支持（写侧本就没有跨段） |
+| `message.c++/h` | `message/{reader,builder,struct_*}.rs` | 读写句柄；多段写需显式设段上限（C++ 默认自动分段） |
+| `orphan.h` | `message/struct_builder.rs` 的 `Orphan` / `Orphanage` | 只改指针字，不拷贝；跨段 adopt 写 far pointer |
 | `any.c++/h` | `capnp/src/any.rs` | 读成 struct/list + 列表元素取值；写经 `set_any_pointer` 跨消息复制。缺 `AnyPointer` 层的 `adopt`/`disown` 入口 |
 | `serialize.c++/h` | `serialize.rs` | 二进制分帧 |
 | `serialize-packed.c++/h` | `serialize_packed.rs` | packed |
@@ -223,6 +230,7 @@ struct（那是 payload 的形状），解析层把包装去掉，让 list 本�
 
 | 限制 | 后果 | 记录位置 |
 |---|---|---|
+| `segment_limit` 只约束新对象 | 就地扩容可能让某段超过上限；根 struct 也固定在段 0 | `Arena::allocate` |
 | 已提交的生成文件仍是旧的 primitive-list getter | 新生成的访问器返回 `capnp::wire::PrimitiveList`（携带 message，默认值才读得对），旧文件返回 `ListBody`；重新生成后签名会变 | `capnpc/src/codegen.rs::primitives_list` |
 | 内层泛型引用**外层**参数时不解析 brand chain | 该字段被跳过，schema 表报 `Void` | `capnpc/src/codegen.rs::specialize_node` |
 | 动态 capability 的 interface id 由调用方提供 | `capnp::schema::Type::Interface` 不携带接口的 node id，`DynamicClient::from_results_field` 需要显式传入 | `capnp-rpc/src/lib.rs` |
@@ -237,7 +245,7 @@ struct（那是 payload 的形状），解析层把包装去掉，让 list 本�
 ## 4. 怎么验证
 
 ```bash
-cargo test --workspace                    # 489 个（含 no_std 的 3 个）
+cargo test --workspace                    # 496 个（含 no_std 的 3 个）
 cargo clippy --workspace --all-targets -- -D warnings
 cargo miri test -p capnp --lib            # 103 个单元测试（RPC 的 tokio 测试不在其中）
 cargo test --doc --workspace              # 4 个可执行文档示例
@@ -314,6 +322,15 @@ primitive list 的 getter 以前返回裸 `ListBody`（`segment_id` + `word_inde
 
 规则：**任何指向另一个消息的句柄都必须自带那个消息**，否则默认值、`AnyPointer` 解引用和
 跨消息视图都会静默读错，而「同一条消息」的测试永远抓不到。
+
+### 写侧也会「指向别的消息」
+
+读侧的 `ListBody` 不带消息，默认值那条已经记过一次。写侧同样有：所有 `set_*_list_element`
+都拿一个 `ListBody`，而句柄自己有一个 `segment_id`。单段时两者恒等，多段时就分开了——
+`set_primitive_list_element` 曾经用 `self.segment_id` 写元素，于是元素写进了别的段，表面上
+「写入成功」，读回来却是零。
+
+规则：**凡是参数里带位置的写入函数，位置里的 `segment_id` 必须优先于 `self.segment_id`**。
 
 ### 互斥的 cfg 不报错，只让代码消失
 

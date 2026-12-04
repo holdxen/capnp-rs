@@ -42,6 +42,14 @@ pub struct Arena<A: Allocator = super::word::HeapAllocator> {
     /// allocator skip the words it just reserved: the first object goes at word 1
     /// (after the root pointer), not at the segment's capacity.
     used: RefCell<Vec<usize>>,
+    /// Words a segment may reach before [`Arena::allocate`] starts a new one.
+    ///
+    /// `usize::MAX` means "never start a new segment": every object goes into the
+    /// segment its pointer lives in, which is the single-segment message this crate
+    /// wrote before far pointers existed. A smaller value makes the writer span
+    /// segments the way a real allocator does, which is also how a caller limits the
+    /// size of any one segment.
+    segment_limit: usize,
 }
 
 impl<A: Allocator> core::fmt::Debug for Arena<A> {
@@ -53,13 +61,55 @@ impl<A: Allocator> core::fmt::Debug for Arena<A> {
 }
 
 impl<A: Allocator> Arena<A> {
-    /// A message with no segments yet.
+    /// A message with no segments yet, whose segments grow without limit.
     pub fn new(allocator: A) -> Self {
         Self {
             segments: RefCell::new(Vec::new()),
             allocator: RefCell::new(allocator),
             used: RefCell::new(Vec::new()),
+            segment_limit: usize::MAX,
         }
+    }
+
+    /// A message whose segments never grow past `segment_limit` words.
+    ///
+    /// A limit of zero is treated as one word, since a segment cannot be empty once it
+    /// holds an object.
+    pub fn with_segment_limit(allocator: A, segment_limit: usize) -> Self {
+        let mut arena = Self::new(allocator);
+        arena.segment_limit = segment_limit.max(1);
+        arena
+    }
+
+    /// The per-segment word limit this arena writes under.
+    #[must_use]
+    pub fn segment_limit(&self) -> usize {
+        self.segment_limit
+    }
+
+    /// Allocates `words` for a new object, preferring `preferred`'s segment.
+    ///
+    /// The returned pair is the object's `(segment_id, first_word)`. When the preferred
+    /// segment cannot hold it without passing [`Self::segment_limit`], a new segment is
+    /// appended and the object starts at its word 0. A pointer written to this location
+    /// from `preferred` therefore has to be a far pointer; that is the caller's job
+    /// ([`super::StructBuilder`] centralizes it).
+    ///
+    /// # Errors
+    /// [`Error::BadSegment`] when `preferred` does not exist, or the allocator's error.
+    pub fn allocate(&self, preferred: usize, words: usize) -> Result<(usize, usize)> {
+        let used = self.next_free_word(preferred)?;
+        let end = used.checked_add(words).ok_or(Error::OutOfBounds)?;
+        if end <= self.segment_limit {
+            return Ok((preferred, self.reserve(preferred, words)?));
+        }
+        // The new segment must be able to hold the object; `max(1)` keeps an empty
+        // object's segment non-empty so its word 0 addresses something.
+        let id = self.add_segment(words.max(1))?;
+        // The object starts at word 0, so the cursor must move past it before any other
+        // allocation in that segment — a landing pad, for instance.
+        self.reserve_until(id, words)?;
+        Ok((id, 0))
     }
 
     /// Number of segments allocated so far.

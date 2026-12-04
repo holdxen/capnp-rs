@@ -31,7 +31,7 @@
 //! | bytes are… | call |
 //! |---|---|
 //! | already in memory | [`Reader::new`](message::Reader::new) |
-//! | arriving in pieces | [`capnp_futures::read::read_message_bytes`] (separate crate) |
+//! | arriving in pieces | `capnp_futures::read::read_message_bytes` (separate crate) |
 //! | packed | [`serialize_packed`] |
 //!
 //! Picking the wrong one does not fail — it just gives a different answer than expected,

@@ -169,6 +169,13 @@ impl<'l, 'a> AnyPointerList<'l, 'a> {
         Ok(Self { list, msg })
     }
 
+    /// The resolved body, for a caller that knows the element type and wants the
+    /// typed view for it.
+    #[must_use]
+    pub const fn body(&self) -> ListBody {
+        self.list
+    }
+
     /// Number of elements.
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -512,8 +519,7 @@ impl<'l, 'a> BoolList<'l, 'a> {
             .word_index
             .checked_add(word_offset)
             .ok_or(Error::OutOfBounds)?;
-        let shift =
-            u32::try_from(bit % BITS_PER_WORD).map_err(|_| Error::OutOfBounds)?;
+        let shift = u32::try_from(bit % BITS_PER_WORD).map_err(|_| Error::OutOfBounds)?;
         let word = self.msg.word(self.list.segment_id, word_index)?;
         Ok(Some(word & (1u64 << shift) != 0))
     }

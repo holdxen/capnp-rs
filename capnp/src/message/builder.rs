@@ -27,6 +27,24 @@ impl<A: Allocator> Builder<A> {
         }
     }
 
+    /// A message whose segments never exceed `segment_limit` words.
+    ///
+    /// Objects that no longer fit go into a new segment, and the pointer that refers to
+    /// them becomes a far pointer. That is the only way a caller can make the writer
+    /// span segments; with the default (no limit) every object stays in its pointer's
+    /// segment.
+    pub fn with_segment_limit(allocator: A, segment_limit: usize) -> Self {
+        Self {
+            arena: Arena::with_segment_limit(allocator, segment_limit),
+        }
+    }
+
+    /// The per-segment word limit this message writes under.
+    #[must_use]
+    pub fn segment_limit(&self) -> usize {
+        self.arena.segment_limit()
+    }
+
     /// The arena, for handle construction.
     pub fn arena(&self) -> &Arena<A> {
         &self.arena
@@ -155,5 +173,11 @@ impl Builder<HeapAllocator> {
     #[must_use]
     pub fn new_default() -> Self {
         Self::new(HeapAllocator)
+    }
+
+    /// A heap-allocated message whose segments never exceed `segment_limit` words.
+    #[must_use]
+    pub fn new_default_with_segment_limit(segment_limit: usize) -> Self {
+        Self::with_segment_limit(HeapAllocator, segment_limit)
     }
 }
