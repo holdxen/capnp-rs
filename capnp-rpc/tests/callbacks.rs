@@ -17,10 +17,10 @@ use capnp_rpc::wire;
 
 /// Params with a text field and a capability, the shape `Greeter.greet` declares.
 fn params_with_callback() -> Vec<u8> {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 2).expect("params root");
-    root.set_text(0, "Ada").expect("name");
-    root.set_capability(1, 0)
+    root.set_text(builder.arena_mut(), 0, "Ada").expect("name");
+    root.set_capability(builder.arena_mut(), 1, 0)
         .expect("callback at table index 0");
     builder.to_bytes().expect("serialize params")
 }
@@ -57,9 +57,9 @@ async fn the_call_frame_names_the_params_capability_as_sender_hosted() {
 /// the check has to happen on the sending side.
 #[tokio::test]
 async fn params_referencing_an_undescribed_capability_are_rejected() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 1).expect("params root");
-    root.set_capability(0, 1)
+    root.set_capability(builder.arena_mut(), 0, 1)
         .expect("index 1 needs a descriptor");
     let params = builder.to_bytes().expect("serialize");
 
@@ -77,10 +77,10 @@ async fn params_referencing_an_undescribed_capability_are_rejected() {
 /// than skipped.
 #[tokio::test]
 async fn a_null_descriptor_is_written_as_a_present_none_entry() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 2).expect("params root");
-    root.set_capability(0, 0).expect("slot 0");
-    root.set_capability(1, 1).expect("slot 1");
+    root.set_capability(builder.arena_mut(), 0, 0).expect("slot 0");
+    root.set_capability(builder.arena_mut(), 1, 1).expect("slot 1");
     let params = builder.to_bytes().expect("serialize");
 
     let frame = wire::call_with_cap_table(
@@ -166,7 +166,7 @@ async fn a_capability_call_queues_its_frame() {
     let cap = Arc::new(connection.capability(3));
 
     // A params message is required, and the call builds one frame for it.
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     builder.init_root_struct(0, 0).expect("empty params");
     let params = capnp_rpc::Params::new(Arc::new(builder.to_bytes().expect("serialize")))
         .expect("valid params");

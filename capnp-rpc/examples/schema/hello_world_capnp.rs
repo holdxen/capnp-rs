@@ -142,20 +142,20 @@ pub mod hello_world {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `name` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_name(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_name(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -227,20 +227,20 @@ pub mod hello_world {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Initializes `request`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_request(&self) -> ::capnp::error::Result<super::hello_request::Builder<'a>> {
+        pub fn init_request(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::hello_request::Builder> {
 
-            let inner = self.builder.init_struct(0, 0, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 0, 1)?;
             Ok(super::hello_request::Builder { builder: inner })
         }
     }
@@ -315,20 +315,20 @@ pub mod hello_world {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `message` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_message(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_message(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -400,20 +400,20 @@ pub mod hello_world {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Initializes `reply`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_reply(&self) -> ::capnp::error::Result<super::hello_reply::Builder<'a>> {
+        pub fn init_reply(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::hello_reply::Builder> {
 
-            let inner = self.builder.init_struct(0, 0, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 0, 1)?;
             Ok(super::hello_reply::Builder { builder: inner })
         }
     }

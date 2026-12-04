@@ -106,22 +106,22 @@ static SPAN_SCHEMA: StructSchema = StructSchema {
 
 /// Builds the message both readers will inspect.
 fn build() -> Vec<u8> {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     // 2 data words, 3 pointers.
     let root = builder.init_root_struct(2, 3).unwrap();
-    root.set_u32(0, 0xdead_beef).unwrap();
-    root.set_u64(1, 0x0102_0304_0506_0708).unwrap();
-    root.set_f64(1, 1.5).unwrap();
+    root.set_u32(builder.arena_mut(), 0, 0xdead_beef).unwrap();
+    root.set_u64(builder.arena_mut(), 1, 0x0102_0304_0506_0708).unwrap();
+    root.set_f64(builder.arena_mut(), 1, 1.5).unwrap();
     // `ready` is bit 128, i.e. bit 0 of data word 1. Setting f64 at word index 1 first
     // would clobber it, so the bit is written last.
-    root.set_text(0, "dynamic").unwrap();
+    root.set_text(builder.arena_mut(), 0, "dynamic").unwrap();
     {
         let mut blob = Vec::new();
         blob.extend_from_slice(&[1, 2, 3]);
-        root.set_data(1, &blob).unwrap();
+        root.set_data(builder.arena_mut(), 1, &blob).unwrap();
     }
-    let child = root.init_struct(2, 1, 0).unwrap();
-    child.set_u16(0, 4242).unwrap();
+    let child = root.init_struct(builder.arena_mut(), 2, 1, 0).unwrap();
+    child.set_u16(builder.arena_mut(), 0, 4242).unwrap();
     builder.to_bytes().unwrap()
 }
 
@@ -250,12 +250,12 @@ fn schema_reports_the_union_discriminant() {
         fields: UNION_FIELDS,
     };
 
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     // One data word, no pointers. The value field occupies u32 slot 0 and the
     // discriminant u16 slot 1, which share data word 0: write the value first, since a
     // later u32 write would overwrite the discriminant bits.
     let root = builder.init_root_struct(1, 0).unwrap();
-    root.set_u16(1, 1).unwrap(); // discriminant: member "b"
+    root.set_u16(builder.arena_mut(), 1, 1).unwrap(); // discriminant: member "b"
     let bytes = builder.to_bytes().unwrap();
 
     let reader = Reader::new(&bytes).unwrap();
@@ -339,7 +339,7 @@ mod defaulted {
     fn dynamic_reads_apply_the_declared_defaults() {
         // A message with nothing written: every field must read as its declared
         // default, which is what `value XOR default` means for a zero wire value.
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         // The handle is not used: allocating the zeroed struct *is* the setup.
         let _root = builder.init_root_struct(4, 0).unwrap();
         let bytes = builder.to_bytes().unwrap();
@@ -364,12 +364,12 @@ mod defaulted {
     fn dynamic_reads_apply_the_defaults_to_written_values() {
         // Writing the logical value stores `value XOR default`, so a reader that skips
         // the mask would report the default instead of what was written.
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(4, 0).unwrap();
-        root.set_u16_masked(0, 1000, 1000).unwrap();      // write the default: stores 0
-        root.set_u64_masked(1, 0u64, u64::MAX - 1).unwrap(); // write 0: stores 1
-        root.set_u64_masked(2, 0, 0x3ff8_0000_0000_0000).unwrap();
-        root.set_bool_field_mask(192, false, true).unwrap();
+        root.set_u16_masked(builder.arena_mut(), 0, 1000, 1000).unwrap();      // write the default: stores 0
+        root.set_u64_masked(builder.arena_mut(), 1, 0u64, u64::MAX - 1).unwrap(); // write 0: stores 1
+        root.set_u64_masked(builder.arena_mut(), 2, 0, 0x3ff8_0000_0000_0000).unwrap();
+        root.set_bool_field_mask(builder.arena_mut(), 192, false, true).unwrap();
         let bytes = builder.to_bytes().unwrap();
 
         let reader = Reader::new(&bytes).unwrap();
@@ -440,12 +440,12 @@ mod lists {
 
     /// A message holding two items, values 11 and 22.
     fn build() -> Vec<u8> {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
-        let items = root.init_struct_list(0, 2, 1, 0).unwrap();
+        let items = root.init_struct_list(builder.arena_mut(), 0, 2, 1, 0).unwrap();
         for (index, value) in [11u16, 22].into_iter().enumerate() {
             let item = root.get_struct_element(items, index).unwrap();
-            item.set_u32(0, u32::from(value)).unwrap();
+            item.set_u32(builder.arena_mut(), 0, u32::from(value)).unwrap();
         }
         builder.to_bytes().unwrap()
     }

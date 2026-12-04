@@ -1,8 +1,8 @@
 //! The message builder and its serialized output.
 //!
-//! Owning the arena makes [`Builder`] itself `Send` (a `RefCell` is `Send` when its
-//! contents are), though never `Sync`. Handles borrowed from it are neither, as
-//! documented on [`super::StructBuilder`].
+//! The builder owns the arena, so it is `Send + Sync` plain data. Handles returned by it
+//! are plain indexes and do not borrow it; each write takes the arena back as `&mut`.
+//! See [`super::StructBuilder`] for the handle/arena pairing rule.
 
 use super::arena::Arena;
 use super::struct_builder::StructBuilder;
@@ -56,16 +56,21 @@ impl<A: Allocator> Builder<A> {
         self.arena.segment_count()
     }
 
+    /// The arena, for writes through a handle.
+    pub fn arena_mut(&mut self) -> &mut Arena<A> {
+        &mut self.arena
+    }
+
     /// Allocates the root pointer word if the message is still empty, then returns a
     /// handle to the root struct.
     ///
     /// # Errors
     /// Propagates allocation errors.
     pub fn init_root_struct(
-        &self,
+        &mut self,
         data_words: usize,
         pointer_count: usize,
-    ) -> Result<StructBuilder<'_, A>> {
+    ) -> Result<StructBuilder> {
         // Segment 0 must exist and start with the root pointer word.
         if self.arena.segment_count() == 0 {
             self.arena.add_segment(1)?;
@@ -87,13 +92,7 @@ impl<A: Allocator> Builder<A> {
         let word = u64::from(lower) | (u64::from(upper) << 32);
         self.arena.write_word(0, 0, word)?;
 
-        Ok(StructBuilder::new(
-            &self.arena,
-            0,
-            body_start,
-            data_words,
-            pointer_count,
-        ))
+        Ok(StructBuilder::new(0, body_start, data_words, pointer_count))
     }
 
     /// The message as a flat byte buffer, including the segment table.
@@ -135,9 +134,9 @@ impl<A: Allocator> Builder<A> {
         out.extend_from_slice(&table);
 
         // Segment bodies.
-        for id in 0..seg_count {
+        for (id, segment) in segments.iter().enumerate() {
             let used = self.arena.used_words(id);
-            for word in segments[id].words().iter().take(used) {
+            for word in segment.words().iter().take(used) {
                 out.extend_from_slice(word.as_bytes());
             }
         }

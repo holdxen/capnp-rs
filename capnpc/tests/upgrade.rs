@@ -19,21 +19,21 @@ use upgrade_capnp::{test_any_pointer, test_new_version, test_old_version};
 
 #[test]
 fn old_struct_upgrades_to_new_version_in_place() {
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     let root = b.init_root_struct(0, 1).unwrap();
     let any = test_any_pointer::Builder { builder: root };
 
     // Write the old version: 1 data word (old1), 2 pointers (old2, old3).
-    let old = any.init_any_as_struct(1, 2).unwrap();
+    let old = any.init_any_as_struct(b.arena_mut(), 1, 2).unwrap();
     let old = test_old_version::Builder { builder: old };
-    old.set_old1(123).unwrap();
-    old.set_old2("foo").unwrap();
-    let sub = old.init_old3().unwrap();
-    sub.set_old1(456).unwrap();
-    sub.set_old2("bar").unwrap();
+    old.set_old1(b.arena_mut(), 123).unwrap();
+    old.set_old2(b.arena_mut(), "foo").unwrap();
+    let sub = old.init_old3(b.arena_mut(), ).unwrap();
+    sub.set_old1(b.arena_mut(), 456).unwrap();
+    sub.set_old2(b.arena_mut(), "bar").unwrap();
 
     // Read as the new version: 2 data words, 3 pointers — triggers reallocation.
-    let new = any.get_any_as_struct(2, 3).unwrap();
+    let new = any.get_any_as_struct(b.arena_mut(), 2, 3).unwrap();
     let new = test_new_version::Builder { builder: new };
 
     let bytes = b.to_bytes().unwrap();
@@ -59,9 +59,9 @@ fn old_struct_upgrades_to_new_version_in_place() {
 
     // Write new fields through the upgraded builder; the values must land in the
     // reallocated body and remain visible to new readers.
-    new.set_old1(234).unwrap();
-    new.set_new1(321).unwrap();
-    new.set_new2("quux").unwrap();
+    new.set_old1(b.arena_mut(), 234).unwrap();
+    new.set_new1(b.arena_mut(), 321).unwrap();
+    new.set_new2(b.arena_mut(), "quux").unwrap();
     let bytes = b.to_bytes().unwrap();
     let r = Reader::new(&bytes).unwrap();
     let mut budget = Budget::new(1 << 20);
@@ -78,26 +78,26 @@ fn old_struct_upgrades_to_new_version_in_place() {
 
 #[test]
 fn nested_struct_builder_upgrades_when_read() {
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     let root = b.init_root_struct(0, 1).unwrap();
     let any = test_any_pointer::Builder { builder: root };
 
     // Old version with an old-shaped nested struct.
-    let old = any.init_any_as_struct(1, 2).unwrap();
+    let old = any.init_any_as_struct(b.arena_mut(), 1, 2).unwrap();
     let old = test_old_version::Builder { builder: old };
-    old.set_old1(100).unwrap();
-    old.set_old2("outer").unwrap();
-    let sub = old.init_old3().unwrap();
-    sub.set_old1(456).unwrap();
-    sub.set_old2("inner").unwrap();
+    old.set_old1(b.arena_mut(), 100).unwrap();
+    old.set_old2(b.arena_mut(), "outer").unwrap();
+    let sub = old.init_old3(b.arena_mut(), ).unwrap();
+    sub.set_old1(b.arena_mut(), 456).unwrap();
+    sub.set_old2(b.arena_mut(), "inner").unwrap();
 
     // Read as new version, then get the nested field as a mutable Builder. Its
     // getter must upgrade the nested body so new fields can be written.
-    let new = any.get_any_as_struct(2, 3).unwrap();
+    let new = any.get_any_as_struct(b.arena_mut(), 2, 3).unwrap();
     let new = test_new_version::Builder { builder: new };
-    let sub = new.get_old3().unwrap();
-    sub.set_new1(654).unwrap();
-    sub.set_new2("grault").unwrap();
+    let sub = new.get_old3(b.arena_mut(), ).unwrap();
+    sub.set_new1(b.arena_mut(), 654).unwrap();
+    sub.set_new2(b.arena_mut(), "grault").unwrap();
 
     // Verify through a serialized read.
     let bytes = b.to_bytes().unwrap();
@@ -121,32 +121,32 @@ fn widening_a_primitive_list_is_rejected() {
     // Cap'n Proto rejects widening a primitive list (uint8 -> uint16 etc.) as a
     // non-fatal error — see C++ `EXPECT_NONFATAL_FAILURE(getAs<List<uint16>>())`
     // in `UpgradeListInBuilder`. Narrowing is handled on the read side.
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     let root = b.init_root_struct(0, 1).unwrap();
     let any = test_any_pointer::Builder { builder: root };
-    any.init_any_as_list(ElementSize::Byte, 2).unwrap();
-    assert!(any.get_any_as_list(ElementSize::TwoBytes).is_err());
-    assert!(any.get_any_as_list(ElementSize::FourBytes).is_err());
+    any.init_any_as_list(b.arena_mut(), ElementSize::Byte, 2).unwrap();
+    assert!(any.get_any_as_list(b.arena_mut(), ElementSize::TwoBytes).is_err());
+    assert!(any.get_any_as_list(b.arena_mut(), ElementSize::FourBytes).is_err());
     // Same width and Void are accepted.
-    assert!(any.get_any_as_list(ElementSize::Byte).is_ok());
-    assert!(any.get_any_as_list(ElementSize::Void).is_ok());
+    assert!(any.get_any_as_list(b.arena_mut(), ElementSize::Byte).is_ok());
+    assert!(any.get_any_as_list(b.arena_mut(), ElementSize::Void).is_ok());
 }
 
 #[test]
 fn primitive_list_upgrades_to_struct_list() {
     use capnp::wire::{ElementSize, StructList};
 
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     let root = b.init_root_struct(0, 1).unwrap();
     let any = test_any_pointer::Builder { builder: root };
 
     // A Byte list [0x12, 0x34, 0x56, 0x78] upgraded to TestNewVersion structs
     // (2 data words, 3 pointers): each value becomes old1, new fields are defaults.
-    let list = any.init_any_as_list(ElementSize::Byte, 4).unwrap();
+    let list = any.init_any_as_list(b.arena_mut(), ElementSize::Byte, 4).unwrap();
     for (i, v) in [0x12u8, 0x34, 0x56, 0x78].iter().enumerate() {
-        any.builder.set_primitive_list_element(list, i, &[*v]).unwrap();
+        any.builder.set_primitive_list_element(b.arena_mut(), list, i, &[*v]).unwrap();
     }
-    any.get_any_as_struct_list(2, 3).unwrap();
+    any.get_any_as_struct_list(b.arena_mut(), 2, 3).unwrap();
 
     let bytes = b.to_bytes().unwrap();
     let r = Reader::new(&bytes).unwrap();
@@ -170,18 +170,18 @@ fn primitive_list_upgrades_to_struct_list() {
 fn pointer_list_upgrades_to_struct_list() {
     use capnp::wire::{ElementSize, StructList};
 
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     let root = b.init_root_struct(0, 1).unwrap();
     let any = test_any_pointer::Builder { builder: root };
 
     // A Text list upgraded to TestNewVersion structs: each text becomes old2,
     // while the new numeric fields read as their defaults.
-    let list = any.init_any_as_list(ElementSize::Pointer, 3).unwrap();
+    let list = any.init_any_as_list(b.arena_mut(), ElementSize::Pointer, 3).unwrap();
     for (i, text) in ["foo", "bar", "baz"].iter().enumerate() {
         let elem = any.builder.get_pointer_element(list, i).unwrap();
-        elem.set_text(0, text).unwrap();
+        elem.set_text(b.arena_mut(), 0, text).unwrap();
     }
-    any.get_any_as_struct_list(2, 3).unwrap();
+    any.get_any_as_struct_list(b.arena_mut(), 2, 3).unwrap();
 
     let bytes = b.to_bytes().unwrap();
     let r = Reader::new(&bytes).unwrap();
@@ -249,11 +249,11 @@ fn list_reinterpretation_matrix_matches_cpp() {
 
     for &(source, targets) in cases {
         for &(target, expected_ok) in targets {
-            let b = Builder::new_default();
+            let mut b = Builder::new_default();
             let root = b.init_root_struct(0, 1).unwrap();
             let any = test_any_pointer::Builder { builder: root };
-            any.init_any_as_list(source, 2).unwrap();
-            let got = any.get_any_as_list(target).is_ok();
+            any.init_any_as_list(b.arena_mut(), source, 2).unwrap();
+            let got = any.get_any_as_list(b.arena_mut(), target).is_ok();
             assert_eq!(got, expected_ok, "source {source:?} -> target {target:?}");
         }
     }
@@ -263,25 +263,25 @@ fn list_reinterpretation_matrix_matches_cpp() {
 fn struct_list_elements_upgrade_when_read_at_a_larger_shape() {
     use capnp::wire::StructList;
 
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     let root = b.init_root_struct(0, 1).unwrap();
     let any = test_any_pointer::Builder { builder: root };
 
     // A struct list with the OLD element shape: 1 data word + 2 pointers.
-    let old_body = any.builder.init_struct_list(0, 2, 1, 2).unwrap();
+    let old_body = any.builder.init_struct_list(b.arena_mut(), 0, 2, 1, 2).unwrap();
     for i in 0..2 {
         let elem = any.builder.get_struct_element(old_body, i).unwrap();
-        elem.set_u64(0, 100 + i as u64).unwrap();
+        elem.set_u64(b.arena_mut(), 0, 100 + i as u64).unwrap();
     }
 
     // Read it at the NEW shape (2 data words, 3 pointers) — elements upgrade.
-    let new_body = any.get_any_as_struct_list(2, 3).unwrap();
+    let new_body = any.get_any_as_struct_list(b.arena_mut(), 2, 3).unwrap();
     assert_eq!(new_body.struct_data_bits, 128, "two data words per element");
     assert_eq!(new_body.struct_pointer_count, 3);
     for i in 0..2 {
         let elem = any.builder.get_struct_element(new_body, i).unwrap();
-        assert_eq!(elem.get_u64(0).unwrap(), 100 + i as u64, "old field survives");
-        elem.set_u64_masked(1, 500 + i as u64, 987).unwrap(); // new field has default 987
+        assert_eq!(elem.get_u64(b.arena_mut(), 0).unwrap(), 100 + i as u64, "old field survives");
+        elem.set_u64_masked(b.arena_mut(), 1, 500 + i as u64, 987).unwrap(); // new field has default 987
     }
 
     let bytes = b.to_bytes().unwrap();

@@ -17,13 +17,13 @@ use union_capnp::{test_new_union_version, test_old_union_version};
 
 #[test]
 fn union_written_with_old_schema_reads_with_new_schema() {
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     // The union has a u16 discriminant in data word 0 and a u64 member at data
     // slot 1 (8-byte aligned), so the struct needs two data words.
     let root = b.init_root_struct(2, 0).unwrap();
     let old = test_old_union_version::Builder { builder: root };
-    old.set_b(123).unwrap();
-    assert_eq!(old.which(), Some(TestOldUnionVersionWhich::B));
+    old.set_b(b.arena_mut(), 123).unwrap();
+    assert_eq!(old.which(b.arena_mut(), ), Some(TestOldUnionVersionWhich::B));
 
     let bytes = b.to_bytes().unwrap();
     let r = Reader::new(&bytes).unwrap();

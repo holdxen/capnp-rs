@@ -54,13 +54,13 @@ async fn main() -> Result<()> {
 
     // `sayHello`'s params, assembled by the generated builder: `init_request` creates
     // the nested `HelloRequest` and `set_name` writes its text.
-    let params_builder = capnp::message::Builder::new_default();
+    let mut params_builder = capnp::message::Builder::new_default();
     {
         let params = params_builder.init_root_struct(0, 1)?;
         let say_hello =
             hello_world_capnp::hello_world::say_hello_params::Builder { builder: params };
-        let request = say_hello.init_request()?;
-        request.set_name("Rust")?;
+        let request = say_hello.init_request(params_builder.arena_mut(), )?;
+        request.set_name(params_builder.arena_mut(), "Rust")?;
     }
     let params = params_builder.to_bytes()?;
 

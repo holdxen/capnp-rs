@@ -100,15 +100,16 @@ fn decode(
 /// Writes a stored message through the generated builders.
 fn encode(
     stored: &Stored,
-    msg: message::Builder<'_>,
+    msg: message::Builder,
+    arena: &mut capnp::message::Arena,
 ) -> capnp::error::Result<()> {
-    msg.set_sender(&stored.sender)?;
-    msg.set_kind(stored.kind)?;
+    msg.set_sender(arena, &stored.sender)?;
+    msg.set_kind(arena, stored.kind)?;
     let body = msg.reborrow_body();
     match &stored.body {
-        Body::None => body.set_which(message::body::BodyWhich::None)?,
-        Body::Text(text) => body.set_text(text)?,
-        Body::Reaction(text) => body.set_reaction(text)?,
+        Body::None => body.set_which(arena, message::body::BodyWhich::None)?,
+        Body::Text(text) => body.set_text(arena, text)?,
+        Body::Reaction(text) => body.set_reaction(arena, text)?,
         Body::Attachment {
             name,
             size,
@@ -117,17 +118,17 @@ fn encode(
             height,
             format,
         } => {
-            let attachment = body.init_attachment()?;
-            attachment.set_name(name)?;
-            attachment.set_size(*size)?;
-            let tag_list = attachment.init_tags(tags.len())?;
+            let attachment = body.init_attachment(arena, )?;
+            attachment.set_name(arena, name)?;
+            attachment.set_size(arena, *size)?;
+            let tag_list = attachment.init_tags(arena, tags.len())?;
             for (index, tag) in tags.iter().enumerate() {
-                attachment.builder.set_pointer_list_text(tag_list, index, tag)?;
+                attachment.builder.set_pointer_list_text(arena, tag_list, index, tag)?;
             }
-            let preview = attachment.init_preview()?;
-            preview.set_width(*width)?;
-            preview.set_height(*height)?;
-            preview.set_format(*format)?;
+            let preview = attachment.init_preview(arena, )?;
+            preview.set_width(arena, *width)?;
+            preview.set_height(arena, *height)?;
+            preview.set_format(arena, *format)?;
         }
     }
     Ok(())
@@ -189,10 +190,10 @@ impl Capability for ChatImpl {
                 for subscriber in subscribers {
                     notify(&subscriber, seq, &stored).await?;
                 }
-                let builder = Builder::new_default();
+                let mut builder = Builder::new_default();
                 let root = builder.init_root_struct(1, 0)?;
                 let out = chat::post_results::Builder { builder: root };
-                out.set_seq(seq)?;
+                out.set_seq(builder.arena_mut(), seq)?;
                 Results::new(Arc::new(builder.to_bytes()?))
             }
             // history
@@ -201,12 +202,12 @@ impl Capability for ChatImpl {
                     .messages
                     .lock()
                     .map_err(|_| capnp::error::Error::BuildFailed("log is poisoned"))?;
-                let builder = Builder::new_default();
+                let mut builder = Builder::new_default();
                 let root = builder.init_root_struct(0, 1)?;
                 let out = chat::history_results::Builder { builder: root };
-                let elements = out.init_messages(messages.len())?;
+                let elements = out.init_messages(builder.arena_mut(), messages.len())?;
                 for (element, stored) in elements.into_iter().zip(messages.iter()) {
-                    encode(stored, element)?;
+                    encode(stored, element, builder.arena_mut())?;
                 }
                 Results::new(Arc::new(builder.to_bytes()?))
             }
@@ -226,10 +227,10 @@ impl Capability for ChatImpl {
                     .lock()
                     .map_err(|_| capnp::error::Error::BuildFailed("subscribers poisoned"))?
                     .push(capability);
-                let builder = Builder::new_default();
+                let mut builder = Builder::new_default();
                 let root = builder.init_root_struct(1, 0)?;
                 let out = chat::subscribe_results::Builder { builder: root };
-                out.set_subscription(1)?;
+                out.set_subscription(builder.arena_mut(), 1)?;
                 Results::new(Arc::new(builder.to_bytes()?))
             }
             _ => Err(capnp::error::Error::BuildFailed("no such method")),
@@ -247,11 +248,15 @@ async fn notify(
     // The builder is consumed before the `await`: it owns interior-mutable state that
     // is not `Sync`, so holding it across an await would make this future non-`Send`.
     let bytes = {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(1, 1)?;
         let params = subscriber::on_message_params::Builder { builder: root };
-        params.set_seq(seq)?;
-        encode(stored, params.init_message()?)?;
+        params.set_seq(builder.arena_mut(), seq)?;
+        encode(
+            stored,
+            params.init_message(builder.arena_mut())?,
+            builder.arena_mut(),
+        )?;
         builder.to_bytes()?
     };
     let params = Params::new(Arc::new(bytes))?;
@@ -299,7 +304,7 @@ impl Capability for Recorder {
             .lock()
             .map_err(|_| capnp::error::Error::BuildFailed("recorder is poisoned"))?
             .push((seq, format!("{sender}: {text}")));
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let _ = builder.init_root_struct(0, 0)?;
         Results::new(Arc::new(builder.to_bytes()?))
 
@@ -369,10 +374,10 @@ async fn a_chat_round_trip_carries_every_shape() -> capnp::error::Result<()> {
     // A block whose body uses `?` needs its own `Result`: a plain `{ ... }` is a
     // value, not a fallible step.
     let subscribe_params = (|| -> capnp::error::Result<Params> {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(1, 1)?;
         let params = chat::subscribe_params::Builder { builder: root };
-        params.set_callback(0)?;
+        params.set_callback(builder.arena_mut(), 0)?;
         Params::with_cap_table(
             Arc::new(builder.to_bytes()?),
             CapTable::from_capabilities(vec![callback]),
@@ -411,7 +416,7 @@ async fn a_chat_round_trip_carries_every_shape() -> capnp::error::Result<()> {
     ];
     for (kind, body) in &posts {
         let bytes = {
-            let builder = Builder::new_default();
+            let mut builder = Builder::new_default();
             let root = builder.init_root_struct(1, 1)?;
             let params = chat::post_params::Builder { builder: root };
             encode(
@@ -420,7 +425,8 @@ async fn a_chat_round_trip_carries_every_shape() -> capnp::error::Result<()> {
                     kind: *kind,
                     body: body.clone(),
                 },
-                params.init_message()?,
+                params.init_message(builder.arena_mut())?,
+                builder.arena_mut(),
             )?;
             builder.to_bytes()?
         };
@@ -437,7 +443,7 @@ async fn a_chat_round_trip_carries_every_shape() -> capnp::error::Result<()> {
 
     // The history must return every body kind intact.
     let history_params = {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let _ = builder.init_root_struct(0, 0)?;
         Params::new(Arc::new(builder.to_bytes()?))?
     };

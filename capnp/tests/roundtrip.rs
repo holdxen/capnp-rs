@@ -19,15 +19,16 @@ mod support;
 /// }
 /// ```
 fn build_sample() -> Vec<u8> {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(2, 3).unwrap();
 
-    root.set_u32(0, 0xdead_beef).unwrap();
-    root.set_u64(1, 0x0102_0304_0506_0708).unwrap();
-    root.set_text(0, "Alice").unwrap();
+    root.set_u32(builder.arena_mut(), 0, 0xdead_beef).unwrap();
+    root.set_u64(builder.arena_mut(), 1, 0x0102_0304_0506_0708)
+        .unwrap();
+    root.set_text(builder.arena_mut(), 0, "Alice").unwrap();
 
-    let child = root.init_struct(1, 1, 0).unwrap();
-    child.set_u64(0, 0xabad_1dea).unwrap();
+    let child = root.init_struct(builder.arena_mut(), 1, 1, 0).unwrap();
+    child.set_u64(builder.arena_mut(), 0, 0xabad_1dea).unwrap();
 
     builder.to_bytes().unwrap()
 }
@@ -74,9 +75,9 @@ fn serialized_message_is_canonical_shaped() {
 #[test]
 fn written_bytes_match_the_documented_wire_layout() {
     // A minimal message: root struct with one u32 field, no pointers.
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(1, 0).unwrap();
-    root.set_u32(0, 7).unwrap();
+    root.set_u32(builder.arena_mut(), 0, 7).unwrap();
     let bytes = builder.to_bytes().unwrap();
 
     // Segment table: 1 word (count-1 = 0, seg size = 2 words).
@@ -106,9 +107,9 @@ fn read_back_agrees_with_a_handbuilt_message() {
     };
 
     let built = {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(1, 0).unwrap();
-        root.set_u32(0, 7).unwrap();
+        root.set_u32(builder.arena_mut(), 0, 7).unwrap();
         builder.to_bytes().unwrap()
     };
 
@@ -125,7 +126,7 @@ fn read_back_agrees_with_a_handbuilt_message() {
 #[test]
 fn builder_owns_arena_and_is_send() {
     fn assert_send<T: Send>() {}
-    // The owning builder is Send (RefCell is Send when its contents are).
+    // The owning builder is Send: it is plain `Vec` state with no interior mutability.
     assert_send::<Builder>();
     // It is deliberately NOT Sync, and handles are neither: writing needs
     // exclusive access. See PLAN.md section 8.2.
@@ -142,18 +143,18 @@ fn empty_message_fails_to_serialize() {
 
 #[test]
 fn out_of_range_field_write_is_rejected() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(1, 0).unwrap();
     // A 1-word data section holds two u32 fields.
-    assert!(root.set_u32(2, 1).is_err());
+    assert!(root.set_u32(builder.arena_mut(), 2, 1).is_err());
 }
 
 #[test]
 fn uninitialized_pointer_reads_as_null() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 2).unwrap();
     // Slot 0 written, slot 1 left untouched.
-    root.set_text(0, "hi").unwrap();
+    root.set_text(builder.arena_mut(), 0, "hi").unwrap();
     let bytes = builder.to_bytes().unwrap();
 
     let reader = Reader::new(&bytes).unwrap();
@@ -167,15 +168,17 @@ fn uninitialized_pointer_reads_as_null() {
 fn struct_list_roundtrip() {
     // Root: 0 data words, 1 pointer. The pointer holds a 3-element struct list where
     // each element has 1 data word.
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 1).unwrap();
-    let list = root.init_struct_list(0, 3, 1, 0).unwrap();
+    let list = root
+        .init_struct_list(builder.arena_mut(), 0, 3, 1, 0)
+        .unwrap();
     assert_eq!(list.element_count, 3);
     assert_eq!(list.struct_data_bits, 64);
 
     for (i, expected) in [11u64, 22, 33].into_iter().enumerate() {
         let element = root.get_struct_element(list, i).unwrap();
-        element.set_u64(0, expected).unwrap();
+        element.set_u64(builder.arena_mut(), 0, expected).unwrap();
     }
 
     let bytes = builder.to_bytes().unwrap();
@@ -198,9 +201,11 @@ fn struct_list_roundtrip() {
 
 #[test]
 fn struct_list_elements_have_distinct_storage() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 1).unwrap();
-    let list = root.init_struct_list(0, 2, 2, 0).unwrap();
+    let list = root
+        .init_struct_list(builder.arena_mut(), 0, 2, 2, 0)
+        .unwrap();
 
     let a = root.get_struct_element(list, 0).unwrap();
     let b = root.get_struct_element(list, 1).unwrap();
@@ -211,15 +216,15 @@ fn struct_list_elements_have_distinct_storage() {
         "stride is two words for two-word elements"
     );
 
-    a.set_u64(0, 1).unwrap();
-    b.set_u64(0, 2).unwrap();
+    a.set_u64(builder.arena_mut(), 0, 1).unwrap();
+    b.set_u64(builder.arena_mut(), 0, 2).unwrap();
     // Writing one element must not disturb the other.
-    a.set_u64(1, 10).unwrap();
-    assert_eq!(a.get_u64(0).unwrap(), 1);
-    assert_eq!(a.get_u64(1).unwrap(), 10);
-    assert_eq!(b.get_u64(0).unwrap(), 2);
+    a.set_u64(builder.arena_mut(), 1, 10).unwrap();
+    assert_eq!(a.get_u64(builder.arena_mut(), 0).unwrap(), 1);
+    assert_eq!(a.get_u64(builder.arena_mut(), 1).unwrap(), 10);
+    assert_eq!(b.get_u64(builder.arena_mut(), 0).unwrap(), 2);
     assert_eq!(
-        b.get_u64(1).unwrap(),
+        b.get_u64(builder.arena_mut(), 1).unwrap(),
         0,
         "second element's word 1 untouched"
     );
@@ -229,15 +234,17 @@ fn struct_list_elements_have_distinct_storage() {
 fn primitive_list_roundtrip() {
     use capnp::wire::{ElementSize, PrimitiveListReader};
 
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 1).unwrap();
-    let list = root.init_list(0, ElementSize::TwoBytes, 3).unwrap();
+    let list = root
+        .init_list(builder.arena_mut(), 0, ElementSize::TwoBytes, 3)
+        .unwrap();
     assert_eq!(list.element_count, 3);
 
     // Write three u16 codes through the arena-backed list body.
     let element_bytes = [1u8, 0, 2, 0, 3, 0];
     builder
-        .arena()
+        .arena_mut()
         .write_bytes_at(0, list.word_index * 8, &element_bytes)
         .unwrap();
 
@@ -313,7 +320,7 @@ fn canonicalize_is_idempotent() {
 fn canonicalize_null_root() {
     use capnp::message::canonical::canonicalize;
 
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     builder.init_root_struct(0, 0).unwrap();
     let bytes = builder.to_bytes().unwrap();
 
@@ -328,7 +335,7 @@ fn single_segment_allocator_serves_one_segment_then_fails() {
     use capnp::message::{ScratchSpaceAllocator, SingleSegmentAllocator};
 
     let allocator = SingleSegmentAllocator::with_words(16);
-    let builder = Builder::new(allocator);
+    let mut builder = Builder::new(allocator);
     builder.init_root_struct(1, 0).unwrap();
     let bytes = builder.to_bytes().unwrap();
     let reader = Reader::new(&bytes).unwrap();
@@ -337,7 +344,7 @@ fn single_segment_allocator_serves_one_segment_then_fails() {
     assert_eq!(r.data_size_words(), 1);
 
     // A scratch allocator with a big enough buffer behaves the same for one segment.
-    let builder = Builder::new(ScratchSpaceAllocator::with_words(16));
+    let mut builder = Builder::new(ScratchSpaceAllocator::with_words(16));
     builder.init_root_struct(1, 0).unwrap();
     let bytes = builder.to_bytes().unwrap();
     assert_eq!(Reader::new(&bytes).unwrap().segment_count(), 1);
@@ -406,10 +413,10 @@ fn packed_zero_run_layout_is_canonical() {
 fn capability_pointer_roundtrips_and_is_not_canonicalizable() {
     use capnp::message::canonical::canonicalize;
 
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 2).unwrap();
-    root.set_capability(0, 5).unwrap();
-    root.set_capability(1, 0).unwrap();
+    root.set_capability(builder.arena_mut(), 0, 5).unwrap();
+    root.set_capability(builder.arena_mut(), 1, 0).unwrap();
     let bytes = builder.to_bytes().unwrap();
 
     let reader = Reader::new(&bytes).unwrap();
@@ -429,9 +436,9 @@ fn capability_pointer_roundtrips_and_is_not_canonicalizable() {
 /// silently read as index 0: the RPC layer must be able to tell the difference.
 #[test]
 fn non_capability_pointer_is_rejected() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 1).unwrap();
-    root.init_struct(0, 1, 0).unwrap();
+    root.init_struct(builder.arena_mut(), 0, 1, 0).unwrap();
     let bytes = builder.to_bytes().unwrap();
 
     let reader = Reader::new(&bytes).unwrap();
@@ -443,7 +450,7 @@ fn non_capability_pointer_is_rejected() {
 /// An absent pointer slot reads as capability index 0 rather than an error.
 #[test]
 fn absent_capability_reads_as_index_zero() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     builder.init_root_struct(0, 0).unwrap();
     let bytes = builder.to_bytes().unwrap();
 
@@ -499,10 +506,11 @@ fn unpacks_bytes_written_by_the_cpp_implementation() {
 /// above it carries the *word* count, excluding the tag.
 #[test]
 fn an_inline_composite_tag_encodes_count_low_and_sizes_high() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 1).unwrap();
     // 3 elements, each 1 data word and 1 pointer word: 6 element words + 1 tag word.
-    root.init_struct_list(0, 3, 1, 1).unwrap();
+    root.init_struct_list(builder.arena_mut(), 0, 3, 1, 1)
+        .unwrap();
     let bytes = builder.to_bytes().unwrap();
 
     // One segment word is the root pointer; the tag is the fourth word of the message
@@ -534,11 +542,14 @@ fn an_inline_composite_tag_encodes_count_low_and_sizes_high() {
 /// the bits.
 #[test]
 fn a_nested_list_tag_encodes_count_low_and_sizes_high() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 1).unwrap();
-    let outer = root.init_list(0, capnp::wire::ElementSize::Pointer, 1).unwrap();
+    let outer = root
+        .init_list(builder.arena_mut(), 0, capnp::wire::ElementSize::Pointer, 1)
+        .unwrap();
     // One element, each 2 data words and 1 pointer word: 3 element words + 1 tag word.
-    root.init_struct_list_element(outer, 0, 1, 2, 1).unwrap();
+    root.init_struct_list_element(builder.arena_mut(), outer, 0, 1, 2, 1)
+        .unwrap();
     let bytes = builder.to_bytes().unwrap();
 
     // Word layout: header is w0, root pointer w1, the outer list body w2, then the tag.

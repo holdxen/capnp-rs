@@ -8,10 +8,10 @@
 //! use capnp::message::{Budget, Builder, Reader};
 //!
 //! // Write: a struct with one data word and one pointer slot.
-//! let builder = Builder::new_default();
+//! let mut builder = Builder::new_default();
 //! let root = builder.init_root_struct(1, 1)?;
-//! root.set_u32(0, 0xabcd)?;
-//! root.set_text(0, "hello")?;
+//! root.set_u32(builder.arena_mut(), 0, 0xabcd)?;
+//! root.set_text(builder.arena_mut(), 0, "hello")?;
 //! let bytes = builder.to_bytes()?;
 //!
 //! // Read: `Reader::new` parses the segment table; `root` resolves the pointer.

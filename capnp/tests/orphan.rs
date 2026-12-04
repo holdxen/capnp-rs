@@ -6,20 +6,20 @@ use capnp::message::{Builder, Budget};
 
 #[test]
 fn disown_adopt_moves_bytes_without_copying() {
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     // Two structs, each with one text field. Root has two pointer slots.
     let root = b.init_root_struct(0, 2).unwrap();
-    let a = root.init_struct(0, 0, 1).unwrap();
-    let c = root.init_struct(1, 0, 1).unwrap();
-    a.set_text(0, "hello").unwrap();
+    let a = root.init_struct(b.arena_mut(), 0, 0, 1).unwrap();
+    let c = root.init_struct(b.arena_mut(), 1, 0, 1).unwrap();
+    a.set_text(b.arena_mut(), 0, "hello").unwrap();
 
     // The text body's word index before the move.
     let ptr_word_a = 2; // root body at word 1, its pointer slot 0 at word 1
-    let raw = b.arena().read_word(0, ptr_word_a).unwrap();
+    let raw = b.arena_mut().read_word(0, ptr_word_a).unwrap();
     let _ = raw;
 
-    let orphan = a.disown(0).unwrap();
-    c.adopt(0, orphan).unwrap();
+    let orphan = a.disown(b.arena_mut(), 0).unwrap();
+    c.adopt(b.arena_mut(), 0, orphan).unwrap();
 
     // Read back both through a fresh Reader.
     let bytes = b.to_bytes().unwrap();
@@ -34,14 +34,14 @@ fn disown_adopt_moves_bytes_without_copying() {
 
 #[test]
 fn dropping_unadopted_orphan_zeroes_its_words() {
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     let root = b.init_root_struct(0, 1).unwrap();
-    let a = root.init_struct(0, 0, 1).unwrap();
-    a.set_text(0, "goodbye").unwrap();
+    let a = root.init_struct(b.arena_mut(), 0, 0, 1).unwrap();
+    a.set_text(b.arena_mut(), 0, "goodbye").unwrap();
 
     // Disown, then drop the orphan without adopting.
     {
-        let _orphan = a.disown(0).unwrap();
+        let _orphan = a.disown(b.arena_mut(), 0).unwrap();
     } // Drop zeroes the detached text body.
 
     let bytes = b.to_bytes().unwrap();
@@ -58,13 +58,13 @@ fn dropping_unadopted_orphan_zeroes_its_words() {
 fn orphanage_creates_and_adopts_struct_orphan() {
     use capnp::message::Orphanage;
 
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     let root = b.init_root_struct(0, 1).unwrap();
 
-    let orphanage = Orphanage::new(b.arena(), 0);
-    let orphan = orphanage.new_orphan_struct(0, 1).unwrap();
-    orphan.get_struct().unwrap().set_text(0, "from-orphanage").unwrap();
-    root.adopt(0, orphan).unwrap();
+    let orphanage = Orphanage::new(0);
+    let orphan = orphanage.new_orphan_struct(b.arena_mut(), 0, 1).unwrap();
+    orphan.get_struct().unwrap().set_text(b.arena_mut(), 0, "from-orphanage").unwrap();
+    root.adopt(b.arena_mut(), 0, orphan).unwrap();
 
     let bytes = b.to_bytes().unwrap();
     let reader = capnp::message::Reader::new(&bytes).unwrap();
@@ -80,19 +80,19 @@ fn orphanage_creates_and_adopts_list_orphan() {
     use capnp::wire::PrimitiveListReader;
     use capnp::wire::ElementSize;
 
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     let root = b.init_root_struct(0, 1).unwrap();
 
-    let orphanage = Orphanage::new(b.arena(), 0);
-    let orphan = orphanage.new_orphan_list(ElementSize::FourBytes, 3).unwrap();
+    let orphanage = Orphanage::new(0);
+    let orphan = orphanage.new_orphan_list(b.arena_mut(), ElementSize::FourBytes, 3).unwrap();
     {
         let (body, builder) = orphan.get_list().unwrap();
         assert_eq!(body.element_count, 3);
         for (i, v) in [100u32, 200, 300].iter().enumerate() {
-            builder.set_primitive_list_element(body, i, &v.to_le_bytes()).unwrap();
+            builder.set_primitive_list_element(b.arena_mut(), body, i, &v.to_le_bytes()).unwrap();
         }
     }
-    root.adopt(0, orphan).unwrap();
+    root.adopt(b.arena_mut(), 0, orphan).unwrap();
 
     let bytes = b.to_bytes().unwrap();
     let reader = capnp::message::Reader::new(&bytes).unwrap();

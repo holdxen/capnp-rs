@@ -55,20 +55,20 @@ pub mod inner {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `field` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_field(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_field(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -130,12 +130,12 @@ pub mod test_constants {
     impl<'a> Reader<'a> {
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
     }
     /// The schema description for [`Reader`].
     pub static TEST_CONSTANTS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {

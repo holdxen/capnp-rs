@@ -16,9 +16,10 @@ use capnp::message::{Budget, Builder, Reader};
 /// # Panics
 /// Panics when any step fails, which in a test crate means a regression.
 pub fn round_trip() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(1, 0).expect("allocate root");
-    root.set_u32(0, 0x1234).expect("write field");
+    root.set_u32(builder.arena_mut(), 0, 0x1234)
+        .expect("write field");
     let bytes = builder.to_bytes().expect("serialize");
 
     let reader = Reader::new(&bytes).expect("parse");
@@ -32,9 +33,10 @@ pub fn round_trip() {
 /// # Panics
 /// Panics when the packed round-trip does not reproduce the input.
 pub fn packed_round_trip() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(1, 0).expect("allocate root");
-    root.set_u32(0, 7).expect("write field");
+    root.set_u32(builder.arena_mut(), 0, 7)
+        .expect("write field");
     let bytes = builder.to_bytes().expect("serialize");
 
     let packed = capnp::serialize_packed::write_message_bytes(&bytes);
@@ -69,10 +71,11 @@ pub fn dynamic_round_trip() {
         fields: FIELDS,
     };
 
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(1, 0).expect("allocate root");
     // Write the default itself, so the mask has to be applied to recover it.
-    root.set_u32_masked(0, 1000, 1000).expect("write field");
+    root.set_u32_masked(builder.arena_mut(), 0, 1000, 1000)
+        .expect("write field");
     let bytes = builder.to_bytes().expect("serialize");
 
     let reader = Reader::new(&bytes).expect("parse");

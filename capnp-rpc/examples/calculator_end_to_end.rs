@@ -43,11 +43,11 @@ impl calculator_capnp::calculator::value::Server for ValueCap {
         self: &Arc<Self>,
         _params: Params,
     ) -> Result<Results> {
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, 0)?;
         let results =
             calculator_capnp::calculator::value::read_results::Builder { builder: root };
-        results.set_value(self.value)?;
+        results.set_value(builder.arena_mut(), self.value)?;
         Results::new(Arc::new(builder.to_bytes()?))
 
     }
@@ -87,11 +87,11 @@ impl calculator_capnp::calculator::Server for Calculator {
                 2,
             ));
 
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(0, 1)?;
         let results = calculator_capnp::calculator::evaluate_results::Builder { builder: root };
         // Content capability index 0 addresses the table's first entry.
-        results.set_value(0)?;
+        results.set_value(builder.arena_mut(), 0)?;
         Results::with_cap_table(
             Arc::new(builder.to_bytes()?),
             CapTable::from_capabilities(vec![value_cap]),
@@ -153,13 +153,13 @@ async fn main() -> Result<()> {
     );
 
     // Build the params: `evaluate(literal(6.5))`.
-    let params_builder = capnp::message::Builder::new_default();
+    let mut params_builder = capnp::message::Builder::new_default();
     {
         let root = params_builder.init_root_struct(0, 1)?;
         let params = calculator_capnp::calculator::evaluate_params::Builder { builder: root };
-        let expression = params.init_expression()?;
-        expression.set_which(calculator_capnp::calculator::expression::ExpressionWhich::Literal)?;
-        expression.set_literal(6.5)?;
+        let expression = params.init_expression(params_builder.arena_mut(), )?;
+        expression.set_which(params_builder.arena_mut(), calculator_capnp::calculator::expression::ExpressionWhich::Literal)?;
+        expression.set_literal(params_builder.arena_mut(), 6.5)?;
     }
     let params = params_builder.to_bytes()?;
 

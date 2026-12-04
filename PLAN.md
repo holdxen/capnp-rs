@@ -112,7 +112,7 @@
    `&[u8] -> &[T]` 需要断言对齐，safe Rust 无法表达。方案：逐元素 `from_le_bytes`，或暴露 `&[u8]`。单字节元素（`u8`/`i8`）可保留零拷贝。
 
 2. **builder 无法同时"全 safe + 零拷贝可写视图 + 别名句柄"**
-   必须 `RefCell` 索引化 arena，代价是失去 `as_bytes_mut() -> &'a mut [u8]`。方案见 §8.2 的选项 C。
+   采用索引化 arena（最初用 `RefCell`，D5b 起改为显式 `&mut Arena`），代价是失去 `as_bytes_mut() -> &'a mut [u8]`。见 §8.2。
 
 3. **RPC 层不能既无锁又 `Send`**
    capability 是共享引用计数句柄。方案见 §7.3。
@@ -584,16 +584,17 @@ list 的 `element_count` 都是错的（等于字数）。此前的测试没能�
 
 ### 8.2 D5 决策：builder 架构
 
-> **状态：已定稿，采用选项 C（索引 arena + `RefCell`）。以下 Send/Sync 矩阵为实测。**
+> **状态：已修订（D5b）。原选项 C 用 `RefCell` 提供内部可变性；现已改为纯索引句柄 + 每个写操作传 `&mut Arena`，`RefCell` 全部移除。**
 
 | 类型 | `Send` | `Sync` | 原因 |
 |---|---|---|---|
-| `Arena { RefCell<...> }` | ✅ | ❌ | `RefCell<T>: Send` iff `T: Send`；它永远不是 `Sync` |
-| 拥有 arena 的 `Builder` | ✅ | ❌ | 整体移动没问题 |
-| 借用 arena 的句柄（`StructBuilder`） | ❌ | ❌ | `&Arena: Send` 要求 `Arena: Sync` |
+| `Arena { Vec<Segment>, ... }` | ✅ | ✅ | 无内部可变性 |
+| 拥有 arena 的 `Builder` | ✅ | ✅ | 同上 |
+| 句柄（`StructBuilder`） | ✅ | ✅ | 纯 `(usize, usize)` 数据，不借用 arena |
 
-**结论：写侧的 `Send`/`Sync` 与读侧本质不同。** 写入需要独占访问，句柄必然绑定于
-单一所有者。**G4（句柄 `Send + Sync`）只适用于读侧**，计划书 §1.1 的措辞据此限定。
+**结论：写侧的 `Send`/`Sync` 与读侧不再不同。** 句柄是纯数据，`Arena` 也是。写入
+仍然需要独占访问，但那是 `&mut self` 的编译期约束：两个线程不能同时持有同一个
+`&mut Arena`，也就不需要锁或运行时借用标志。
 
 **多句柄共存已验证**（选项 C 的核心诉求）：
 
@@ -601,9 +602,12 @@ list 的 `element_count` 都是错的（等于字数）。此前的测试没能�
 parent + 2 children 同时存活并各自写入 → (parent=43, a=100, b=200)
 ```
 
-**借用边界**：写侧不返回 `&mut [u8]`。`RefCell` 的逐次借用意味着「持有切片视图时写同一
-arena 会 panic」，因此改成 `write_bytes` / `read_bytes` 这类**传入字节**的接口，借用
-不跨越调用边界。这也是零 `unsafe` 的关键：不交出消息内部的裸借用。
+**借用边界**：写侧不返回 `&mut [u8]`，因为那会把 `&mut Arena` 借出去，期间任何
+第二处写入都无法通过借用检查。改成 `write_bytes` / `read_bytes` 这类**传入字节**的
+接口，借用不跨越调用边界。这也是零 `unsafe` 的关键：不交出消息内部的裸借用。
+
+**句柄与 arena 的配对**：句柄不再借用 arena，类型系统无法阻止把 A 消息的句柄传给 B
+消息的 arena；每次访问仍会校验段号与字范围，所以不匹配是错误而不是越界写。
 
 ### 8.3 D6 决策：Allocator trait
 
@@ -630,20 +634,18 @@ pub struct Segment { words: Vec<Word> }
 
 ### 8.2 D5 决策：builder 架构
 
-> **状态：已定稿，采用选项 C（索引 arena + `RefCell`）。以下 Send/Sync 矩阵为实测结果。**
+> **状态：已修订（D5b）。`RefCell` 已移除，改为索引句柄 + 显式 `&mut Arena`。**
 
 **实测矩阵**（`/tmp/d5_probe`，`#![forbid(unsafe_code)]`）：
 
 | 类型 | `Send` | `Sync` | 原因 |
 |---|---|---|---|
-| `Arena { RefCell<...> }` | ✅ | ❌ | `RefCell<T>: Send` iff `T: Send`；永远 `!Sync` |
-| **拥有 arena 的 `Builder`** | ✅ | ❌ | 整体移动没问题 |
-| **借用 arena 的句柄**（`StructBuilder` 等） | ❌ | ❌ | `&Arena: Send` 要求 `Arena: Sync`，而它不成立 |
+| `Arena { Vec<Segment>, ... }` | ✅ | ✅ | 无内部可变性 |
+| **拥有 arena 的 `Builder`** | ✅ | ✅ | 同上 |
+| **句柄**（`StructBuilder` 等） | ✅ | ✅ | 纯索引数据，不借用 arena |
 
-**结论：写侧的 `Send`/`Sync` 与读侧不同。** 这不是缺陷，而是可变消息的本质：
-写入需要独占访问，所以句柄必然绑定于单一所有者。上游的 `Builder` 也是这样
-（它的 `unsafe impl Sync` 仅对 `BuilderArenaImpl`，而句柄持裸指针同样 `!Send`）。
-**G4（句柄 Send + Sync）只适用于读侧句柄**，计划书 §1.1 的措辞需要相应限定。
+**结论：写侧与读侧一样可以 `Send + Sync`。** 写入需要独占访问，这一点由
+`&mut Arena` 在编译期保证；句柄只是索引，不再绑定于某个 arena 的生命周期。
 
 **多句柄共存已验证可行**（选项 C 的核心诉求）：
 
@@ -651,34 +653,29 @@ pub struct Segment { words: Vec<Word> }
 parent + 2 children 同时存活并各自写入 → coexist: (43, 100, 200)
 ```
 
-**借用摩擦边界**（唯一需要用户注意的行为）：持有 `RefMut<[u8]>`（如 text 视图）
-的同时写入同一 arena 会 panic `already borrowed`。实测确认：
-
-```
-write while text guard alive: PANIC（借用冲突）
-after drop: OK
-```
-
-`RefCell` 的处方式行为与 mp5 相同，可接受：文档要说明「不要跨写操作持有切片视图」。
+**借用摩擦边界**（唯一需要用户注意的行为）：写操作要拿走 `&mut Arena`，所以不能
+在持有 `&mut [u8]` 视图（如 text 缓冲区）的同时写同一消息。接口因此只接受传入的
+字节（`write_text_bytes`）；这也保持了零 `unsafe`。
 
 架构：
 
 ```rust
 pub struct Builder {                       // 拥有 arena
-    arena: Arena,                          // Arena { segments: RefCell<Vec<Segment>> }
+    arena: Arena,                          // Arena { segments: Vec<Segment>, ... }
 }
-pub struct StructBuilder<'a> {             // 借用 arena，Copy，纯索引
-    arena: &'a Arena,
-    segment: u32,
-    word: usize,
-    data_words: u16,
-    pointer_count: u16,
+pub struct StructBuilder {                 // Copy，纯索引，不借用 arena
+    segment_id: usize,
+    word_index: usize,
+    data_words: usize,
+    pointer_count: usize,
 }
+// 每个写操作：fn set_x<A: Allocator>(&self, arena: &mut Arena<A>, ...)
 ```
 
-代价（与初稿一致，已实测确认）：**无法返回 `&'a mut [u8]`**。`text::Builder` 的
-可写视图只能给 `RefMut<'_, [u8]>`。上游的 `as_bytes_mut(self) -> &'a mut [u8]`
-在安全前提下不可能实现。
+代价（与初稿一致，已实测确认）：**无法返回 `&'a mut [u8]`**。对写视图的调用需要
+`&mut Arena`，若同时交出一个 `&'a mut [u8]`，第二处写入就无法通过借用检查。字节因此
+只能传入（`write_text_bytes` / `write_data`）。上游的
+`as_bytes_mut(self) -> &'a mut [u8]` 在安全前提下不可能实现。
 
 ### 8.3 D6 决策：Allocator trait
 

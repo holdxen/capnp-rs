@@ -10,13 +10,13 @@ mod orphan_capnp {
 
 #[test]
 fn generated_disown_adopt_moves_text_between_fields() {
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     let root = b.init_root_struct(0, 2).unwrap();
     let pair = orphan_capnp::pair::Builder { builder: root };
-    pair.set_a("moved").unwrap();
+    pair.set_a(b.arena_mut(), "moved").unwrap();
 
-    let orphan = pair.disown_a().unwrap();
-    pair.adopt_b(orphan).unwrap();
+    let orphan = pair.disown_a(b.arena_mut(), ).unwrap();
+    pair.adopt_b(b.arena_mut(), orphan).unwrap();
 
     let bytes = b.to_bytes().unwrap();
     let r = Reader::new(&bytes).unwrap();
@@ -37,22 +37,25 @@ mod orphan_full_capnp {
 fn generated_disown_adopt_moves_struct_text_and_list() {
     use capnp::wire::PrimitiveListReader;
 
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     let root = b.init_root_struct(0, 2).unwrap();
     let r = orphan_full_capnp::root::Builder { builder: root };
-    let h = r.init_a().unwrap();
+    let h = r.init_a(b.arena_mut(), ).unwrap();
 
-    h.init_struct_field().unwrap().set_name("struct-moved").unwrap();
-    h.set_text_field("text-moved").unwrap();
-    let list = h.init_list_field(3).unwrap();
+    h.init_struct_field(b.arena_mut()).unwrap().set_name(b.arena_mut(), "struct-moved").unwrap();
+    h.set_text_field(b.arena_mut(), "text-moved").unwrap();
+    let list = h.init_list_field(b.arena_mut(), 3).unwrap();
     for (i, v) in [10u32, 20, 30].iter().enumerate() {
-        h.builder.set_primitive_list_element(list, i, &v.to_le_bytes()).unwrap();
+        h.builder.set_primitive_list_element(b.arena_mut(), list, i, &v.to_le_bytes()).unwrap();
     }
 
-    let h2 = r.init_b().unwrap();
-    h2.adopt_struct_field(h.disown_struct_field().unwrap()).unwrap();
-    h2.adopt_text_field(h.disown_text_field().unwrap()).unwrap();
-    h2.adopt_list_field(h.disown_list_field().unwrap()).unwrap();
+    let h2 = r.init_b(b.arena_mut(), ).unwrap();
+    let moved = h.disown_struct_field(b.arena_mut()).unwrap();
+    h2.adopt_struct_field(b.arena_mut(), moved).unwrap();
+    let moved = h.disown_text_field(b.arena_mut()).unwrap();
+    h2.adopt_text_field(b.arena_mut(), moved).unwrap();
+    let moved = h.disown_list_field(b.arena_mut()).unwrap();
+    h2.adopt_list_field(b.arena_mut(), moved).unwrap();
 
     let bytes = b.to_bytes().unwrap();
     let reader = Reader::new(&bytes).unwrap();

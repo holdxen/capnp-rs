@@ -186,11 +186,11 @@ pub fn build(kind: MessageKind, payload_pointer_count: usize) -> Result<capnp::m
         .to_discriminant()
         .ok_or(Error::BuildFailed("unknown message kind has no encoding"))?;
 
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         // `Message` declares one data word and enough pointer slots for its variants.
         let root = builder.init_root_struct(1, payload_pointer_count)?;
-        root.set_u16(0, discriminant)?;
+        root.set_u16(builder.arena_mut(), 0, discriminant)?;
     }
     Ok(builder)
 }
@@ -238,30 +238,30 @@ pub fn payload_pointer(frame: &Frame, slot: usize) -> Result<Option<ListBody>> {
 /// # Errors
 /// Propagates build and serialization errors.
 pub fn bootstrap_return(question_id: u32, export_id: u32) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
 
         // `Return` declares 2 data words and 1 pointer.
-        let ret = root.init_struct(0, 2, 1)?;
-        ret.set_u32(0, question_id)?;
+        let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
+        ret.set_u32(builder.arena_mut(), 0, question_id)?;
         // `releaseParamCaps` defaults true and is stored inverted; a `Bootstrap` has no
         // params to release, so the logical value is true (stored bit 0).
-        ret.set_bool_field_mask(32, true, true)?;
+        ret.set_bool_field_mask(builder.arena_mut(), 32, true, true)?;
         // `results` is union discriminant 0.
-        ret.set_u16(3, 0)?;
+        ret.set_u16(builder.arena_mut(), 3, 0)?;
 
         // `Return.results` -> `Payload` (no data, 2 pointers).
-        let payload = ret.init_struct(0, 0, 2)?;
+        let payload = ret.init_struct(builder.arena_mut(), 0, 0, 2)?;
         // `content` is an AnyPointer naming a *capTable slot*, not an export. The
         // single capability this returns therefore sits at slot 0.
-        payload.set_capability(0, 0)?;
+        payload.set_capability(builder.arena_mut(), 0, 0)?;
         // `capTable` has one `CapDescriptor`: `senderHosted` names the export.
-        let table = payload.init_struct_list(1, 1, 1, 1)?;
+        let table = payload.init_struct_list(builder.arena_mut(), 1, 1, 1, 1)?;
         let descriptor = payload.get_struct_element(table, 0)?;
-        descriptor.set_u16(0, 1)?; // CapDescriptor.which = senderHosted
-        descriptor.set_u32(1, export_id)?;
+        descriptor.set_u16(builder.arena_mut(), 0, 1)?; // CapDescriptor.which = senderHosted
+        descriptor.set_u32(builder.arena_mut(), 1, export_id)?;
     }
     encode(&builder)
 }
@@ -280,25 +280,25 @@ pub fn promised_answer_call_frame(
     promise_question: u32,
     method: u16,
 ) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
 
-        let call = root.init_struct(0, 3, 3)?;
-        call.set_u32(0, question_id)?;
-        call.set_u16(2, method)?;
-        call.set_u16(3, 0)?; // sendResultsTo.caller
+        let call = root.init_struct(builder.arena_mut(), 0, 3, 3)?;
+        call.set_u32(builder.arena_mut(), 0, question_id)?;
+        call.set_u16(builder.arena_mut(), 2, method)?;
+        call.set_u16(builder.arena_mut(), 3, 0)?; // sendResultsTo.caller
 
         // `target.promisedAnswer` is discriminant 1; `PromisedAnswer` has 1 data word
         // and 1 pointer (`transform`, left null for the empty transform).
-        let target = call.init_struct(0, 1, 1)?;
-        target.set_u16(2, 1)?;
-        let promised = target.init_struct(0, 1, 1)?;
-        promised.set_u32(0, promise_question)?;
+        let target = call.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        target.set_u16(builder.arena_mut(), 2, 1)?;
+        let promised = target.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        promised.set_u32(builder.arena_mut(), 0, promise_question)?;
 
-        let payload = call.init_struct(1, 0, 2)?;
-        payload.init_list(0, capnp::wire::ElementSize::Byte, 1)?;
+        let payload = call.init_struct(builder.arena_mut(), 1, 0, 2)?;
+        payload.init_list(builder.arena_mut(), 0, capnp::wire::ElementSize::Byte, 1)?;
     }
     encode(&builder)
 }
@@ -316,31 +316,31 @@ pub fn promised_call_frame(
     transform_field: u16,
     method: u16,
 ) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
 
-        let call = root.init_struct(0, 3, 3)?;
-        call.set_u32(0, question_id)?;
-        call.set_u16(2, method)?;
-        call.set_u16(3, 0)?;
+        let call = root.init_struct(builder.arena_mut(), 0, 3, 3)?;
+        call.set_u32(builder.arena_mut(), 0, question_id)?;
+        call.set_u16(builder.arena_mut(), 2, method)?;
+        call.set_u16(builder.arena_mut(), 3, 0)?;
 
         // `target.promisedAnswer`: discriminant 1, holding a `PromisedAnswer` struct
         // in pointer slot 0. `PromisedAnswer` has 1 data word and 1 pointer.
-        let target = call.init_struct(0, 1, 1)?;
-        target.set_u16(2, 1)?;
-        let promised = target.init_struct(0, 1, 1)?;
-        promised.set_u32(0, promise_question)?;
+        let target = call.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        target.set_u16(builder.arena_mut(), 2, 1)?;
+        let promised = target.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        promised.set_u32(builder.arena_mut(), 0, promise_question)?;
         // The transform is a list of ops; `getPointerField` is discriminant 1 with a
         // u16 field index in data slot 0.
-        let ops = promised.init_struct_list(0, 1, 1, 0)?;
+        let ops = promised.init_struct_list(builder.arena_mut(), 0, 1, 1, 0)?;
         let op = promised.get_struct_element(ops, 0)?;
-        op.set_u16(0, 1)?;
-        op.set_u16(1, transform_field)?;
+        op.set_u16(builder.arena_mut(), 0, 1)?;
+        op.set_u16(builder.arena_mut(), 1, transform_field)?;
 
-        let payload = call.init_struct(1, 0, 2)?;
-        payload.init_list(0, capnp::wire::ElementSize::Byte, 1)?;
+        let payload = call.init_struct(builder.arena_mut(), 1, 0, 2)?;
+        payload.init_list(builder.arena_mut(), 0, capnp::wire::ElementSize::Byte, 1)?;
     }
     encode(&builder)
 }
@@ -361,31 +361,31 @@ pub fn call_frame(
     interface_id: u64,
     method: u16,
 ) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
 
         // `Call` declares 3 data words and 3 pointers.
-        let call = root.init_struct(0, 3, 3)?;
-        call.set_u32(0, question_id)?;
-        call.set_u64(1, interface_id)?;
-        call.set_u16(2, method)?;
+        let call = root.init_struct(builder.arena_mut(), 0, 3, 3)?;
+        call.set_u32(builder.arena_mut(), 0, question_id)?;
+        call.set_u64(builder.arena_mut(), 1, interface_id)?;
+        call.set_u16(builder.arena_mut(), 2, method)?;
         // `sendResultsTo.caller` is discriminant 0, which is the default; writing it
         // makes the intent explicit rather than relying on a zeroed word.
-        call.set_u16(3, 0)?;
+        call.set_u16(builder.arena_mut(), 3, 0)?;
 
         // `target` is pointer slot 0: `importedCap` is discriminant 0 with the export
         // id in data slot 0. `MessageTarget` is its own struct reached through that
         // pointer, so its slots are numbered from its own data section.
-        let target = call.init_struct(0, 1, 1)?;
-        target.set_u16(2, 0)?; // which = importedCap
-        target.set_u32(0, target_export)?;
+        let target = call.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        target.set_u16(builder.arena_mut(), 2, 0)?; // which = importedCap
+        target.set_u32(builder.arena_mut(), 0, target_export)?;
 
         // `params` is pointer slot 1: a `Payload` with one pointer (`content`) and
         // one (`capTable`) left null.
-        let payload = call.init_struct(1, 0, 2)?;
-        payload.init_list(0, capnp::wire::ElementSize::Byte, 1)?;
+        let payload = call.init_struct(builder.arena_mut(), 1, 0, 2)?;
+        payload.init_list(builder.arena_mut(), 0, capnp::wire::ElementSize::Byte, 1)?;
     }
     encode(&builder)
 }
@@ -407,21 +407,21 @@ pub fn call_frame_holding_results(
     interface_id: u64,
     method: u16,
 ) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
-        let call = root.init_struct(0, 3, 3)?;
-        call.set_u32(0, question_id)?;
-        call.set_u64(1, interface_id)?;
-        call.set_u16(2, method)?;
-        call.set_u16(3, 1)?; // sendResultsTo.yourself
-        let target = call.init_struct(0, 1, 1)?;
-        target.set_u16(2, 0)?; // importedCap
-        target.set_u32(0, target_export)?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+        let call = root.init_struct(builder.arena_mut(), 0, 3, 3)?;
+        call.set_u32(builder.arena_mut(), 0, question_id)?;
+        call.set_u64(builder.arena_mut(), 1, interface_id)?;
+        call.set_u16(builder.arena_mut(), 2, method)?;
+        call.set_u16(builder.arena_mut(), 3, 1)?; // sendResultsTo.yourself
+        let target = call.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        target.set_u16(builder.arena_mut(), 2, 0)?; // importedCap
+        target.set_u32(builder.arena_mut(), 0, target_export)?;
         // An empty params payload: the shape a level-0 call with no arguments carries.
-        let payload = call.init_struct(1, 0, 2)?;
-        let _ = payload.init_struct_list(1, 0, 1, 1)?;
+        let payload = call.init_struct(builder.arena_mut(), 1, 0, 2)?;
+        let _ = payload.init_struct_list(builder.arena_mut(), 1, 0, 1, 1)?;
     }
     encode(&builder)
 }
@@ -437,13 +437,13 @@ pub fn call_frame_holding_results(
 /// # Errors
 /// Propagates build and serialization errors.
 pub fn results_sent_elsewhere_return(question_id: u32) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
-        let ret = root.init_struct(0, 2, 1)?;
-        ret.set_u32(0, question_id)?;
-        ret.set_u16(3, 3)?; // which = resultsSentElsewhere
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
+        ret.set_u32(builder.arena_mut(), 0, question_id)?;
+        ret.set_u16(builder.arena_mut(), 3, 3)?; // which = resultsSentElsewhere
     }
     encode(&builder)
 }
@@ -457,14 +457,14 @@ pub fn results_sent_elsewhere_return(question_id: u32) -> Result<Arc<Vec<u8>>> {
 /// # Errors
 /// Propagates build and serialization errors.
 pub fn take_from_other_question_return(question_id: u32, other: u32) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
-        let ret = root.init_struct(0, 2, 1)?;
-        ret.set_u32(0, question_id)?;
-        ret.set_u16(3, 4)?; // which = takeFromOtherQuestion
-        ret.set_u32(2, other)?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
+        ret.set_u32(builder.arena_mut(), 0, question_id)?;
+        ret.set_u16(builder.arena_mut(), 3, 4)?; // which = takeFromOtherQuestion
+        ret.set_u32(builder.arena_mut(), 2, other)?;
     }
     encode(&builder)
 }
@@ -556,36 +556,36 @@ pub fn call_with_cap_table_at(
         }
     }
 
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
 
-        let call = root.init_struct(0, 3, 3)?;
-        call.set_u32(0, question_id)?;
+        let call = root.init_struct(builder.arena_mut(), 0, 3, 3)?;
+        call.set_u32(builder.arena_mut(), 0, question_id)?;
         // `interfaceId` is data slot 1 as a u64. Leaving it zero makes a reference
         // implementation answer "requested interface not implemented", which is how a
         // missing field shows up when the peer validates it.
-        call.set_u64(1, interface_id)?;
-        call.set_u16(2, method)?;
-        call.set_u16(3, 0)?; // sendResultsTo.caller
+        call.set_u64(builder.arena_mut(), 1, interface_id)?;
+        call.set_u16(builder.arena_mut(), 2, method)?;
+        call.set_u16(builder.arena_mut(), 3, 0)?; // sendResultsTo.caller
 
-        let target = call.init_struct(0, 1, 1)?;
-        target.set_u16(2, 0)?; // importedCap
-        target.set_u32(0, target_export)?;
+        let target = call.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        target.set_u16(builder.arena_mut(), 2, 0)?; // importedCap
+        target.set_u32(builder.arena_mut(), 0, target_export)?;
 
         // `params` -> `Payload`; the content slot takes the params message's root object
         // so the callee's `root()` is its parameter struct, with no wrapper level.
-        let payload = call.init_struct(1, 0, 2)?;
+        let payload = call.init_struct(builder.arena_mut(), 1, 0, 2)?;
         let mut budget = capnp::message::Budget::default_limits();
         let (seg, word) = content_root.unwrap_or((0, 0));
-        capnp::message::copy::copy_pointer_at(&payload, 0, &src, seg, word, &mut budget)?;
+        capnp::message::copy::copy_pointer_at(&payload, builder.arena_mut(), 0, &src, seg, word, &mut budget)?;
         // `capTable` is a `List(CapDescriptor)`, and the reference implementation reads
         // it as one unconditionally, so an empty table is still a real empty list.
-        let table = payload.init_struct_list(1, cap_table.len(), 1, 1)?;
+        let table = payload.init_struct_list(builder.arena_mut(), 1, cap_table.len(), 1, 1)?;
         for (index, descriptor) in cap_table.iter().enumerate() {
             let element = payload.get_struct_element(table, index)?;
-            write_cap_descriptor(&element, *descriptor)?;
+            write_cap_descriptor(&element, builder.arena_mut(), *descriptor)?;
         }
     }
     encode(&builder)
@@ -680,23 +680,24 @@ fn read_cap_descriptor(
 ///
 /// # Errors
 /// Propagates [`capnp::error::Error::OutOfBounds`] if the element is too small.
-fn write_cap_descriptor(
-    element: &capnp::message::StructBuilder<'_>,
+fn write_cap_descriptor<A: capnp::message::Allocator>(
+    element: &capnp::message::StructBuilder,
+    arena: &mut capnp::message::Arena<A>,
     descriptor: CapDescriptor,
 ) -> Result<()> {
     match descriptor {
-        CapDescriptor::None => element.set_u16(0, 0)?,
+        CapDescriptor::None => element.set_u16(arena, 0, 0)?,
         CapDescriptor::SenderHosted(id) => {
-            element.set_u16(0, 1)?;
-            element.set_u32(1, id)?;
+            element.set_u16(arena, 0, 1)?;
+            element.set_u32(arena, 1, id)?;
         }
         CapDescriptor::SenderPromise(id) => {
-            element.set_u16(0, 2)?;
-            element.set_u32(1, id)?;
+            element.set_u16(arena, 0, 2)?;
+            element.set_u32(arena, 1, id)?;
         }
         CapDescriptor::ReceiverHosted(id) => {
-            element.set_u16(0, 3)?;
-            element.set_u32(1, id)?;
+            element.set_u16(arena, 0, 3)?;
+            element.set_u32(arena, 1, id)?;
         }
     }
     Ok(())
@@ -716,32 +717,32 @@ pub fn hello_call_frame(
     interface_id: u64,
     name: &str,
 ) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
 
-        let call = root.init_struct(0, 3, 3)?;
-        call.set_u32(0, question_id)?;
+        let call = root.init_struct(builder.arena_mut(), 0, 3, 3)?;
+        call.set_u32(builder.arena_mut(), 0, question_id)?;
         // `interfaceId` is data slot 1 as a u64. Leaving it zero makes a reference
         // implementation answer "requested interface not implemented", which is exactly
         // how a missing field shows up when the peer validates it.
-        call.set_u64(1, interface_id)?;
-        call.set_u16(2, 0)?; // methodId 0 is sayHello
-        call.set_u16(3, 0)?; // sendResultsTo.caller
+        call.set_u64(builder.arena_mut(), 1, interface_id)?;
+        call.set_u16(builder.arena_mut(), 2, 0)?; // methodId 0 is sayHello
+        call.set_u16(builder.arena_mut(), 3, 0)?; // sendResultsTo.caller
 
-        let target = call.init_struct(0, 1, 1)?;
-        target.set_u16(2, 0)?; // importedCap
-        target.set_u32(0, target_export)?;
+        let target = call.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        target.set_u16(builder.arena_mut(), 2, 0)?; // importedCap
+        target.set_u32(builder.arena_mut(), 0, target_export)?;
 
         // `params` -> `Payload` -> `content` is `sayHello`'s parameter struct: one
         // pointer slot holding the `request` group, whose slot 0 is the name.
-        let payload = call.init_struct(1, 0, 2)?;
-        let content = payload.init_struct(0, 0, 1)?;
-        let request = content.init_struct(0, 0, 1)?;
-        request.set_text(0, name)?;
+        let payload = call.init_struct(builder.arena_mut(), 1, 0, 2)?;
+        let content = payload.init_struct(builder.arena_mut(), 0, 0, 1)?;
+        let request = content.init_struct(builder.arena_mut(), 0, 0, 1)?;
+        request.set_text(builder.arena_mut(), 0, name)?;
         // `capTable` is a `List(CapDescriptor)`; empty because the params hold none.
-        let _ = payload.init_struct_list(1, 0, 1, 1)?;
+        let _ = payload.init_struct_list(builder.arena_mut(), 1, 0, 1, 1)?;
     }
     encode(&builder)
 }
@@ -800,21 +801,21 @@ pub fn exception_return_typed(
     reason: &str,
     recurring: bool,
 ) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
-        let ret = root.init_struct(0, 2, 1)?;
-        ret.set_u32(0, question_id)?;
-        ret.set_bool_field_mask(32, true, true)?; // releaseParamCaps (default true)
-        ret.set_u16(3, 1)?; // Return.which = exception
-        let exception = ret.init_struct(0, 1, 3)?;
-        exception.set_text(0, reason)?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
+        ret.set_u32(builder.arena_mut(), 0, question_id)?;
+        ret.set_bool_field_mask(builder.arena_mut(), 32, true, true)?; // releaseParamCaps (default true)
+        ret.set_u16(builder.arena_mut(), 3, 1)?; // Return.which = exception
+        let exception = ret.init_struct(builder.arena_mut(), 0, 1, 3)?;
+        exception.set_text(builder.arena_mut(), 0, reason)?;
         // `Exception.type` occupies u16 slot 2 (the compiler packs `reason`'s pointer
         // and the data fields around it); `failed` is 0, `overloaded` 1.
         // `failed` (0) is the recurring type; anything else is transient, and 1
         // (`overloaded`) is the one that most often clears on its own.
-        exception.set_u16(2, u16::from(!recurring))?;
+        exception.set_u16(builder.arena_mut(), 2, u16::from(!recurring))?;
     }
     encode(&builder)
 }
@@ -845,19 +846,19 @@ pub fn exception_return_with_release(
     reason: &str,
     release_param_caps: bool,
 ) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
 
-        let ret = root.init_struct(0, 2, 1)?;
-        ret.set_u32(0, question_id)?;
-        ret.set_bool_field_mask(32, release_param_caps, true)?; // releaseParamCaps
-        ret.set_u16(3, 1)?; // Return.which = exception
+        let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
+        ret.set_u32(builder.arena_mut(), 0, question_id)?;
+        ret.set_bool_field_mask(builder.arena_mut(), 32, release_param_caps, true)?; // releaseParamCaps
+        ret.set_u16(builder.arena_mut(), 3, 1)?; // Return.which = exception
 
         // `Exception` declares 1 data word and 3 pointers; `reason` is pointer 0.
-        let exception = ret.init_struct(0, 1, 3)?;
-        exception.set_text(0, reason)?;
+        let exception = ret.init_struct(builder.arena_mut(), 0, 1, 3)?;
+        exception.set_text(builder.arena_mut(), 0, reason)?;
     }
     encode(&builder)
 }
@@ -873,16 +874,16 @@ pub fn exception_return_with_release(
 /// # Errors
 /// Propagates build and serialization errors.
 pub fn resolve_to_export(promise_id: u32, export_id: u32) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Resolve.to_discriminant().unwrap_or(5))?;
-        let resolve = root.init_struct(0, 1, 1)?;
-        resolve.set_u32(0, promise_id)?;
-        resolve.set_u16(2, 0)?; // cap
-        let cap = resolve.init_struct(0, 1, 1)?;
-        cap.set_u16(0, 1)?; // senderHosted
-        cap.set_u32(1, export_id)?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Resolve.to_discriminant().unwrap_or(5))?;
+        let resolve = root.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        resolve.set_u32(builder.arena_mut(), 0, promise_id)?;
+        resolve.set_u16(builder.arena_mut(), 2, 0)?; // cap
+        let cap = resolve.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        cap.set_u16(builder.arena_mut(), 0, 1)?; // senderHosted
+        cap.set_u32(builder.arena_mut(), 1, export_id)?;
     }
     encode(&builder)
 }
@@ -901,26 +902,26 @@ pub fn resolve_to_promised_answer(
     question_id: u32,
     transform: &[u16],
 ) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Resolve.to_discriminant().unwrap_or(5))?;
-        let resolve = root.init_struct(0, 1, 1)?;
-        resolve.set_u32(0, promise_id)?;
-        resolve.set_u16(2, 0)?; // cap
-        let cap = resolve.init_struct(0, 1, 1)?;
-        cap.set_u16(0, 4)?; // receiverAnswer
-        let answer = cap.init_struct(0, 1, 1)?;
-        answer.set_u32(0, question_id)?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Resolve.to_discriminant().unwrap_or(5))?;
+        let resolve = root.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        resolve.set_u32(builder.arena_mut(), 0, promise_id)?;
+        resolve.set_u16(builder.arena_mut(), 2, 0)?; // cap
+        let cap = resolve.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        cap.set_u16(builder.arena_mut(), 0, 4)?; // receiverAnswer
+        let answer = cap.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        answer.set_u32(builder.arena_mut(), 0, question_id)?;
         if !transform.is_empty() {
             // `PromisedAnswer` declares one data word and one pointer: `transform`
             // occupies the only pointer slot.
-            let ops = answer.init_struct_list(0, transform.len(), 1, 0)?;
+            let ops = answer.init_struct_list(builder.arena_mut(), 0, transform.len(), 1, 0)?;
             for (index, &field) in transform.iter().enumerate() {
                 let op = answer.get_struct_element(ops, index)?;
                 // `Op.which` = getPointerField, discriminant 0.
-                op.set_u16(0, 0)?;
-                op.set_u16(1, field)?;
+                op.set_u16(builder.arena_mut(), 0, 0)?;
+                op.set_u16(builder.arena_mut(), 1, field)?;
             }
         }
     }
@@ -932,15 +933,15 @@ pub fn resolve_to_promised_answer(
 /// # Errors
 /// Propagates build and serialization errors.
 pub fn resolve_to_exception(promise_id: u32, reason: &str) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Resolve.to_discriminant().unwrap_or(5))?;
-        let resolve = root.init_struct(0, 1, 1)?;
-        resolve.set_u32(0, promise_id)?;
-        resolve.set_u16(2, 1)?; // exception
-        let exception = resolve.init_struct(0, 1, 3)?;
-        exception.set_text(0, reason)?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Resolve.to_discriminant().unwrap_or(5))?;
+        let resolve = root.init_struct(builder.arena_mut(), 0, 1, 1)?;
+        resolve.set_u32(builder.arena_mut(), 0, promise_id)?;
+        resolve.set_u16(builder.arena_mut(), 2, 1)?; // exception
+        let exception = resolve.init_struct(builder.arena_mut(), 0, 1, 3)?;
+        exception.set_text(builder.arena_mut(), 0, reason)?;
     }
     encode(&builder)
 }
@@ -965,17 +966,17 @@ pub fn finish_frame(question_id: u32) -> Result<Arc<Vec<u8>>> {
 /// # Errors
 /// Propagates build and serialization errors.
 pub fn finish_with(question_id: u32, release_result_caps: bool) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Finish.to_discriminant().unwrap_or(4))?;
-        let finish = root.init_struct(0, 1, 0)?;
-        finish.set_u32(0, question_id)?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Finish.to_discriminant().unwrap_or(4))?;
+        let finish = root.init_struct(builder.arena_mut(), 0, 1, 0)?;
+        finish.set_u32(builder.arena_mut(), 0, question_id)?;
         // `releaseResultCaps` **defaults to true**, and Cap'n Proto stores
         // `value XOR default`. Writing the logical value directly inverts it: `false`
         // stores 0, which decodes as `0 XOR true = true`, so a caller asking to keep
         // its capabilities would tell the peer to release them.
-        finish.set_bool_field_mask(32, release_result_caps, true)?;
+        finish.set_bool_field_mask(builder.arena_mut(), 32, release_result_caps, true)?;
     }
     encode(&builder)
 }
@@ -985,13 +986,13 @@ pub fn finish_with(question_id: u32, release_result_caps: bool) -> Result<Arc<Ve
 /// # Errors
 /// Propagates build and serialization errors.
 pub fn release_frame(id: u32, count: u32) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Release.to_discriminant().unwrap_or(6))?;
-        let release = root.init_struct(0, 1, 0)?;
-        release.set_u32(0, id)?;
-        release.set_u32(1, count)?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Release.to_discriminant().unwrap_or(6))?;
+        let release = root.init_struct(builder.arena_mut(), 0, 1, 0)?;
+        release.set_u32(builder.arena_mut(), 0, id)?;
+        release.set_u32(builder.arena_mut(), 1, count)?;
     }
     encode(&builder)
 }
@@ -1012,27 +1013,27 @@ fn disembargo_frame(
     context: u16,
     embargo_id: u32,
 ) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Disembargo.to_discriminant().unwrap_or(13))?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Disembargo.to_discriminant().unwrap_or(13))?;
 
         // `Disembargo` declares 1 data word and 2 pointers: `target` and `context`.
-        let disembargo = root.init_struct(0, 1, 2)?;
-        disembargo.set_u32(0, embargo_id)?;
-        disembargo.set_u16(2, context)?;
+        let disembargo = root.init_struct(builder.arena_mut(), 0, 1, 2)?;
+        disembargo.set_u32(builder.arena_mut(), 0, embargo_id)?;
+        disembargo.set_u16(builder.arena_mut(), 2, context)?;
 
         // `target` -> `MessageTarget`, which is itself a 1-data-word, 1-pointer struct.
-        let target = disembargo.init_struct(0, 1, 1)?;
+        let target = disembargo.init_struct(builder.arena_mut(), 0, 1, 1)?;
         match (target_question, target_import) {
             (Some(question), _) => {
-                target.set_u16(2, 1)?; // promisedAnswer
-                let promised = target.init_struct(0, 1, 1)?;
-                promised.set_u32(0, question)?;
+                target.set_u16(builder.arena_mut(), 2, 1)?; // promisedAnswer
+                let promised = target.init_struct(builder.arena_mut(), 0, 1, 1)?;
+                promised.set_u32(builder.arena_mut(), 0, question)?;
             }
             (None, Some(export)) => {
-                target.set_u16(2, 0)?; // importedCap
-                target.set_u32(0, export)?;
+                target.set_u16(builder.arena_mut(), 2, 0)?; // importedCap
+                target.set_u32(builder.arena_mut(), 0, export)?;
             }
             (None, None) => {
                 return Err(Error::BuildFailed("a disembargo needs a target"));
@@ -1083,12 +1084,12 @@ pub fn disembargo_reply(
 /// # Errors
 /// Propagates build and serialization errors.
 pub fn abort_frame(reason: &str) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Abort.to_discriminant().unwrap_or(1))?;
-        let exception = root.init_struct(0, 1, 3)?;
-        exception.set_text(0, reason)?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Abort.to_discriminant().unwrap_or(1))?;
+        let exception = root.init_struct(builder.arena_mut(), 0, 1, 3)?;
+        exception.set_text(builder.arena_mut(), 0, reason)?;
     }
     encode(&builder)
 }
@@ -1104,16 +1105,16 @@ pub fn abort_frame(reason: &str) -> Result<Arc<Vec<u8>>> {
 /// - [`Error::LimitExceeded`] when the copy exceeds the traversal budget.
 pub fn unimplemented_frame(original: &[u8]) -> Result<Arc<Vec<u8>>> {
     let src = capnp::message::Reader::new(original)?;
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Unimplemented.to_discriminant().unwrap_or(0))?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Unimplemented.to_discriminant().unwrap_or(0))?;
         // `Message.unimplemented` is itself a `Message`, so it takes a struct with
         // one data word and at least one pointer slot. The original is copied into
         // slot 0, where its own `which` will be read.
-        let inner = root.init_struct(0, 1, 1)?;
+        let inner = root.init_struct(builder.arena_mut(), 0, 1, 1)?;
         let mut budget = capnp::message::Budget::default_limits();
-        capnp::message::copy::copy_root(&inner, 0, &src, &mut budget)?;
+        capnp::message::copy::copy_root(&inner, builder.arena_mut(), 0, &src, &mut budget)?;
     }
     encode(&builder)
 }
@@ -1154,27 +1155,27 @@ fn encode_return_with_release_flag(
     value: u32,
     release_param_caps: bool,
 ) -> Result<Arc<Vec<u8>>> {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
-        let ret = root.init_struct(0, 2, 1)?;
-        ret.set_u32(0, question_id)?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
+        ret.set_u32(builder.arena_mut(), 0, question_id)?;
         // The field defaults to true and is stored inverted, so writing `true` sets a
         // zero bit; the mask makes that explicit rather than accidental. Writing
         // `false` sets the bit, which is what tells the peer to keep the exports.
-        ret.set_bool_field_mask(32, release_param_caps, true)?;
-        ret.set_u16(3, 0)?; // results
-        let payload = ret.init_struct(0, 0, 2)?;
+        ret.set_bool_field_mask(builder.arena_mut(), 32, release_param_caps, true)?;
+        ret.set_u16(builder.arena_mut(), 3, 0)?; // results
+        let payload = ret.init_struct(builder.arena_mut(), 0, 0, 2)?;
         // The value is built in its own message first, because the payload's content is
         // a copy of another message's root rather than a field written in place.
-        let inner = capnp::message::Builder::new_default();
+        let mut inner = capnp::message::Builder::new_default();
         let value_root = inner.init_root_struct(1, 0)?;
-        value_root.set_u32(0, value)?;
+        value_root.set_u32(inner.arena_mut(), 0, value)?;
         let inner_bytes = inner.to_bytes()?;
         let src = capnp::message::Reader::new(&inner_bytes)?;
-        capnp::message::copy::copy_root(&payload, 0, &src, &mut Budget::default_limits())?;
-        let _ = payload.init_struct_list(1, 0, 1, 1)?;
+        capnp::message::copy::copy_root(&payload, builder.arena_mut(), 0, &src, &mut Budget::default_limits())?;
+        let _ = payload.init_struct_list(builder.arena_mut(), 1, 0, 1, 1)?;
     }
     encode(&builder)
 }
@@ -1252,20 +1253,20 @@ pub fn results_return_with_release(
         }
     }
 
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
 
-        let ret = root.init_struct(0, 2, 1)?;
-        ret.set_u32(0, question_id)?;
-        ret.set_bool_field_mask(32, release_param_caps, true)?; // releaseParamCaps
-        ret.set_u16(3, 0)?; // Return.which = results
+        let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
+        ret.set_u32(builder.arena_mut(), 0, question_id)?;
+        ret.set_bool_field_mask(builder.arena_mut(), 32, release_param_caps, true)?; // releaseParamCaps
+        ret.set_u16(builder.arena_mut(), 3, 0)?; // Return.which = results
 
         // `Payload` declares no data words and two pointers: `content` and `capTable`.
-        let payload = ret.init_struct(0, 0, 2)?;
+        let payload = ret.init_struct(builder.arena_mut(), 0, 0, 2)?;
         let mut budget = capnp::message::Budget::default_limits();
-        capnp::message::copy::copy_root(&payload, 0, &src, &mut budget)?;
+        capnp::message::copy::copy_root(&payload, builder.arena_mut(), 0, &src, &mut budget)?;
 
         // `capTable` is a `List(CapDescriptor)`, and the reference implementation reads
         // it as one unconditionally: a null pointer there is "expected a list pointer",
@@ -1273,11 +1274,11 @@ pub fn results_return_with_release(
         //
         // `CapDescriptor` has 1 data word and 1 pointer; `senderHosted` is discriminant
         // 1 with the export id in data slot 1.
-        let table = payload.init_struct_list(1, exports.len(), 1, 1)?;
+        let table = payload.init_struct_list(builder.arena_mut(), 1, exports.len(), 1, 1)?;
         for (index, &export) in exports.iter().enumerate() {
             let descriptor = payload.get_struct_element(table, index)?;
-            descriptor.set_u16(0, 1)?;
-            descriptor.set_u32(1, export)?;
+            descriptor.set_u16(builder.arena_mut(), 0, 1)?;
+            descriptor.set_u32(builder.arena_mut(), 1, export)?;
         }
     }
     encode(&builder)
@@ -1461,9 +1462,9 @@ mod tests {
     fn results_return_rejects_an_undescribed_capability() {
         // Content names capability index 1, but only one export is supplied, so slot
         // 1 has nothing to resolve to.
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(0, 2).unwrap();
-        root.set_capability(1, 1).unwrap();
+        root.set_capability(builder.arena_mut(), 1, 1).unwrap();
         let results = builder.to_bytes().unwrap();
 
         let error = results_return(1, &results, &[7]).unwrap_err();
@@ -1479,9 +1480,9 @@ mod tests {
     /// reports "expected a list pointer" for a null.
     #[test]
     fn results_return_without_capabilities_has_an_empty_table() {
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, 0).unwrap();
-        root.set_u32(0, 42).unwrap();
+        root.set_u32(builder.arena_mut(), 0, 42).unwrap();
         let results = builder.to_bytes().unwrap();
 
         let bytes = results_return(2, &results, &[]).unwrap();
@@ -1507,9 +1508,9 @@ mod tests {
     /// calls — the exact failure §11.6.38 records.
     #[test]
     fn results_return_can_keep_or_release_its_params() {
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, 0).unwrap();
-        root.set_u32(0, 42).unwrap();
+        root.set_u32(builder.arena_mut(), 0, 42).unwrap();
         let results = builder.to_bytes().unwrap();
 
         for release in [true, false] {
@@ -1552,9 +1553,9 @@ mod tests {
     /// export, so the peer can resolve the content's index.
     #[test]
     fn results_return_describes_capabilities() {
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
-        root.set_capability(0, 0).unwrap();
+        root.set_capability(builder.arena_mut(), 0, 0).unwrap();
         let results = builder.to_bytes().unwrap();
 
         let bytes = results_return(3, &results, &[5]).unwrap();

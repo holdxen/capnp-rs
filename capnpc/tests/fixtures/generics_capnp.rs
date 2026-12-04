@@ -22,20 +22,20 @@ pub mod item {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `name` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_name(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_name(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -109,20 +109,20 @@ pub mod r#box {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `label` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_label(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_label(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(1, value)
+            self.builder.set_text(arena, 1, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -182,20 +182,20 @@ pub mod r#box {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Initializes `value`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_value(&self) -> ::capnp::error::Result<super::super::item::Builder<'a>> {
+        pub fn init_value(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::super::item::Builder> {
 
-            let inner = self.builder.init_struct(0, 0, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 0, 1)?;
             Ok(super::super::item::Builder { builder: inner })
         }
         /// Returns a mutable view of `value`, upgrading it in place when it was written with an older, smaller schema.
@@ -203,8 +203,8 @@ pub mod r#box {
         /// # Errors
         /// [`::capnp::error::Error::NotAStruct`] when the field holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
         #[inline]
-        pub fn get_value(&self) -> ::capnp::error::Result<super::super::item::Builder<'a>> {
-            let inner = self.builder.get_struct_at(0, 0, 1)?;
+        pub fn get_value(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::super::item::Builder> {
+            let inner = self.builder.get_struct_at(arena, 0, 0, 1)?;
             Ok(super::super::item::Builder { builder: inner })
         }
         /// Sets `label` from UTF-8 text.
@@ -212,9 +212,9 @@ pub mod r#box {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_label(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_label(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(1, value)
+            self.builder.set_text(arena, 1, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -274,29 +274,29 @@ pub mod r#box {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `value` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_value(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_value(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
         /// Sets `label` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_label(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_label(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(1, value)
+            self.builder.set_text(arena, 1, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -351,53 +351,53 @@ pub mod r#box {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Reads `value` as a struct of the given shape, upgrading it in place when the existing object is smaller.
         ///
         /// # Errors
         /// [`::capnp::error::Error::NotAStruct`] when the slot holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
         #[inline]
-        pub fn get_value_as_struct(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder<'a>> {
+        pub fn get_value_as_struct(&self, arena: &mut ::capnp::message::Arena, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder> {
 
-            self.builder.get_struct_at(0, data_words, pointer_count)
+            self.builder.get_struct_at(arena, 0, data_words, pointer_count)
         }
         /// Initializes `value` as a struct of the given shape, overwriting any previous value.
         #[inline]
-        pub fn init_value_as_struct(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder<'a>> {
+        pub fn init_value_as_struct(&self, arena: &mut ::capnp::message::Arena, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder> {
 
-            self.builder.init_struct(0, data_words, pointer_count)
+            self.builder.init_struct(arena, 0, data_words, pointer_count)
         }
         /// Reads `value` as a primitive list, widening elements in place when the target is wider.
         #[inline]
-        pub fn get_value_as_list(&self, element_size: ::capnp::wire::ElementSize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
+        pub fn get_value_as_list(&self, arena: &mut ::capnp::message::Arena, element_size: ::capnp::wire::ElementSize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
 
-            self.builder.get_list_as(0, element_size)
+            self.builder.get_list_as(arena, 0, element_size)
         }
         /// Initializes `value` as a primitive list of `count` elements.
         #[inline]
-        pub fn init_value_as_list(&self, element_size: ::capnp::wire::ElementSize, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
+        pub fn init_value_as_list(&self, arena: &mut ::capnp::message::Arena, element_size: ::capnp::wire::ElementSize, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
 
-            self.builder.init_list(0, element_size, count)
+            self.builder.init_list(arena, 0, element_size, count)
         }
         /// Reads `value` as a struct list, upgrading a primitive or pointer list in place.
         #[inline]
-        pub fn get_value_as_struct_list(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
+        pub fn get_value_as_struct_list(&self, arena: &mut ::capnp::message::Arena, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
 
-            self.builder.get_as_struct_list(0, data_words, pointer_count)
+            self.builder.get_as_struct_list(arena, 0, data_words, pointer_count)
         }
         /// Sets `label` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_label(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_label(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(1, value)
+            self.builder.set_text(arena, 1, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -497,20 +497,20 @@ pub mod use_box {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Initializes `itemBox`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_item_box(&self) -> ::capnp::error::Result<super::r#box::r#box_item::Builder<'a>> {
+        pub fn init_item_box(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::r#box::r#box_item::Builder> {
 
-            let inner = self.builder.init_struct(0, 0, 2)?;
+            let inner = self.builder.init_struct(arena, 0, 0, 2)?;
             Ok(super::r#box::r#box_item::Builder { builder: inner })
         }
         /// Returns a mutable view of `itemBox`, upgrading it in place when it was written with an older, smaller schema.
@@ -518,8 +518,8 @@ pub mod use_box {
         /// # Errors
         /// [`::capnp::error::Error::NotAStruct`] when the field holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
         #[inline]
-        pub fn get_item_box(&self) -> ::capnp::error::Result<super::r#box::r#box_item::Builder<'a>> {
-            let inner = self.builder.get_struct_at(0, 0, 2)?;
+        pub fn get_item_box(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::r#box::r#box_item::Builder> {
+            let inner = self.builder.get_struct_at(arena, 0, 0, 2)?;
             Ok(super::r#box::r#box_item::Builder { builder: inner })
         }
         /// Initializes `textBox`, overwriting any previous value.
@@ -527,9 +527,9 @@ pub mod use_box {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_text_box(&self) -> ::capnp::error::Result<super::r#box::r#box_text::Builder<'a>> {
+        pub fn init_text_box(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::r#box::r#box_text::Builder> {
 
-            let inner = self.builder.init_struct(1, 0, 2)?;
+            let inner = self.builder.init_struct(arena, 1, 0, 2)?;
             Ok(super::r#box::r#box_text::Builder { builder: inner })
         }
         /// Returns a mutable view of `textBox`, upgrading it in place when it was written with an older, smaller schema.
@@ -537,8 +537,8 @@ pub mod use_box {
         /// # Errors
         /// [`::capnp::error::Error::NotAStruct`] when the field holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
         #[inline]
-        pub fn get_text_box(&self) -> ::capnp::error::Result<super::r#box::r#box_text::Builder<'a>> {
-            let inner = self.builder.get_struct_at(1, 0, 2)?;
+        pub fn get_text_box(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::r#box::r#box_text::Builder> {
+            let inner = self.builder.get_struct_at(arena, 1, 0, 2)?;
             Ok(super::r#box::r#box_text::Builder { builder: inner })
         }
         /// Initializes `anyBox`, overwriting any previous value.
@@ -546,9 +546,9 @@ pub mod use_box {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_any_box(&self) -> ::capnp::error::Result<super::r#box::r#box_any::Builder<'a>> {
+        pub fn init_any_box(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::r#box::r#box_any::Builder> {
 
-            let inner = self.builder.init_struct(2, 0, 2)?;
+            let inner = self.builder.init_struct(arena, 2, 0, 2)?;
             Ok(super::r#box::r#box_any::Builder { builder: inner })
         }
         /// Returns a mutable view of `anyBox`, upgrading it in place when it was written with an older, smaller schema.
@@ -556,8 +556,8 @@ pub mod use_box {
         /// # Errors
         /// [`::capnp::error::Error::NotAStruct`] when the field holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
         #[inline]
-        pub fn get_any_box(&self) -> ::capnp::error::Result<super::r#box::r#box_any::Builder<'a>> {
-            let inner = self.builder.get_struct_at(2, 0, 2)?;
+        pub fn get_any_box(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::r#box::r#box_any::Builder> {
+            let inner = self.builder.get_struct_at(arena, 2, 0, 2)?;
             Ok(super::r#box::r#box_any::Builder { builder: inner })
         }
     }

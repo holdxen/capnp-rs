@@ -24,17 +24,17 @@ fn read(bytes: &[u8]) -> (Reader<'_>, Budget) {
 fn a_text_field_past_the_segment_limit_becomes_a_far_pointer() {
     // Root: 1 data word + 2 pointers = the root word plus 4 body words, exactly the
     // limit. Any child therefore starts a new segment.
-    let builder = Builder::new_default_with_segment_limit(4);
+    let mut builder = Builder::new_default_with_segment_limit(4);
     let root = builder.init_root_struct(1, 2).unwrap();
-    root.set_u32(0, 7).unwrap();
-    root.set_text(0, "hello").unwrap();
+    root.set_u32(builder.arena_mut(), 0, 7).unwrap();
+    root.set_text(builder.arena_mut(), 0, "hello").unwrap();
 
     assert_eq!(
         builder.segment_count(),
         2,
         "the text starts a second segment"
     );
-    let slot = builder.arena().read_word(0, slot_word(1, 0)).unwrap();
+    let slot = builder.arena_mut().read_word(0, slot_word(1, 0)).unwrap();
     assert_eq!(slot & 3, 2, "slot is a far pointer: {slot:#x}");
     assert_eq!(slot >> 32, 1, "the far pointer names segment 1");
 
@@ -48,25 +48,25 @@ fn a_text_field_past_the_segment_limit_becomes_a_far_pointer() {
 
 #[test]
 fn nested_structs_and_pointer_lists_span_segments() {
-    let builder = Builder::new_default_with_segment_limit(6);
+    let mut builder = Builder::new_default_with_segment_limit(6);
     let root = builder.init_root_struct(0, 3).unwrap();
 
     // A child struct with one data word and one pointer, itself pointing at text.
-    let child = root.init_struct(0, 1, 1).unwrap();
-    child.set_u32(0, 42).unwrap();
-    child.set_text(0, "nested").unwrap();
+    let child = root.init_struct(builder.arena_mut(), 0, 1, 1).unwrap();
+    child.set_u32(builder.arena_mut(), 0, 42).unwrap();
+    child.set_text(builder.arena_mut(), 0, "nested").unwrap();
 
     // A pointer list whose elements are text and data, written through the list's own
     // segment rather than through this handle's.
-    let list = root.init_list(1, ElementSize::Pointer, 2).unwrap();
-    root.set_pointer_list_text(list, 0, "a").unwrap();
-    root.set_pointer_list_data(list, 1, b"xyz").unwrap();
+    let list = root.init_list(builder.arena_mut(), 1, ElementSize::Pointer, 2).unwrap();
+    root.set_pointer_list_text(builder.arena_mut(), list, 0, "a").unwrap();
+    root.set_pointer_list_data(builder.arena_mut(), list, 1, b"xyz").unwrap();
 
     // An inline-composite list of three one-word structs.
-    let list = root.init_struct_list(2, 3, 1, 0).unwrap();
+    let list = root.init_struct_list(builder.arena_mut(), 2, 3, 1, 0).unwrap();
     for index in 0..3u32 {
         let element = root.get_struct_element(list, index as usize).unwrap();
-        element.set_u32(0, index + 10).unwrap();
+        element.set_u32(builder.arena_mut(), 0, index + 10).unwrap();
     }
 
     assert!(
@@ -112,22 +112,22 @@ fn nested_structs_and_pointer_lists_span_segments() {
 #[test]
 fn an_orphan_in_another_segment_is_adopted_with_a_far_pointer() {
     // The root fills segment 0 exactly, so the orphanage starts segment 1.
-    let builder = Builder::new_default_with_segment_limit(2);
+    let mut builder = Builder::new_default_with_segment_limit(2);
     let root = builder.init_root_struct(0, 1).unwrap();
 
-    let orphanage = Orphanage::new(builder.arena(), 0);
-    let orphan = orphanage.new_orphan_struct(1, 0).unwrap();
-    orphan.get_struct().unwrap().set_u32(0, 99).unwrap();
-    root.adopt(0, orphan).unwrap();
+    let orphanage = Orphanage::new(0);
+    let orphan = orphanage.new_orphan_struct(builder.arena_mut(), 1, 0).unwrap();
+    orphan.get_struct().unwrap().set_u32(builder.arena_mut(), 0, 99).unwrap();
+    root.adopt(builder.arena_mut(), 0, orphan).unwrap();
 
     assert_eq!(builder.segment_count(), 2, "the orphan lives in segment 1");
-    let slot = builder.arena().read_word(0, slot_word(0, 0)).unwrap();
+    let slot = builder.arena_mut().read_word(0, slot_word(0, 0)).unwrap();
     assert_eq!(slot & 3, 2, "adopting across segments writes a far pointer");
 
     // Disowning resolves the far pointer to the real body, and adopting it back into
     // another slot keeps it where it is.
-    let orphan = root.disown(0).unwrap();
-    root.adopt(0, orphan).unwrap();
+    let orphan = root.disown(builder.arena_mut(), 0).unwrap();
+    root.adopt(builder.arena_mut(), 0, orphan).unwrap();
 
     let bytes = builder.to_bytes().unwrap();
     let (reader, mut budget) = read(&bytes);
@@ -137,10 +137,10 @@ fn an_orphan_in_another_segment_is_adopted_with_a_far_pointer() {
 
 #[test]
 fn the_segment_table_matches_the_written_message() {
-    let builder = Builder::new_default_with_segment_limit(2);
+    let mut builder = Builder::new_default_with_segment_limit(2);
     let root = builder.init_root_struct(0, 4).unwrap();
     for i in 0..4 {
-        root.set_text(i, &format!("field-{i}")).unwrap();
+        root.set_text(builder.arena_mut(), i, &format!("field-{i}")).unwrap();
     }
     assert!(builder.segment_count() >= 2);
 
@@ -161,21 +161,21 @@ fn the_segment_table_matches_the_written_message() {
 #[test]
 fn copying_a_whole_object_into_a_limited_builder_uses_far_pointers() {
     // A source message, written with no limit: one text and one nested struct.
-    let source = Builder::new_default();
+    let mut source = Builder::new_default();
     let root = source.init_root_struct(0, 2).unwrap();
-    root.set_text(0, "src").unwrap();
-    let child = root.init_struct(1, 1, 1).unwrap();
-    child.set_u32(0, 5).unwrap();
-    child.set_text(0, "deep").unwrap();
+    root.set_text(source.arena_mut(), 0, "src").unwrap();
+    let child = root.init_struct(source.arena_mut(), 1, 1, 1).unwrap();
+    child.set_u32(source.arena_mut(), 0, 5).unwrap();
+    child.set_text(source.arena_mut(), 0, "deep").unwrap();
     let bytes = source.to_bytes().unwrap();
     let reader = Reader::new(&bytes).unwrap();
     let any = reader.root_any_pointer();
 
     // The destination root is at the limit immediately, so the copy and everything in
     // it has to go to later segments.
-    let target = Builder::new_default_with_segment_limit(2);
+    let mut target = Builder::new_default_with_segment_limit(2);
     let root = target.init_root_struct(0, 1).unwrap();
-    root.set_any_pointer(0, &any).unwrap();
+    root.set_any_pointer(target.arena_mut(), 0, &any).unwrap();
     assert!(target.segment_count() >= 2, "the copy spans segments");
 
     let bytes = target.to_bytes().unwrap();
@@ -191,20 +191,20 @@ fn copying_a_whole_object_into_a_limited_builder_uses_far_pointers() {
 #[test]
 fn upgrading_a_far_pointed_struct_keeps_its_data() {
     // The root fills segment 0, so the child is far-pointed from the start.
-    let builder = Builder::new_default_with_segment_limit(2);
+    let mut builder = Builder::new_default_with_segment_limit(2);
     let root = builder.init_root_struct(0, 1).unwrap();
-    let child = root.init_struct(0, 1, 0).unwrap();
-    child.set_u32(0, 77).unwrap();
+    let child = root.init_struct(builder.arena_mut(), 0, 1, 0).unwrap();
+    child.set_u32(builder.arena_mut(), 0, 77).unwrap();
 
     // Grow the child to two data words: the builder resolves the far pointer, copies
     // the old body and rewrites the landing pad.
-    let grown = root.get_struct_at(0, 2, 0).unwrap();
+    let grown = root.get_struct_at(builder.arena_mut(), 0, 2, 0).unwrap();
     assert_eq!(
-        grown.get_u32(0).unwrap(),
+        grown.get_u32(builder.arena_mut(), 0).unwrap(),
         77,
         "the old word survived the move"
     );
-    grown.set_u32(1, 88).unwrap();
+    grown.set_u32(builder.arena_mut(), 1, 88).unwrap();
 
     let bytes = builder.to_bytes().unwrap();
     let (reader, mut budget) = read(&bytes);

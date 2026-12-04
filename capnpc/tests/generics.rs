@@ -12,17 +12,17 @@ mod generics_capnp {
 
 #[test]
 fn generic_struct_with_struct_and_text_bindings() {
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     let root = b.init_root_struct(0, 3).unwrap();
     let use_box = generics_capnp::use_box::Builder { builder: root };
 
     // Box(Item): the value accessor returns a typed Item builder.
-    let item_box = use_box.init_item_box().unwrap();
-    item_box.init_value().unwrap().set_name("hello").unwrap();
+    let item_box = use_box.init_item_box(b.arena_mut(), ).unwrap();
+    item_box.init_value(b.arena_mut()).unwrap().set_name(b.arena_mut(), "hello").unwrap();
 
     // Box(Text): the value accessor writes text directly.
-    let text_box = use_box.init_text_box().unwrap();
-    text_box.set_value("world").unwrap();
+    let text_box = use_box.init_text_box(b.arena_mut(), ).unwrap();
+    text_box.set_value(b.arena_mut(), "world").unwrap();
 
     let bytes = b.to_bytes().unwrap();
     let r = Reader::new(&bytes).unwrap();
@@ -57,17 +57,17 @@ mod pair_capnp {
 
 #[test]
 fn generic_bindings_preserve_parameter_order() {
-    let b = Builder::new_default();
+    let mut b = Builder::new_default();
     let root = b.init_root_struct(0, 2).unwrap();
     let up = pair_capnp::use_pair::Builder { builder: root };
 
-    let pit = up.init_pair_i_t().unwrap();
-    pit.init_first().unwrap().set_name("alpha").unwrap();
-    pit.set_second("beta").unwrap();
+    let pit = up.init_pair_i_t(b.arena_mut(), ).unwrap();
+    pit.init_first(b.arena_mut()).unwrap().set_name(b.arena_mut(), "alpha").unwrap();
+    pit.set_second(b.arena_mut(), "beta").unwrap();
 
-    let pti = up.init_pair_t_i().unwrap();
-    pti.set_first("gamma").unwrap();
-    pti.init_second().unwrap().set_name("delta").unwrap();
+    let pti = up.init_pair_t_i(b.arena_mut(), ).unwrap();
+    pti.set_first(b.arena_mut(), "gamma").unwrap();
+    pti.init_second(b.arena_mut()).unwrap().set_name(b.arena_mut(), "delta").unwrap();
 
     let bytes = b.to_bytes().unwrap();
     let r = Reader::new(&bytes).unwrap();

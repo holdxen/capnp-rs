@@ -94,10 +94,10 @@ mod tests {
 
     /// Builds a retained result whose root struct holds a capability at `slot`.
     fn result_with_capability(slot: usize, cap_index: u32, exports: Vec<u32>) -> AnswerResult {
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, slot + 1).unwrap();
-        root.set_u32(0, 0).unwrap();
-        root.set_capability(slot, cap_index).unwrap();
+        root.set_u32(builder.arena_mut(), 0, 0).unwrap();
+        root.set_capability(builder.arena_mut(), slot, cap_index).unwrap();
         AnswerResult {
             bytes: Arc::new(builder.to_bytes().unwrap()),
             caps: exports,
@@ -119,11 +119,11 @@ mod tests {
     #[test]
     fn nested_transform_follows_a_struct_then_reads_a_capability() {
         // Root -> pointer slot 0 is a struct -> its slot 0 is the capability.
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
-        let inner = root.init_struct(0, 1, 1).unwrap();
-        inner.set_u32(0, 3).unwrap();
-        inner.set_capability(0, 0).unwrap();
+        let inner = root.init_struct(builder.arena_mut(), 0, 1, 1).unwrap();
+        inner.set_u32(builder.arena_mut(), 0, 3).unwrap();
+        inner.set_capability(builder.arena_mut(), 0, 0).unwrap();
         let result = AnswerResult {
             bytes: Arc::new(builder.to_bytes().unwrap()),
             caps: vec![4],
@@ -135,9 +135,9 @@ mod tests {
     /// invalid, and substituting a default would silently call the wrong object.
     #[test]
     fn path_ending_at_a_struct_is_rejected() {
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
-        root.init_struct(0, 1, 0).unwrap();
+        root.init_struct(builder.arena_mut(), 0, 1, 0).unwrap();
         let result = AnswerResult {
             bytes: Arc::new(builder.to_bytes().unwrap()),
             caps: Vec::new(),
@@ -172,9 +172,9 @@ mod tests {
     /// through the retained table. Pinned here so the layering stays visible.
     #[test]
     fn the_returned_index_addresses_the_retained_capability_list() {
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(0, 2).unwrap();
-        root.set_capability(0, 1).unwrap();
+        root.set_capability(builder.arena_mut(), 0, 1).unwrap();
         let result = AnswerResult {
             bytes: Arc::new(builder.to_bytes().unwrap()),
             caps: vec![10, 11],

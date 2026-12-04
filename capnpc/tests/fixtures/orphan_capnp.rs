@@ -34,49 +34,49 @@ pub mod pair {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `a` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_a(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_a(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
         /// Detaches `a` into an orphan without copying its object. The field becomes null.
         #[inline]
-        pub fn disown_a(&self) -> ::capnp::error::Result<::capnp::message::Orphan<'a>> {
-            self.builder.disown(0)
+        pub fn disown_a(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<::capnp::message::Orphan> {
+            self.builder.disown(arena, 0)
         }
         /// Attaches an orphan to `a` without copying its object.
         #[inline]
-        pub fn adopt_a(&self, orphan: ::capnp::message::Orphan<'a>) -> ::capnp::error::Result<()> {
-            self.builder.adopt(0, orphan)
+        pub fn adopt_a(&self, arena: &mut ::capnp::message::Arena, orphan: ::capnp::message::Orphan) -> ::capnp::error::Result<()> {
+            self.builder.adopt(arena, 0, orphan)
         }
         /// Sets `b` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_b(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_b(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(1, value)
+            self.builder.set_text(arena, 1, value)
         }
         /// Detaches `b` into an orphan without copying its object. The field becomes null.
         #[inline]
-        pub fn disown_b(&self) -> ::capnp::error::Result<::capnp::message::Orphan<'a>> {
-            self.builder.disown(1)
+        pub fn disown_b(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<::capnp::message::Orphan> {
+            self.builder.disown(arena, 1)
         }
         /// Attaches an orphan to `b` without copying its object.
         #[inline]
-        pub fn adopt_b(&self, orphan: ::capnp::message::Orphan<'a>) -> ::capnp::error::Result<()> {
-            self.builder.adopt(1, orphan)
+        pub fn adopt_b(&self, arena: &mut ::capnp::message::Arena, orphan: ::capnp::message::Orphan) -> ::capnp::error::Result<()> {
+            self.builder.adopt(arena, 1, orphan)
         }
     }
     /// The schema description for [`Reader`].

@@ -1,32 +1,38 @@
 //! The mutable message arena.
 //!
-//! Holds segments behind a `RefCell` so that **multiple builder handles can write at
-//! the same time** without each holding a `&mut` to the message. Handles are plain
-//! `(segment, word)` indexes.
+//! Holds the message's segments and hands out word-addressed writes. Builder handles are
+//! plain `(segment, word)` indexes with **no reference to the arena**: every write takes
+//! the arena as `&mut`, so the borrow checker — rather than a runtime flag — enforces
+//! exclusive access. Several handles can still coexist because handles own nothing.
 //!
-//! ## Thread-safety, measured (decision D5)
+//! ## Thread-safety
 //!
 //! | type | `Send` | `Sync` |
 //! |---|---|---|
-//! | [`Arena`] | yes | **no** (`RefCell` never is) |
-//! | owning [`super::builder::Builder`] | yes | no |
-//! | borrowing handles | **no** | no |
+//! | [`Arena`] | yes | yes |
+//! | owning [`super::builder::Builder`] | yes | yes |
+//! | handles ([`super::StructBuilder`]) | yes | yes |
 //!
-//! A builder handle borrows the arena, and `&Arena: Send` would require `Arena: Sync`.
-//! This asymmetry with the read side is inherent to mutable messages: writing needs
-//! exclusive access, so handles cannot roam across threads. G4 (handles are
-//! `Send + Sync`) therefore applies to the read side only.
+//! A handle is `(usize, usize)`-shaped data, and the arena is plain `Vec` state, so both
+//! are `Send + Sync`. Sharing still requires a lock: `Arena`'s mutating methods need
+//! `&mut self`, so two threads cannot write through the same `&Arena`. The important
+//! change from the earlier `RefCell` design is that this is a **compile-time** property
+//! with no runtime borrow flag, no possibility of a borrow panic, and no lock of our own.
+//!
+//! ## Handle/arena pairing
+//!
+//! Because a handle does not borrow the arena, the type system cannot stop a caller from
+//! passing a handle to a different message's arena. Every access validates the segment
+//! and word range, so a mismatch is an error rather than corruption, but it is not
+//! statically rejected.
 //!
 //! ## Borrow discipline
 //!
-//! Every write takes the `RefCell` borrow for the duration of that one write and
-//! releases it before returning. Callers pass their bytes in rather than receiving a
-//! mutable view, which is what removed the `&mut [u8]` handle this module used to
-//! expose: a borrow that outlived the call could not be reconciled with several live
-//! handles (decision D5).
+//! Callers pass their bytes in rather than receiving a mutable view
+//! ([`Arena::write_bytes`] and friends). A `&mut [u8]` view would borrow the arena for as
+//! long as it lived, which would stop a second handle from writing in the meantime.
 
 use alloc::vec::Vec;
-use core::cell::RefCell;
 
 use super::word::{Allocator, Segment, Word};
 use crate::error::{Error, Result};
@@ -34,14 +40,14 @@ use crate::wire::BYTES_PER_WORD;
 
 /// Owns the message's segments and hands out word-addressed writes.
 pub struct Arena<A: Allocator = super::word::HeapAllocator> {
-    segments: RefCell<Vec<Segment>>,
-    allocator: RefCell<A>,
+    segments: Vec<Segment>,
+    allocator: A,
     /// High-water mark of allocated words per segment.
     ///
     /// Separate from `Segment::len` so that pre-sizing a segment does not make the
     /// allocator skip the words it just reserved: the first object goes at word 1
     /// (after the root pointer), not at the segment's capacity.
-    used: RefCell<Vec<usize>>,
+    used: Vec<usize>,
     /// Words a segment may reach before [`Arena::allocate`] starts a new one.
     ///
     /// `usize::MAX` means "never start a new segment": every object goes into the
@@ -64,9 +70,9 @@ impl<A: Allocator> Arena<A> {
     /// A message with no segments yet, whose segments grow without limit.
     pub fn new(allocator: A) -> Self {
         Self {
-            segments: RefCell::new(Vec::new()),
-            allocator: RefCell::new(allocator),
-            used: RefCell::new(Vec::new()),
+            segments: Vec::new(),
+            allocator,
+            used: Vec::new(),
             segment_limit: usize::MAX,
         }
     }
@@ -97,7 +103,7 @@ impl<A: Allocator> Arena<A> {
     ///
     /// # Errors
     /// [`Error::BadSegment`] when `preferred` does not exist, or the allocator's error.
-    pub fn allocate(&self, preferred: usize, words: usize) -> Result<(usize, usize)> {
+    pub fn allocate(&mut self, preferred: usize, words: usize) -> Result<(usize, usize)> {
         let used = self.next_free_word(preferred)?;
         let end = used.checked_add(words).ok_or(Error::OutOfBounds)?;
         if end <= self.segment_limit {
@@ -115,13 +121,13 @@ impl<A: Allocator> Arena<A> {
     /// Number of segments allocated so far.
     #[must_use]
     pub fn segment_count(&self) -> usize {
-        self.segments.borrow().len()
+        self.segments.len()
     }
 
     /// Words in segment `id`, or `None` when the segment does not exist.
     #[must_use]
     pub fn segment_len(&self, id: usize) -> Option<usize> {
-        self.segments.borrow().get(id).map(Segment::len)
+        self.segments.get(id).map(Segment::len)
     }
 
     /// Ensures segment `id` exists with at least `words` words.
@@ -129,24 +135,24 @@ impl<A: Allocator> Arena<A> {
     /// # Errors
     /// [`Error::BadSegment`] when a gap would be created (segments are contiguous),
     /// or the allocator's own error.
-    pub fn ensure_segment(&self, id: usize, words: usize) -> Result<()> {
-        let existing = self.segments.borrow().get(id).map(Segment::len);
+    pub fn ensure_segment(&mut self, id: usize, words: usize) -> Result<()> {
+        let existing = self.segments.get(id).map(Segment::len);
         if let Some(len) = existing {
             if len >= words {
                 return Ok(());
             }
-            self.segments.borrow_mut()[id].grow_to(words);
+            self.segments[id].grow_to(words);
             return Ok(());
         }
         // Segments must be created in order: a message's segment table is dense.
         if id != self.segment_count() {
             return Err(Error::BadSegment(u32::try_from(id).unwrap_or(u32::MAX)));
         }
-        let mut seg = self.allocator.borrow_mut().allocate_segment(words)?;
+        let mut seg = self.allocator.allocate_segment(words)?;
         seg.grow_to(words);
         let initial_used = 0;
-        self.segments.borrow_mut().push(seg);
-        self.used.borrow_mut().push(initial_used);
+        self.segments.push(seg);
+        self.used.push(initial_used);
         Ok(())
     }
 
@@ -154,12 +160,12 @@ impl<A: Allocator> Arena<A> {
     ///
     /// # Errors
     /// Propagates the allocator's error.
-    pub fn add_segment(&self, words: usize) -> Result<usize> {
+    pub fn add_segment(&mut self, words: usize) -> Result<usize> {
         let id = self.segment_count();
-        let mut seg = self.allocator.borrow_mut().allocate_segment(words)?;
+        let mut seg = self.allocator.allocate_segment(words)?;
         seg.grow_to(words);
-        self.segments.borrow_mut().push(seg);
-        self.used.borrow_mut().push(0);
+        self.segments.push(seg);
+        self.used.push(0);
         Ok(id)
     }
 
@@ -168,8 +174,8 @@ impl<A: Allocator> Arena<A> {
     /// # Errors
     /// [`Error::OutOfBounds`] when the word does not exist.
     pub fn read_word(&self, segment_id: usize, word_index: usize) -> Result<u64> {
-        let segments = self.segments.borrow();
-        let segment = segments
+        let segment = self
+            .segments
             .get(segment_id)
             .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
         let word = segment.words().get(word_index).ok_or(Error::OutOfBounds)?;
@@ -181,9 +187,9 @@ impl<A: Allocator> Arena<A> {
     ///
     /// # Errors
     /// [`Error::BadSegment`] when the segment is missing.
-    pub fn write_word(&self, segment_id: usize, word_index: usize, value: u64) -> Result<()> {
-        let mut segments = self.segments.borrow_mut();
-        let segment = segments
+    pub fn write_word(&mut self, segment_id: usize, word_index: usize, value: u64) -> Result<()> {
+        let segment = self
+            .segments
             .get_mut(segment_id)
             .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
         segment.grow_to(word_index.checked_add(1).ok_or(Error::OutOfBounds)?);
@@ -197,7 +203,7 @@ impl<A: Allocator> Arena<A> {
     /// [`Error::BadSegment`], or [`Error::OutOfBounds`] when the bytes do not fit in
     /// one word.
     pub fn write_bytes_in_word(
-        &self,
+        &mut self,
         segment_id: usize,
         word_index: usize,
         bytes: &[u8],
@@ -205,8 +211,8 @@ impl<A: Allocator> Arena<A> {
         if bytes.len() > BYTES_PER_WORD {
             return Err(Error::OutOfBounds);
         }
-        let mut segments = self.segments.borrow_mut();
-        let segment = segments
+        let segment = self
+            .segments
             .get_mut(segment_id)
             .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
         segment.grow_to(word_index.checked_add(1).ok_or(Error::OutOfBounds)?);
@@ -226,13 +232,13 @@ impl<A: Allocator> Arena<A> {
     /// # Errors
     /// [`Error::BadSegment`], or [`Error::OutOfBounds`] when the span exceeds the
     /// segment.
-    pub fn write_bytes(&self, segment_id: usize, word_index: usize, bytes: &[u8]) -> Result<()> {
+    pub fn write_bytes(&mut self, segment_id: usize, word_index: usize, bytes: &[u8]) -> Result<()> {
         let needed_words = bytes.len().div_ceil(BYTES_PER_WORD);
         let end = word_index
             .checked_add(needed_words)
             .ok_or(Error::OutOfBounds)?;
-        let mut segments = self.segments.borrow_mut();
-        let segment = segments
+        let segment = self
+            .segments
             .get_mut(segment_id)
             .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
         if end > segment.len() {
@@ -255,8 +261,8 @@ impl<A: Allocator> Arena<A> {
         let end = word_index
             .checked_add(needed_words)
             .ok_or(Error::OutOfBounds)?;
-        let segments = self.segments.borrow();
-        let segment = segments
+        let segment = self
+            .segments
             .get(segment_id)
             .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
         if end > segment.len() {
@@ -280,7 +286,6 @@ impl<A: Allocator> Arena<A> {
     /// [`Error::BadSegment`] when the segment does not exist.
     pub fn next_free_word(&self, segment_id: usize) -> Result<usize> {
         self.used
-            .borrow()
             .get(segment_id)
             .copied()
             .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))
@@ -293,7 +298,7 @@ impl<A: Allocator> Arena<A> {
     ///
     /// # Errors
     /// [`Error::BadSegment`] or the allocator's error.
-    pub fn reserve(&self, segment_id: usize, words: usize) -> Result<usize> {
+    pub fn reserve(&mut self, segment_id: usize, words: usize) -> Result<usize> {
         let start = self.next_free_word(segment_id)?;
         let end = start.checked_add(words).ok_or(Error::OutOfBounds)?;
         self.reserve_until(segment_id, end)?;
@@ -304,10 +309,10 @@ impl<A: Allocator> Arena<A> {
     ///
     /// # Errors
     /// [`Error::BadSegment`] or the allocator's error.
-    pub fn reserve_until(&self, segment_id: usize, word: usize) -> Result<()> {
+    pub fn reserve_until(&mut self, segment_id: usize, word: usize) -> Result<()> {
         self.ensure_segment(segment_id, word)?;
-        let mut used = self.used.borrow_mut();
-        let slot = used
+        let slot = self
+            .used
             .get_mut(segment_id)
             .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
         if *slot < word {
@@ -322,7 +327,7 @@ impl<A: Allocator> Arena<A> {
     /// [`Error::BadSegment`], or [`Error::OutOfBounds`] when the span exceeds the
     /// segment.
     pub fn write_bytes_at(
-        &self,
+        &mut self,
         segment_id: usize,
         byte_offset: usize,
         bytes: &[u8],
@@ -330,8 +335,8 @@ impl<A: Allocator> Arena<A> {
         if !byte_offset.is_multiple_of(BYTES_PER_WORD) && bytes.len() > BYTES_PER_WORD {
             return Err(Error::OutOfBounds);
         }
-        let mut segments = self.segments.borrow_mut();
-        let segment = segments
+        let segment = self
+            .segments
             .get_mut(segment_id)
             .ok_or_else(|| Error::BadSegment(u32::try_from(segment_id).unwrap_or(u32::MAX)))?;
         // Byte offsets resolve to (word, offset-in-word); a write may straddle words.
@@ -355,8 +360,8 @@ impl<A: Allocator> Arena<A> {
 
     /// The segments, for serialization.
     #[must_use]
-    pub fn segments(&self) -> core::cell::Ref<'_, Vec<Segment>> {
-        self.segments.borrow()
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
     }
 
     /// Words actually placed in segment `id` (the allocation high-water mark).
@@ -366,13 +371,13 @@ impl<A: Allocator> Arena<A> {
     /// what lets canonicalization produce byte-minimal output.
     #[must_use]
     pub fn used_words(&self, id: usize) -> usize {
-        self.used.borrow().get(id).copied().unwrap_or(0)
+        self.used.get(id).copied().unwrap_or(0)
     }
 
     /// Returns the allocator, after moving all segments out.
     #[must_use]
     pub fn into_parts(self) -> (Vec<Segment>, A) {
-        (self.segments.into_inner(), self.allocator.into_inner())
+        (self.segments, self.allocator)
     }
 }
 
@@ -383,7 +388,7 @@ mod tests {
 
     #[test]
     fn allocates_segments_in_order() {
-        let arena = Arena::new(HeapAllocator);
+        let mut arena = Arena::new(HeapAllocator);
         assert_eq!(arena.segment_count(), 0);
         let id0 = arena.add_segment(4).unwrap();
         let id1 = arena.add_segment(2).unwrap();
@@ -394,7 +399,7 @@ mod tests {
 
     #[test]
     fn out_of_order_segment_is_rejected() {
-        let arena = Arena::new(HeapAllocator);
+        let mut arena = Arena::new(HeapAllocator);
         arena.add_segment(1).unwrap();
         // Segment 5 cannot be created while only segment 0 exists.
         assert!(arena.ensure_segment(5, 1).is_err());
@@ -402,7 +407,7 @@ mod tests {
 
     #[test]
     fn word_roundtrip() {
-        let arena = Arena::new(HeapAllocator);
+        let mut arena = Arena::new(HeapAllocator);
         arena.add_segment(2).unwrap();
         arena.write_word(0, 1, 0x0102_0304_0506_0708).unwrap();
         assert_eq!(arena.read_word(0, 1).unwrap(), 0x0102_0304_0506_0708);
@@ -410,14 +415,14 @@ mod tests {
 
     #[test]
     fn missing_segment_is_an_error() {
-        let arena = Arena::new(HeapAllocator);
+        let mut arena = Arena::new(HeapAllocator);
         assert!(arena.read_word(3, 0).is_err());
         assert!(arena.write_word(3, 0, 1).is_err());
     }
 
     #[test]
     fn byte_writes_span_words() {
-        let arena = Arena::new(HeapAllocator);
+        let mut arena = Arena::new(HeapAllocator);
         arena.add_segment(2).unwrap();
         // 10 bytes occupy two words; the tail of each word is zero-filled.
         arena.write_bytes(0, 0, b"0123456789").unwrap();
@@ -435,7 +440,7 @@ mod tests {
 
     #[test]
     fn byte_write_requires_room() {
-        let arena = Arena::new(HeapAllocator);
+        let mut arena = Arena::new(HeapAllocator);
         arena.add_segment(1).unwrap();
         assert!(arena.write_bytes(0, 0, b"012345678").is_err());
         assert!(arena.read_bytes(0, 0, 9).is_err());

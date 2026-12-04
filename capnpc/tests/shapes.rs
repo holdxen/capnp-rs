@@ -40,13 +40,13 @@ mod tests {
 
     #[test]
     fn scalars_round_trip() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
-        shapes.set_u8_field(200).unwrap();
-        shapes.set_i32_field(-7).unwrap();
-        shapes.set_f64_field(2.5).unwrap();
-        shapes.set_bool_field(true).unwrap();
+        shapes.set_u8_field(builder.arena_mut(), 200).unwrap();
+        shapes.set_i32_field(builder.arena_mut(), -7).unwrap();
+        shapes.set_f64_field(builder.arena_mut(), 2.5).unwrap();
+        shapes.set_bool_field(builder.arena_mut(), true).unwrap();
         let bytes = builder.to_bytes().unwrap();
 
         let (reader, mut budget) = read(&bytes);
@@ -62,16 +62,16 @@ mod tests {
     /// same logical value must be symmetric. An unmasked write inverts it.
     #[test]
     fn non_zero_defaults_round_trip() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
-        shapes.set_u16_default(0).unwrap();
-        shapes.set_i64_default(0).unwrap();
-        shapes.set_f32_default(0.0).unwrap();
+        shapes.set_u16_default(builder.arena_mut(), 0).unwrap();
+        shapes.set_i64_default(builder.arena_mut(), 0).unwrap();
+        shapes.set_f32_default(builder.arena_mut(), 0.0).unwrap();
         // `true` is the default, so writing it must leave the stored bit clear.
-        shapes.set_bool_default_true(true).unwrap();
-        shapes.set_text_default("changed").unwrap();
-        shapes.set_data_default(&[9, 9]).unwrap();
+        shapes.set_bool_default_true(builder.arena_mut(), true).unwrap();
+        shapes.set_text_default(builder.arena_mut(), "changed").unwrap();
+        shapes.set_data_default(builder.arena_mut(), &[9, 9]).unwrap();
         let bytes = builder.to_bytes().unwrap();
 
         let (reader, mut budget) = read(&bytes);
@@ -94,7 +94,7 @@ mod tests {
         );
 
         // And an untouched message must report the defaults, not zero.
-        let fresh = Builder::new_default();
+        let mut fresh = Builder::new_default();
         let root = fresh.init_root_struct(6, 15).unwrap();
         let empty = super::shapes_capnp::shapes::Builder { builder: root };
         // Leave everything unset.
@@ -121,14 +121,14 @@ mod tests {
     /// follows a pointer slot that was never written and reads zeros.
     #[test]
     fn a_group_shares_the_parent_storage() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let details = shapes.reborrow_details();
-        details.set_count(42).unwrap();
-        details.set_label("group").unwrap();
+        details.set_count(builder.arena_mut(), 42).unwrap();
+        details.set_label(builder.arena_mut(), "group").unwrap();
         // The parent's own fields still work after the group wrote through it.
-        shapes.set_u8_field(9).unwrap();
+        shapes.set_u8_field(builder.arena_mut(), 9).unwrap();
         let bytes = builder.to_bytes().unwrap();
 
         let (reader, mut budget) = read(&bytes);
@@ -143,23 +143,23 @@ mod tests {
     /// A struct list, with each element's own fields, and a list of lists.
     #[test]
     fn struct_and_nested_lists_round_trip() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
 
-        let children = shapes.init_children(3).unwrap();
+        let children = shapes.init_children(builder.arena_mut(), 3).unwrap();
         for (index, child) in children.iter().enumerate() {
-            child.set_id(u32::try_from(index).expect("small")).unwrap();
-            child.set_name(&format!("child{index}")).unwrap();
+            child.set_id(builder.arena_mut(), u32::try_from(index).expect("small")).unwrap();
+            child.set_name(builder.arena_mut(), &format!("child{index}")).unwrap();
         }
 
         // `matrix` is `List(List(UInt32))`: the outer list holds pointer elements, and
         // each slot gets its own inner list of 32-bit elements.
-        let outer = shapes.init_matrix(2).unwrap();
+        let outer = shapes.init_matrix(builder.arena_mut(), 2).unwrap();
         for row_index in 0..2u32 {
             let inner = shapes
                 .builder
-                .init_pointer_list_element(
+                .init_pointer_list_element(builder.arena_mut(), 
                     outer,
                     usize::try_from(row_index).expect("small"),
                     ::capnp::wire::ElementSize::FourBytes,
@@ -169,7 +169,7 @@ mod tests {
             for column in 0..2u32 {
                 shapes
                     .builder
-                    .set_primitive_list_element(
+                    .set_primitive_list_element(builder.arena_mut(), 
                         inner,
                         usize::try_from(column).expect("small"),
                         &(row_index * 10 + column).to_le_bytes(),
@@ -231,22 +231,22 @@ mod tests {
     /// type, and each element is a pointer or a widened primitive.
     #[test]
     fn typed_lists_round_trip() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
 
         // `List(Text)`: each element is a pointer to a byte list.
-        let names = shapes.init_names(2).unwrap();
-        shapes.builder.set_pointer_list_text(names, 0, "first").unwrap();
-        shapes.builder.set_pointer_list_text(names, 1, "second").unwrap();
+        let names = shapes.init_names(builder.arena_mut(), 2).unwrap();
+        shapes.builder.set_pointer_list_text(builder.arena_mut(), names, 0, "first").unwrap();
+        shapes.builder.set_pointer_list_text(builder.arena_mut(), names, 1, "second").unwrap();
 
         // `List(Data)`: the same shape, without a NUL terminator.
-        let blobs = shapes.init_blobs(2).unwrap();
-        shapes.builder.set_pointer_list_data(blobs, 0, &[1, 2, 3]).unwrap();
-        shapes.builder.set_pointer_list_data(blobs, 1, &[4]).unwrap();
+        let blobs = shapes.init_blobs(builder.arena_mut(), 2).unwrap();
+        shapes.builder.set_pointer_list_data(builder.arena_mut(), blobs, 0, &[1, 2, 3]).unwrap();
+        shapes.builder.set_pointer_list_data(builder.arena_mut(), blobs, 1, &[4]).unwrap();
 
         // `List(Enum)`: a widened primitive, so the element write is a value write.
-        let kinds = shapes.init_kinds(2).unwrap();
+        let kinds = shapes.init_kinds(builder.arena_mut(), 2).unwrap();
         for (index, kind) in [
             super::shapes_capnp::shapes::kind::Kind::First,
             super::shapes_capnp::shapes::kind::Kind::Second,
@@ -256,7 +256,7 @@ mod tests {
         {
             shapes
                 .builder
-                .set_primitive_list_element(
+                .set_primitive_list_element(builder.arena_mut(), 
                     kinds,
                     index,
                     &u16::from(kind as u16).to_le_bytes(),
@@ -265,11 +265,11 @@ mod tests {
         }
 
         // `List(UInt32)`: a plain primitive list.
-        let counts = shapes.init_counts(3).unwrap();
+        let counts = shapes.init_counts(builder.arena_mut(), 3).unwrap();
         for (index, value) in [7u32, 8, 9].into_iter().enumerate() {
             shapes
                 .builder
-                .set_primitive_list_element(counts, index, &value.to_le_bytes())
+                .set_primitive_list_element(builder.arena_mut(), counts, index, &value.to_le_bytes())
                 .unwrap();
         }
 
@@ -328,16 +328,16 @@ mod tests {
             (2, "note"),
             (3, "missing"),
         ] {
-            let builder = Builder::new_default();
+            let mut builder = Builder::new_default();
             let root = builder.init_root_struct(6, 15).unwrap();
             let shapes = super::shapes_capnp::shapes::Builder { builder: root };
             let choice = shapes.reborrow_choice();
 
             match which {
-                0 => choice.set_plain(0).unwrap(),
-                1 => choice.set_flag(false).unwrap(),
-                2 => choice.set_note("changed").unwrap(),
-                _ => choice.set_which(
+                0 => choice.set_plain(builder.arena_mut(), 0).unwrap(),
+                1 => choice.set_flag(builder.arena_mut(), false).unwrap(),
+                2 => choice.set_note(builder.arena_mut(), "changed").unwrap(),
+                _ => choice.set_which(builder.arena_mut(), 
                     super::shapes_capnp::shapes::choice::ChoiceWhich::Missing,
                 )
                 .unwrap(),
@@ -377,10 +377,10 @@ mod tests {
     /// An interface field is a capability table index, not a pointer to follow.
     #[test]
     fn an_interface_field_round_trips_its_index() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
-        shapes.set_target(0).unwrap();
+        shapes.set_target(builder.arena_mut(), 0).unwrap();
         let bytes = builder.to_bytes().unwrap();
 
         let (reader, mut budget) = read(&bytes);
@@ -398,12 +398,12 @@ mod tests {
     /// back as index zero — the same value the single-field accessor reports.
     #[test]
     fn an_interface_list_round_trips_its_indices() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
-        let list = shapes.init_targets(3).unwrap();
-        shapes.builder.set_pointer_list_capability(list, 0, 5).unwrap();
-        shapes.builder.set_pointer_list_capability(list, 1, 7).unwrap();
+        let list = shapes.init_targets(builder.arena_mut(), 3).unwrap();
+        shapes.builder.set_pointer_list_capability(builder.arena_mut(), list, 0, 5).unwrap();
+        shapes.builder.set_pointer_list_capability(builder.arena_mut(), list, 1, 7).unwrap();
         // Element 2 is left untouched: a freshly allocated list is all zero words, so it
         // must read as the canonical "no capability".
         let bytes = builder.to_bytes().unwrap();
@@ -433,10 +433,10 @@ mod tests {
     /// `has_targets`, exactly as for every other list field.
     #[test]
     fn an_empty_interface_list_reads_as_no_elements() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
-        let list = shapes.init_targets(0).unwrap();
+        let list = shapes.init_targets(builder.arena_mut(), 0).unwrap();
         assert!(list.is_empty());
         let bytes = builder.to_bytes().unwrap();
 
@@ -451,14 +451,14 @@ mod tests {
     /// A capability list rejected an element that is a pointer, not an index.
     #[test]
     fn a_pointer_in_a_capability_list_is_reported() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
-        let list = shapes.init_targets(2).unwrap();
-        shapes.builder.set_pointer_list_capability(list, 0, 3).unwrap();
+        let list = shapes.init_targets(builder.arena_mut(), 2).unwrap();
+        shapes.builder.set_pointer_list_capability(builder.arena_mut(), list, 0, 3).unwrap();
         // Write a *text* into element 1: same pointer slot, wrong kind, so the reader
         // must report it rather than decode a bogus index.
-        shapes.builder.set_pointer_list_text(list, 1, "not a capability").unwrap();
+        shapes.builder.set_pointer_list_text(builder.arena_mut(), list, 1, "not a capability").unwrap();
         let bytes = builder.to_bytes().unwrap();
 
         let (reader, mut budget) = read(&bytes);
@@ -480,15 +480,15 @@ mod tests {
     /// than the shared primitive one.
     #[test]
     fn a_bit_list_round_trips_and_does_not_disturb_neighbours() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         // Nine elements: the ninth lands in the *second* word, so the word arithmetic is
         // exercised as well as the bit arithmetic.
-        let list = shapes.init_flags(9).unwrap();
+        let list = shapes.init_flags(builder.arena_mut(), 9).unwrap();
         // Set every other element, including both ends of a byte's range.
         for index in [0, 2, 4, 5, 6, 8] {
-            shapes.builder.set_bool_list_element(list, index, true).unwrap();
+            shapes.builder.set_bool_list_element(builder.arena_mut(), list, index, true).unwrap();
         }
         let bytes = builder.to_bytes().unwrap();
 
@@ -516,10 +516,10 @@ mod tests {
         use super::shapes_capnp::shapes::kind::Kind;
 
         for written in [Kind::First, Kind::Second, Kind::Third] {
-            let builder = Builder::new_default();
+            let mut builder = Builder::new_default();
             let root = builder.init_root_struct(6, 15).unwrap();
             let shapes = super::shapes_capnp::shapes::Builder { builder: root };
-            shapes.set_kind_default(written).unwrap();
+            shapes.set_kind_default(builder.arena_mut(), written).unwrap();
             let bytes = builder.to_bytes().unwrap();
 
             let (reader, mut budget) = read(&bytes);
@@ -541,10 +541,10 @@ mod tests {
     fn a_defaulted_enum_stores_the_xored_code() {
         use super::shapes_capnp::shapes::kind::Kind;
 
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
-        shapes.set_kind_default(Kind::First).unwrap();
+        shapes.set_kind_default(builder.arena_mut(), Kind::First).unwrap();
         let bytes = builder.to_bytes().unwrap();
 
         let (reader, mut budget) = read(&bytes);
@@ -564,29 +564,29 @@ mod tests {
     fn initializing_a_union_list_member_selects_it() {
         use super::shapes_capnp::shapes::list_choice::ListChoiceWhich;
 
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let choice = shapes.reborrow_list_choice();
-        assert_eq!(choice.which(), Some(ListChoiceWhich::Nothing), "the zero member");
+        assert_eq!(choice.which(builder.arena_mut()), Some(ListChoiceWhich::Nothing), "the zero member");
 
         // A primitive-element list member.
-        let counts = choice.init_list_counts(3).unwrap();
+        let counts = choice.init_list_counts(builder.arena_mut(), 3).unwrap();
         assert_eq!(
-            choice.which(),
+            choice.which(builder.arena_mut()),
             Some(ListChoiceWhich::ListCounts),
             "initializing the list must select its member"
         );
         for (index, value) in [7u32, 8, 9].iter().enumerate() {
             choice
                 .builder
-                .set_primitive_list_element(counts, index, &value.to_le_bytes())
+                .set_primitive_list_element(builder.arena_mut(), counts, index, &value.to_le_bytes())
                 .unwrap();
         }
 
         // Write a different member, then come back: the discriminant must follow.
-        choice.init_list_names(0).unwrap();
-        assert_eq!(choice.which(), Some(ListChoiceWhich::ListNames));
+        choice.init_list_names(builder.arena_mut(), 0).unwrap();
+        assert_eq!(choice.which(builder.arena_mut()), Some(ListChoiceWhich::ListNames));
 
         let bytes = builder.to_bytes().unwrap();
         let (reader, mut budget) = read(&bytes);
@@ -611,24 +611,24 @@ mod tests {
     fn a_union_struct_member_and_a_union_list_member_both_select() {
         use super::shapes_capnp::shapes::list_choice::ListChoiceWhich;
 
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let choice = shapes.reborrow_list_choice();
 
         // Struct member first: `init_list_child` writes the discriminant.
-        let child = choice.init_list_child().unwrap();
-        child.set_id(42).unwrap();
-        assert_eq!(choice.which(), Some(ListChoiceWhich::ListChild));
+        let child = choice.init_list_child(builder.arena_mut(), ).unwrap();
+        child.set_id(builder.arena_mut(), 42).unwrap();
+        assert_eq!(choice.which(builder.arena_mut()), Some(ListChoiceWhich::ListChild));
 
         // Then a list member: it must overwrite the discriminant, and the child body
         // stays in the message harmlessly (a union reuses the slot).
-        let counts = choice.init_list_counts(2).unwrap();
-        assert_eq!(choice.which(), Some(ListChoiceWhich::ListCounts));
+        let counts = choice.init_list_counts(builder.arena_mut(), 2).unwrap();
+        assert_eq!(choice.which(builder.arena_mut()), Some(ListChoiceWhich::ListCounts));
         for (index, value) in [1u32, 2].iter().enumerate() {
             choice
                 .builder
-                .set_primitive_list_element(counts, index, &value.to_le_bytes())
+                .set_primitive_list_element(builder.arena_mut(), counts, index, &value.to_le_bytes())
                 .unwrap();
         }
 
@@ -653,20 +653,20 @@ mod tests {
     fn initializing_a_union_struct_list_member_selects_it() {
         use super::shapes_capnp::shapes::list_choice::ListChoiceWhich;
 
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         let choice = shapes.reborrow_list_choice();
 
-        let children = choice.init_list_children(2).unwrap();
+        let children = choice.init_list_children(builder.arena_mut(), 2).unwrap();
         assert_eq!(
-            choice.which(),
+            choice.which(builder.arena_mut()),
             Some(ListChoiceWhich::ListChildren),
             "the struct-list branch must select its member too"
         );
-        children[0].set_id(100).unwrap();
-        children[0].set_name("first").unwrap();
-        children[1].set_id(200).unwrap();
+        children[0].set_id(builder.arena_mut(), 100).unwrap();
+        children[0].set_name(builder.arena_mut(), "first").unwrap();
+        children[1].set_id(builder.arena_mut(), 200).unwrap();
 
         let bytes = builder.to_bytes().unwrap();
         let (reader, mut budget) = read(&bytes);
@@ -688,27 +688,27 @@ mod tests {
     /// silent data loss rather than an error.
     #[test]
     fn a_nested_struct_list_round_trips() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
-        let outer = shapes.init_rows(2).unwrap();
+        let outer = shapes.init_rows(builder.arena_mut(), 2).unwrap();
         assert_eq!(outer.element_count, 2);
 
         // Child declares 1 data word and 1 pointer.
         let first = shapes
             .builder
-            .init_struct_list_element(outer, 0, 2, 1, 1)
+            .init_struct_list_element(builder.arena_mut(), outer, 0, 2, 1, 1)
             .unwrap();
         for index in 0..2 {
             let element = shapes.builder.get_struct_element(first, index).unwrap();
-            element.set_u32(0, 10 + index as u32).unwrap();
-            element.set_text(0, &format!("row0-{index}")).unwrap();
+            element.set_u32(builder.arena_mut(), 0, 10 + index as u32).unwrap();
+            element.set_text(builder.arena_mut(), 0, &format!("row0-{index}")).unwrap();
         }
 
         // The second row is empty: a legal nested list with zero elements.
         let second = shapes
             .builder
-            .init_struct_list_element(outer, 1, 0, 1, 1)
+            .init_struct_list_element(builder.arena_mut(), outer, 1, 0, 1, 1)
             .unwrap();
         assert_eq!(second.element_count, 0);
 
@@ -750,33 +750,33 @@ mod tests {
         use ::capnp::schema::{DynamicStructBuilder, Value};
 
         // Written through the generated setters, for reference bytes.
-        let reference = Builder::new_default();
+        let mut reference = Builder::new_default();
         let root = reference.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
-        shapes.set_u8_field(42).unwrap();
-        shapes.set_i32_field(-7).unwrap();
-        shapes.set_u16_default(1200).unwrap();
-        shapes.set_f64_field(2.5).unwrap();
-        shapes.set_target(0).unwrap();
-        shapes.set_kind_default(
+        shapes.set_u8_field(reference.arena_mut(), 42).unwrap();
+        shapes.set_i32_field(reference.arena_mut(), -7).unwrap();
+        shapes.set_u16_default(reference.arena_mut(), 1200).unwrap();
+        shapes.set_f64_field(reference.arena_mut(), 2.5).unwrap();
+        shapes.set_target(reference.arena_mut(), 0).unwrap();
+        shapes.set_kind_default(reference.arena_mut(), 
             super::shapes_capnp::shapes::kind::Kind::First,
         ).unwrap();
         let expected = reference.to_bytes().unwrap();
 
         // The same fields, written by name and index through the schema.
-        let dynamic_message = Builder::new_default();
+        let mut dynamic_message = Builder::new_default();
         let root = dynamic_message.init_root_struct(6, 15).unwrap();
         let dynamic = DynamicStructBuilder::new(
             root,
             &super::shapes_capnp::shapes::SHAPES_SCHEMA,
         );
-        dynamic.set("u8Field", &Value::UInt(42)).unwrap();
-        dynamic.set("i32Field", &Value::Int(-7)).unwrap();
-        dynamic.set("u16Default", &Value::UInt(1200)).unwrap();
-        dynamic.set("f64Field", &Value::Float(2.5)).unwrap();
-        dynamic.set("target", &Value::Capability(0)).unwrap();
+        dynamic.set(dynamic_message.arena_mut(), "u8Field", &Value::UInt(42)).unwrap();
+        dynamic.set(dynamic_message.arena_mut(), "i32Field", &Value::Int(-7)).unwrap();
+        dynamic.set(dynamic_message.arena_mut(), "u16Default", &Value::UInt(1200)).unwrap();
+        dynamic.set(dynamic_message.arena_mut(), "f64Field", &Value::Float(2.5)).unwrap();
+        dynamic.set(dynamic_message.arena_mut(), "target", &Value::Capability(0)).unwrap();
         // `kindDefault` declares `second`, so writing `first` (code 0) stores 1.
-        dynamic.set("kindDefault", &Value::UInt(0)).unwrap();
+        dynamic.set(dynamic_message.arena_mut(), "kindDefault", &Value::UInt(0)).unwrap();
         let actual = dynamic_message.to_bytes().unwrap();
 
         assert_eq!(
@@ -793,7 +793,7 @@ mod tests {
     fn a_dynamic_write_selects_its_union_member() {
         use ::capnp::schema::{DynamicStructBuilder, Type, Value};
 
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes =
             DynamicStructBuilder::new(root, &super::shapes_capnp::shapes::SHAPES_SCHEMA);
@@ -810,9 +810,9 @@ mod tests {
             other => panic!("choice must be a group, got {other:?}"),
         };
         let choice = DynamicStructBuilder::new(shapes.builder(), choice_schema);
-        choice.set("flag", &Value::Bool(false)).unwrap();
+        choice.set(builder.arena_mut(), "flag", &Value::Bool(false)).unwrap();
         assert_eq!(
-            choice.which().unwrap(),
+            choice.which(builder.arena_mut()).unwrap(),
             Some(1),
             "writing the member must select it"
         );
@@ -839,30 +839,30 @@ mod tests {
     fn a_dynamic_read_reaches_every_list_element_kind() {
         use ::capnp::schema::Value;
 
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
 
         // A struct element: reads back as a nested dynamic struct.
-        let children = shapes.init_children(1).unwrap();
-        children[0].set_id(7).unwrap();
+        let children = shapes.init_children(builder.arena_mut(), 1).unwrap();
+        children[0].set_id(builder.arena_mut(), 7).unwrap();
 
         // A text element, written through the list setter.
-        let names = shapes.init_names(1).unwrap();
+        let names = shapes.init_names(builder.arena_mut(), 1).unwrap();
         shapes
             .builder
-            .set_pointer_list_text(names, 0, "t")
+            .set_pointer_list_text(builder.arena_mut(), names, 0, "t")
             .unwrap();
 
         // A bool element: bit-packed, so its own arm.
-        let flags = shapes.init_flags(2).unwrap();
-        shapes.builder.set_bool_list_element(flags, 0, true).unwrap();
+        let flags = shapes.init_flags(builder.arena_mut(), 2).unwrap();
+        shapes.builder.set_bool_list_element(builder.arena_mut(), flags, 0, true).unwrap();
 
         // A capability element: a table index.
-        let targets = shapes.init_targets(1).unwrap();
+        let targets = shapes.init_targets(builder.arena_mut(), 1).unwrap();
         shapes
             .builder
-            .set_pointer_list_capability(targets, 0, 3)
+            .set_pointer_list_capability(builder.arena_mut(), targets, 0, 3)
             .unwrap();
 
         let bytes = builder.to_bytes().unwrap();
@@ -928,17 +928,17 @@ mod tests {
     /// cosmetic — but a field appearing at all is not.
     #[test]
     fn a_dynamic_read_prints_its_fields() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
-        shapes.set_u8_field(42).unwrap();
-        shapes.set_i32_field(7).unwrap();
-        shapes.set_u16_default(1200).unwrap();
-        shapes.set_target(0).unwrap();
+        shapes.set_u8_field(builder.arena_mut(), 42).unwrap();
+        shapes.set_i32_field(builder.arena_mut(), 7).unwrap();
+        shapes.set_u16_default(builder.arena_mut(), 1200).unwrap();
+        shapes.set_target(builder.arena_mut(), 0).unwrap();
         // The union's setters live on the group's own view.
         let choice = shapes.reborrow_choice();
-        choice.set_which(super::shapes_capnp::shapes::choice::ChoiceWhich::Flag).unwrap();
-        choice.set_flag(false).unwrap();
+        choice.set_which(builder.arena_mut(), super::shapes_capnp::shapes::choice::ChoiceWhich::Flag).unwrap();
+        choice.set_flag(builder.arena_mut(), false).unwrap();
         let bytes = builder.to_bytes().unwrap();
 
         let (reader, mut budget) = read(&bytes);
@@ -989,7 +989,7 @@ mod tests {
         use super::shapes_capnp::shapes::choice;
         use ::capnp::schema::Value;
 
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
         // Select `missing` (a Void member) and write nothing: the storage stays zero,
@@ -997,7 +997,7 @@ mod tests {
         // rather than "not selected".
         shapes
             .reborrow_choice()
-            .set_which(choice::ChoiceWhich::Missing)
+            .set_which(builder.arena_mut(), choice::ChoiceWhich::Missing)
             .unwrap();
         let bytes = builder.to_bytes().unwrap();
 
@@ -1079,10 +1079,10 @@ mod tests {
     fn a_plain_enum_field_stores_its_code_directly() {
         use super::shapes_capnp::shapes::kind::Kind;
 
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
-        shapes.set_kind_plain(Kind::Third).unwrap();
+        shapes.set_kind_plain(builder.arena_mut(), Kind::Third).unwrap();
         let bytes = builder.to_bytes().unwrap();
 
         let (reader, mut budget) = read(&bytes);
@@ -1096,15 +1096,15 @@ mod tests {
     /// and a set-only implementation would leave the element true.
     #[test]
     fn a_bit_list_clears_a_previously_set_element() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(6, 15).unwrap();
         let shapes = super::shapes_capnp::shapes::Builder { builder: root };
-        let list = shapes.init_flags(4).unwrap();
+        let list = shapes.init_flags(builder.arena_mut(), 4).unwrap();
         for index in 0..4 {
-            shapes.builder.set_bool_list_element(list, index, true).unwrap();
+            shapes.builder.set_bool_list_element(builder.arena_mut(), list, index, true).unwrap();
         }
         // Element 1 shares a byte with 0 and 2; clearing it must leave those set.
-        shapes.builder.set_bool_list_element(list, 1, false).unwrap();
+        shapes.builder.set_bool_list_element(builder.arena_mut(), list, 1, false).unwrap();
         let bytes = builder.to_bytes().unwrap();
 
         let (reader, mut budget) = read(&bytes);

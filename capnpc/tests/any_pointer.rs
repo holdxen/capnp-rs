@@ -85,17 +85,17 @@ use capnp::message::{{Builder, Budget, Reader}};
 /// Writes a struct into an AnyPointer field, then reads it back through the generated
 /// accessors. This forces the getter/setter/init signatures to typecheck.
 pub fn round_trip() -> capnp::error::Result<u32> {{
-    let source_builder = Builder::new_default();
+    let mut source_builder = Builder::new_default();
     let source_root = source_builder.init_root_struct(1, 0)?;
-    source_root.set_u32(0, 0x99)?;
+    source_root.set_u32(source_builder.arena_mut(), 0, 0x99)?;
     let source_bytes = source_builder.to_bytes()?;
     let source = Reader::new(&source_bytes)?;
     let pointer = source.root_any_pointer();
 
-    let holder_builder = Builder::new_default();
+    let mut holder_builder = Builder::new_default();
     let root = holder_builder.init_root_struct(0, 1)?;
     let holder = any_pointer_capnp::holder::Builder {{ builder: root }};
-    holder.set_value(&pointer)?;
+    holder.set_value(holder_builder.arena_mut(), &pointer)?;
     let out = holder_builder.to_bytes()?;
 
     let reader = Reader::new(&out)?;
@@ -109,11 +109,11 @@ pub fn round_trip() -> capnp::error::Result<u32> {{
 
 /// Exercises the generated list initializers too.
 pub fn init_lists() -> capnp::error::Result<()> {{
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 1)?;
     let holder = any_pointer_capnp::holder::Builder {{ builder: root }};
-    let _ = holder.init_value_list(capnp::wire::ElementSize::Byte, 2)?;
-    let _ = holder.init_value_struct_list(3, 1, 0)?;
+    let _ = holder.init_value_list(builder.arena_mut(), capnp::wire::ElementSize::Byte, 2)?;
+    let _ = holder.init_value_struct_list(builder.arena_mut(), 3, 1, 0)?;
     Ok(())
 }}
 ",

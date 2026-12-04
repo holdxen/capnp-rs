@@ -38,7 +38,7 @@ impl generated::callback::Server for MyCallback {
     {
         *self.pings.lock().expect("pings") += 1;
         // An empty results message: `ping` declares no results.
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         builder.init_root_struct(0, 0).expect("empty results");
         capnp_rpc::Results::new(Arc::new(builder.to_bytes().expect("serialize")))
 
@@ -72,7 +72,7 @@ impl generated::greeter::Server for Greeter {
 
         // Invoking it needs the interface id, which only the schema knows:
         // `Callback` is not the interface this server implements.
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         builder.init_root_struct(0, 0).expect("empty ping params");
         let ping_params = capnp_rpc::Params::new(Arc::new(
             builder.to_bytes().expect("serialize ping params"),
@@ -91,9 +91,9 @@ impl generated::greeter::Server for Greeter {
         // that it arrived at all is what `greet` needed.
         drop(pong);
 
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let results = builder.init_root_struct(0, 1).expect("results root");
-        results.set_text(0, "greeted").expect("message");
+        results.set_text(builder.arena_mut(), 0, "greeted").expect("message");
         capnp_rpc::Results::new(Arc::new(builder.to_bytes().expect("serialize")))
 
     }
@@ -156,10 +156,10 @@ async fn a_greeter_calls_the_callback_it_was_given() {
         .expect("server reads finish");
 
     // Build `greet`'s params with the callback at table index 0.
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let params_root = builder.init_root_struct(0, 2).expect("params root");
-    params_root.set_text(0, "Ada").expect("name");
-    params_root.set_capability(1, 0).expect("replyTo = table 0");
+    params_root.set_text(builder.arena_mut(), 0, "Ada").expect("name");
+    params_root.set_capability(builder.arena_mut(), 1, 0).expect("replyTo = table 0");
     let params_bytes = builder.to_bytes().expect("serialize params");
     // The table holds the capability itself, not a `Cap`: `Cap` means "an import of
     // the peer's object", while this one is implemented here. The descriptors are
@@ -267,9 +267,9 @@ async fn many_calls_keep_one_connection_moving() {
             _params: capnp_rpc::Params,
         ) -> capnp::error::Result<capnp_rpc::Results>
         {
-            let builder = Builder::new_default();
+            let mut builder = Builder::new_default();
             let root = builder.init_root_struct(1, 0)?;
-            root.set_u32(0, 0x600d)?;
+            root.set_u32(builder.arena_mut(), 0, 0x600d)?;
             capnp_rpc::Results::new(Arc::new(builder.to_bytes()?))
 
         }
@@ -328,8 +328,8 @@ async fn many_calls_keep_one_connection_moving() {
 
 /// The params message every call in the concurrency test sends.
 fn params_bytes() -> Vec<u8> {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(1, 0).unwrap();
-    root.set_u32(0, 0x1234).unwrap();
+    root.set_u32(builder.arena_mut(), 0, 0x1234).unwrap();
     builder.to_bytes().unwrap()
 }

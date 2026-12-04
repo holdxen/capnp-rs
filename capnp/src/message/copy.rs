@@ -28,6 +28,7 @@
 //! the budget allows.
 
 use crate::error::{Error, Result};
+use crate::message::arena::Arena;
 use crate::message::{Allocator, Budget};
 use crate::message::reader::Reader;
 use crate::message::struct_builder::StructBuilder;
@@ -47,7 +48,8 @@ use crate::wire::{self, BYTES_PER_WORD, ElementSize, Kind, Pointer, StructBody};
 /// - [`Error::LimitExceeded`] when `budget` runs out. Copying is proportional to
 ///   message size, so the budget is what bounds it.
 pub fn copy_root<A: Allocator>(
-    dst: &StructBuilder<'_, A>,
+    dst: &StructBuilder,
+    arena: &mut Arena<A>,
     slot: usize,
     src: &Reader<'_>,
     budget: &mut Budget,
@@ -59,7 +61,7 @@ pub fn copy_root<A: Allocator>(
     if root.is_null() {
         return Ok(());
     }
-    copy_pointer(dst, slot, src, 0, 0, budget)
+    copy_pointer(dst, arena, slot, src, 0, 0, budget)
 }
 
 /// Copies the object at (`segment_id`, `ptr_word`) as the destination's **root**.
@@ -73,8 +75,8 @@ pub fn copy_root<A: Allocator>(
 /// - [`Error::OutOfBounds`] when the source is malformed or the destination cannot hold
 ///   the copy.
 /// - [`Error::LimitExceeded`] when `budget` runs out.
-pub fn copy_object_as_root(
-    dst: &crate::message::Builder,
+pub fn copy_object_as_root<A: Allocator>(
+    dst: &mut crate::message::Builder<A>,
     src: &Reader<'_>,
     segment_id: usize,
     ptr_word: usize,
@@ -108,6 +110,7 @@ pub fn copy_object_as_root(
             let root = dst.init_root_struct(data_words, pointer_count)?;
             copy_struct_body(
                 &root,
+                dst.arena_mut(),
                 src,
                 StructBody {
                     segment_id: target.segment_id,
@@ -125,9 +128,9 @@ pub fn copy_object_as_root(
             let root = dst.init_root_struct(0, 1)?;
             let size = describing.list_element_size();
             if size == ElementSize::InlineComposite {
-                copy_struct_list(&root, 0, src, &target, budget)
+                copy_struct_list(&root, dst.arena_mut(), 0, src, &target, budget)
             } else {
-                copy_plain_list(&root, 0, src, &target, describing, budget)
+                copy_plain_list(&root, dst.arena_mut(), 0, src, &target, describing, budget)
             }
         }
         Kind::Other | Kind::Far => Err(Error::NotACapability),
@@ -145,7 +148,8 @@ pub fn copy_object_as_root(
 /// # Errors
 /// Out-of-bounds and limit errors from the copy.
 fn emit_described<A: Allocator>(
-    dst: &StructBuilder<'_, A>,
+    dst: &StructBuilder,
+    arena: &mut Arena<A>,
     slot: usize,
     src: &Reader<'_>,
     target: wire::Target,
@@ -158,9 +162,10 @@ fn emit_described<A: Allocator>(
             let data_words = describing.struct_data_words();
             let pointer_count = describing.struct_pointer_count();
             budget.charge(data_words + pointer_count)?;
-            let child = dst.init_struct(slot, data_words, pointer_count)?;
+            let child = dst.init_struct(arena, slot, data_words, pointer_count)?;
             copy_struct_body(
                 &child,
+                arena,
                 src,
                 StructBody {
                     segment_id: target.segment_id,
@@ -175,9 +180,9 @@ fn emit_described<A: Allocator>(
             budget.descend()?;
             let size = describing.list_element_size();
             if size == ElementSize::InlineComposite {
-                copy_struct_list(dst, slot, src, &target, budget)
+                copy_struct_list(dst, arena, slot, src, &target, budget)
             } else {
-                copy_plain_list(dst, slot, src, &target, describing, budget)
+                copy_plain_list(dst, arena, slot, src, &target, describing, budget)
             }
         }
         Kind::Other => Err(Error::NotACapability),
@@ -225,19 +230,21 @@ fn resolve_described(
 /// As [`copy_root`], plus [`Error::NotACapability`] never arises: a capability is
 /// copied as an index.
 pub fn copy_pointer_at<A: Allocator>(
-    dst: &StructBuilder<'_, A>,
+    dst: &StructBuilder,
+    arena: &mut Arena<A>,
     slot: usize,
     src: &Reader<'_>,
     segment_id: usize,
     ptr_word: usize,
     budget: &mut Budget,
 ) -> Result<()> {
-    copy_pointer(dst, slot, src, segment_id, ptr_word, budget)
+    copy_pointer(dst, arena, slot, src, segment_id, ptr_word, budget)
 }
 
 /// The shared implementation: resolve, then re-emit.
 fn copy_pointer<A: Allocator>(
-    dst: &StructBuilder<'_, A>,
+    dst: &StructBuilder,
+    arena: &mut Arena<A>,
     slot: usize,
     src: &Reader<'_>,
     segment_id: usize,
@@ -249,7 +256,7 @@ fn copy_pointer<A: Allocator>(
     // A capability has no body to follow: it is an index into a table that the
     // caller carries alongside the copy. Copying the index is the whole operation.
     if raw.kind() == Kind::Other {
-        dst.set_capability(slot, raw.cap_index())?;
+        dst.set_capability(arena, slot, raw.cap_index())?;
         return Ok(());
     }
     if raw.is_null() {
@@ -257,12 +264,13 @@ fn copy_pointer<A: Allocator>(
     }
 
     let (target, describing) = resolve_described(src, segment_id, ptr_word, raw)?;
-    emit_described(dst, slot, src, target, describing, budget)
+    emit_described(dst, arena, slot, src, target, describing, budget)
 }
 
 /// Copies a struct body: data words verbatim, then each pointer slot.
 fn copy_struct_body<A: Allocator>(
-    dst: &StructBuilder<'_, A>,
+    dst: &StructBuilder,
+    arena: &mut Arena<A>,
     src: &Reader<'_>,
     body: StructBody,
     budget: &mut Budget,
@@ -270,7 +278,7 @@ fn copy_struct_body<A: Allocator>(
     let data_len = body.data_words * BYTES_PER_WORD;
     if data_len > 0 {
         let words = src.arena_bytes(body.segment_id, body.word_index, data_len)?;
-        dst.write_data_words(&words)?;
+        dst.write_data_words(arena, &words)?;
     }
 
     for i in 0..body.pointer_count {
@@ -280,7 +288,7 @@ fn copy_struct_body<A: Allocator>(
         if Pointer::decode(src.word(body.segment_id, ptr_word)?).is_null() {
             continue;
         }
-        copy_pointer(dst, i, src, body.segment_id, ptr_word, budget)?;
+        copy_pointer(dst, arena, i, src, body.segment_id, ptr_word, budget)?;
     }
     Ok(())
 }
@@ -291,7 +299,8 @@ fn copy_struct_body<A: Allocator>(
 /// *source* message, which mean nothing in the destination. Every element has to be
 /// resolved and re-emitted.
 fn copy_plain_list<A: Allocator>(
-    dst: &StructBuilder<'_, A>,
+    dst: &StructBuilder,
+    arena: &mut Arena<A>,
     slot: usize,
     src: &Reader<'_>,
     target: &wire::Target,
@@ -303,7 +312,7 @@ fn copy_plain_list<A: Allocator>(
 
     if size == ElementSize::Pointer {
         budget.charge(count)?;
-        let list = dst.init_list(slot, size, count)?;
+        let list = dst.init_list(arena, slot, size, count)?;
         // Each element occupies its own word in both messages, so element `i` is at
         // `start + i` on either side. The source start is the resolved body word,
         // which is where the first element lives.
@@ -318,7 +327,7 @@ fn copy_plain_list<A: Allocator>(
             // A pointer element is one word, so the destination exposes it as a
             // one-slot struct for writing.
             let element = dst.get_pointer_element(list, index)?;
-            copy_pointer(&element, 0, src, target.segment_id, src_ptr, budget)?;
+            copy_pointer(&element, arena, 0, src, target.segment_id, src_ptr, budget)?;
         }
         return Ok(());
     }
@@ -330,18 +339,19 @@ fn copy_plain_list<A: Allocator>(
         .map_err(|_| Error::OutOfBounds)?;
     budget.charge(body_words)?;
 
-    let list = dst.init_list(slot, size, count)?;
+    let list = dst.init_list(arena, slot, size, count)?;
     let bytes = src.arena_bytes(
         target.segment_id,
         target.word_index,
         body_words * BYTES_PER_WORD,
     )?;
-    dst.write_list_body(list, &bytes)
+    dst.write_list_body(arena, list, &bytes)
 }
 
 /// Copies a struct list element by element, preserving the declared element shape.
 fn copy_struct_list<A: Allocator>(
-    dst: &StructBuilder<'_, A>,
+    dst: &StructBuilder,
+    arena: &mut Arena<A>,
     slot: usize,
     src: &Reader<'_>,
     target: &wire::Target,
@@ -367,13 +377,14 @@ fn copy_struct_list<A: Allocator>(
         .ok_or(Error::OutOfBounds)?;
     let first = target.word_index.checked_add(1).ok_or(Error::OutOfBounds)?;
 
-    let list = dst.init_struct_list(slot, count, data_words, pointer_count)?;
+    let list = dst.init_struct_list(arena, slot, count, data_words, pointer_count)?;
     for index in 0..count {
         let offset = index.checked_mul(stride).ok_or(Error::OutOfBounds)?;
         let src_word = first.checked_add(offset).ok_or(Error::OutOfBounds)?;
         let element = dst.get_struct_element(list, index)?;
         copy_struct_body(
             &element,
+            arena,
             src,
             StructBody {
                 segment_id: target.segment_id,
@@ -394,13 +405,13 @@ mod tests {
 
     /// Builds a message with a struct root holding an id, a text, and a nested child.
     fn source() -> Vec<u8> {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(2, 2).unwrap();
-        root.set_u32(0, 0xdead_beef).unwrap();
-        root.set_u64(1, 0x0102_0304_0506_0708).unwrap();
-        root.set_text(0, "copied").unwrap();
-        let child = root.init_struct(1, 1, 0).unwrap();
-        child.set_u64(0, 0xabad_1dea).unwrap();
+        root.set_u32(builder.arena_mut(), 0, 0xdead_beef).unwrap();
+        root.set_u64(builder.arena_mut(), 1, 0x0102_0304_0506_0708).unwrap();
+        root.set_text(builder.arena_mut(), 0, "copied").unwrap();
+        let child = root.init_struct(builder.arena_mut(), 1, 1, 0).unwrap();
+        child.set_u64(builder.arena_mut(), 0, 0xabad_1dea).unwrap();
         builder.to_bytes().unwrap()
     }
 
@@ -410,10 +421,10 @@ mod tests {
         let src_bytes = source();
         let src = Reader::new(&src_bytes).unwrap();
 
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::default_limits();
-        copy_root(&root, 0, &src, &mut budget).unwrap();
+        copy_root(&root, builder.arena_mut(), 0, &src, &mut budget).unwrap();
         let dst_bytes = builder.to_bytes().unwrap();
 
         let dst = Reader::new(&dst_bytes).unwrap();
@@ -442,23 +453,23 @@ mod tests {
     /// A struct list's elements and their pointer fields must arrive intact.
     #[test]
     fn copies_a_struct_list_with_inner_text() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
-        let list = root.init_struct_list(0, 2, 1, 1).unwrap();
+        let list = root.init_struct_list(builder.arena_mut(), 0, 2, 1, 1).unwrap();
         for (i, name) in ["first", "second"].iter().enumerate() {
             let element = root.get_struct_element(list, i).unwrap();
-            element.set_u32(0, u32::try_from(i).unwrap() + 7).unwrap();
-            element.set_text(0, name).unwrap();
+            element.set_u32(builder.arena_mut(), 0, u32::try_from(i).unwrap() + 7).unwrap();
+            element.set_text(builder.arena_mut(), 0, name).unwrap();
         }
         let src_bytes = builder.to_bytes().unwrap();
         let src = Reader::new(&src_bytes).unwrap();
 
         // The source root is a struct whose slot 0 holds the list, so the field is
         // copied rather than the root struct itself.
-        let dst_builder = Builder::new_default();
+        let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::default_limits();
-        copy_pointer_at(&dst_root, 0, &src, 0, 1, &mut budget).unwrap();
+        copy_pointer_at(&dst_root, dst_builder.arena_mut(), 0, &src, 0, 1, &mut budget).unwrap();
         let dst_bytes = dst_builder.to_bytes().unwrap();
 
         let dst = Reader::new(&dst_bytes).unwrap();
@@ -482,9 +493,9 @@ mod tests {
     /// would carry pointers aimed at the *source* message.
     #[test]
     fn copies_a_list_of_text() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
-        let mut list = root.init_list(0, ElementSize::Pointer, 2).unwrap();
+        let mut list = root.init_list(builder.arena_mut(), 0, ElementSize::Pointer, 2).unwrap();
         // Write two text pointers into the list body by hand: each element is one
         // word, so the body's words are the pointer slots.
         list.element_count = 2;
@@ -494,20 +505,20 @@ mod tests {
         // builds the source through a struct list of one-pointer elements instead,
         // which is the same wire shape.
         drop(builder);
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
-        let list = root.init_struct_list(0, 2, 0, 1).unwrap();
+        let list = root.init_struct_list(builder.arena_mut(), 0, 2, 0, 1).unwrap();
         let a = root.get_struct_element(list, 0).unwrap();
-        a.set_text(0, "alpha").unwrap();
+        a.set_text(builder.arena_mut(), 0, "alpha").unwrap();
         let b = root.get_struct_element(list, 1).unwrap();
-        b.set_text(0, "beta").unwrap();
+        b.set_text(builder.arena_mut(), 0, "beta").unwrap();
         let src_bytes = builder.to_bytes().unwrap();
         let src = Reader::new(&src_bytes).unwrap();
 
-        let dst_builder = Builder::new_default();
+        let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::default_limits();
-        copy_pointer_at(&dst_root, 0, &src, 0, 1, &mut budget).unwrap();
+        copy_pointer_at(&dst_root, dst_builder.arena_mut(), 0, &src, 0, 1, &mut budget).unwrap();
         let dst_bytes = dst_builder.to_bytes().unwrap();
 
         let dst = Reader::new(&dst_bytes).unwrap();
@@ -565,10 +576,10 @@ mod tests {
         let bytes = two_segments(&seg0, &seg1);
         let src = Reader::new(&bytes).unwrap();
 
-        let dst_builder = Builder::new_default();
+        let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::default_limits();
-        copy_pointer_at(&dst_root, 0, &src, 0, 1, &mut budget).expect("the copy succeeds");
+        copy_pointer_at(&dst_root, dst_builder.arena_mut(), 0, &src, 0, 1, &mut budget).expect("the copy succeeds");
         let dst_bytes = dst_builder.to_bytes().unwrap();
 
         let dst = Reader::new(&dst_bytes).unwrap();
@@ -624,10 +635,10 @@ mod tests {
         let bytes = two_segments(&seg0, &[0]);
         let src = Reader::new(&bytes).expect("the reference layout parses");
 
-        let dst_builder = Builder::new_default();
+        let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::default_limits();
-        copy_pointer_at(&dst_root, 0, &src, 0, 1, &mut budget).expect("the copy succeeds");
+        copy_pointer_at(&dst_root, dst_builder.arena_mut(), 0, &src, 0, 1, &mut budget).expect("the copy succeeds");
         let dst_bytes = dst_builder.to_bytes().unwrap();
 
         let dst = Reader::new(&dst_bytes).unwrap();
@@ -671,18 +682,18 @@ mod tests {
 
     #[test]
     fn copies_capability_indices() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(0, 2).unwrap();
-        root.set_capability(0, 4).unwrap();
-        root.set_capability(1, 0).unwrap();
+        root.set_capability(builder.arena_mut(), 0, 4).unwrap();
+        root.set_capability(builder.arena_mut(), 1, 0).unwrap();
         let src_bytes = builder.to_bytes().unwrap();
         let src = Reader::new(&src_bytes).unwrap();
 
         // The root struct itself is copied, so its slots come across intact.
-        let dst_builder = Builder::new_default();
+        let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::default_limits();
-        copy_root(&dst_root, 0, &src, &mut budget).unwrap();
+        copy_root(&dst_root, dst_builder.arena_mut(), 0, &src, &mut budget).unwrap();
         let dst_bytes = dst_builder.to_bytes().unwrap();
 
         let dst = Reader::new(&dst_bytes).unwrap();
@@ -699,17 +710,17 @@ mod tests {
     #[test]
     fn preserves_declared_shape_without_trimming() {
         // A root with two data words, only the first of which is written.
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(2, 1).unwrap();
-        root.set_u32(0, 9).unwrap();
-        root.set_text(0, "x").unwrap();
+        root.set_u32(builder.arena_mut(), 0, 9).unwrap();
+        root.set_text(builder.arena_mut(), 0, "x").unwrap();
         let src_bytes = builder.to_bytes().unwrap();
 
         let src = Reader::new(&src_bytes).unwrap();
-        let dst_builder = Builder::new_default();
+        let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::default_limits();
-        copy_root(&dst_root, 0, &src, &mut budget).unwrap();
+        copy_root(&dst_root, dst_builder.arena_mut(), 0, &src, &mut budget).unwrap();
         let dst_bytes = dst_builder.to_bytes().unwrap();
 
         let dst = Reader::new(&dst_bytes).unwrap();
@@ -727,15 +738,15 @@ mod tests {
     /// A null root leaves the destination slot alone.
     #[test]
     fn null_root_copies_nothing() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         builder.init_root_struct(0, 0).unwrap();
         let src_bytes = builder.to_bytes().unwrap();
         let src = Reader::new(&src_bytes).unwrap();
 
-        let dst_builder = Builder::new_default();
+        let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::default_limits();
-        copy_root(&dst_root, 0, &src, &mut budget).unwrap();
+        copy_root(&dst_root, dst_builder.arena_mut(), 0, &src, &mut budget).unwrap();
         let dst_bytes = dst_builder.to_bytes().unwrap();
         let dst = Reader::new(&dst_bytes).unwrap();
         let mut budget = Budget::new(1024);
@@ -753,16 +764,16 @@ mod tests {
     /// drops. This test isolates the charge so its absence is observable.
     #[test]
     fn a_bare_struct_charges_exactly_its_own_words() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         // 3 data words, no pointers: the copy must charge 3.
         builder.init_root_struct(3, 0).unwrap();
         let src_bytes = builder.to_bytes().unwrap();
         let src = Reader::new(&src_bytes).unwrap();
 
-        let dst_builder = Builder::new_default();
+        let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::new(16);
-        copy_root(&dst_root, 0, &src, &mut budget).expect("the copy succeeds");
+        copy_root(&dst_root, dst_builder.arena_mut(), 0, &src, &mut budget).expect("the copy succeeds");
 
         assert_eq!(
             budget.remaining(),
@@ -779,14 +790,14 @@ mod tests {
     /// rule the field path is tested against.
     #[test]
     fn copying_an_object_as_a_root_charges_the_same() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         builder.init_root_struct(3, 0).unwrap();
         let src_bytes = builder.to_bytes().unwrap();
         let src = Reader::new(&src_bytes).unwrap();
 
         let mut budget = Budget::new(16);
-        let dst = Builder::new_default();
-        copy_object_as_root(&dst, &src, 0, 0, &mut budget).expect("the copy succeeds");
+        let mut dst = Builder::new_default();
+        copy_object_as_root(&mut dst, &src, 0, 0, &mut budget).expect("the copy succeeds");
         assert_eq!(
             budget.remaining(),
             13,
@@ -809,11 +820,11 @@ mod tests {
         // not on the error kind.
         let src_bytes = source();
         let src = Reader::new(&src_bytes).unwrap();
-        let dst_builder = Builder::new_default();
+        let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
 
         let mut budget = Budget::new(1024);
-        copy_root(&dst_root, 0, &src, &mut budget).expect("a generous budget is enough");
+        copy_root(&dst_root, dst_builder.arena_mut(), 0, &src, &mut budget).expect("a generous budget is enough");
         assert!(
             budget.remaining() < 1024,
             "the copy must charge for what it copied, not just succeed"
@@ -822,20 +833,20 @@ mod tests {
         // And one word less than the observed cost must fail, which pins the charge to
         // this message rather than to a coincidental limit.
         let spent = 1024 - budget.remaining();
-        let dst_builder = Builder::new_default();
+        let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut tight = Budget::new(spent.saturating_sub(1));
         assert_eq!(
-            copy_root(&dst_root, 0, &src, &mut tight).unwrap_err(),
+            copy_root(&dst_root, dst_builder.arena_mut(), 0, &src, &mut tight).unwrap_err(),
             Error::LimitExceeded,
             "a budget one word short must be refused"
         );
 
         // The same budget exactly must be accepted, so the charge is not off by one.
-        let dst_builder = Builder::new_default();
+        let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut exact = Budget::new(spent);
-        copy_root(&dst_root, 0, &src, &mut exact).expect("the exact cost is enough");
+        copy_root(&dst_root, dst_builder.arena_mut(), 0, &src, &mut exact).expect("the exact cost is enough");
     }
 
     /// A deeply nested message is refused rather than overflowing the stack.
@@ -849,22 +860,22 @@ mod tests {
     #[test]
     fn a_deeply_nested_message_is_refused_not_overflowed() {
         // A chain of structs, each holding one pointer to the next.
-        let builder = crate::message::Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
         let mut current = root;
         for _ in 0..2_000 {
-            current = current.init_struct(0, 0, 1).unwrap();
+            current = current.init_struct(builder.arena_mut(), 0, 0, 1).unwrap();
         }
         let bytes = builder.to_bytes().unwrap();
 
         let src = Reader::new(&bytes).unwrap();
-        let dst = crate::message::Builder::new_default();
+        let mut dst = crate::message::Builder::new_default();
         let dst_root = dst.init_root_struct(0, 1).unwrap();
 
         // The nesting budget is what stops the recursion; it must be enough that the
         // chain is what runs out first, not the budget's own default.
         let mut budget = Budget::with_nesting(4_000, 1);
-        let error = copy_root(&dst_root, 0, &src, &mut budget).unwrap_err();
+        let error = copy_root(&dst_root, dst.arena_mut(), 0, &src, &mut budget).unwrap_err();
         assert!(
             matches!(error, Error::NestingLimitExceeded | Error::LimitExceeded),
             "a 2000-deep chain must be refused by a limit, not by a crash: got {error:?}"
@@ -874,7 +885,13 @@ mod tests {
         // specifically — it is the one the recursion depends on.
         let mut tight = Budget::with_nesting(64, 1);
         let error =
-            copy_root(&dst.init_root_struct(0, 1).unwrap(), 0, &src, &mut tight).unwrap_err();
+            copy_root(
+                &dst.init_root_struct(0, 1).unwrap(),
+                dst.arena_mut(),
+                0,
+                &src,
+                &mut tight,
+            ).unwrap_err();
         assert!(
             matches!(error, Error::NestingLimitExceeded | Error::LimitExceeded),
             "expected a depth failure, got {error:?}"

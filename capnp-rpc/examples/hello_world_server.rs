@@ -55,10 +55,10 @@ impl hello_world_capnp::hello_world::Server for HelloWorld {
 
         // `SayHelloResults.reply` is a group, so the results root holds a pointer to
         // `HelloReply`; the generated builder would express the same shape.
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let results = builder.init_root_struct(0, 1)?;
-        let reply = results.init_struct(0, 0, 1)?;
-        reply.set_text(0, &format!("Hello, {name}!"))?;
+        let reply = results.init_struct(builder.arena_mut(), 0, 0, 1)?;
+        reply.set_text(builder.arena_mut(), 0, &format!("Hello, {name}!"))?;
         Results::new(Arc::new(builder.to_bytes()?))
 
     }

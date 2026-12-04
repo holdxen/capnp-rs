@@ -20,6 +20,8 @@ pub use word::{
 
 #[cfg(feature = "alloc")]
 pub mod arena;
+#[cfg(feature = "alloc")]
+pub use arena::Arena;
 mod budget;
 #[cfg(feature = "alloc")]
 pub mod builder;

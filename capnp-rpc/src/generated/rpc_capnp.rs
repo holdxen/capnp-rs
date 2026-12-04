@@ -211,35 +211,35 @@ pub mod message {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Selects the active union member.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
         #[inline]
-        pub fn set_which(&self, which: MessageWhich) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(0, which as u16)
+        pub fn set_which(&self, arena: &mut ::capnp::message::Arena, which: MessageWhich) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 0, which as u16)
         }
         /// The active union member.
         #[must_use]
         #[inline]
-        pub fn which(&self) -> Option<MessageWhich> {
-            MessageWhich::from_code(self.builder.get_u16(0).unwrap_or(0))
+        pub fn which(&self, arena: &mut ::capnp::message::Arena) -> Option<MessageWhich> {
+            MessageWhich::from_code(self.builder.get_u16(arena, 0).unwrap_or(0))
         }
         /// Initializes `unimplemented`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_unimplemented(&self) -> ::capnp::error::Result<self::Builder<'a>> {
-            self.builder.set_u16(0, 0)?;
+        pub fn init_unimplemented(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<self::Builder> {
+            self.builder.set_u16(arena, 0, 0)?;
 
-            let inner = self.builder.init_struct(0, 1, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 1)?;
             Ok(self::Builder { builder: inner })
         }
         /// Initializes `abort`, overwriting any previous value.
@@ -247,10 +247,10 @@ pub mod message {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_abort(&self) -> ::capnp::error::Result<super::exception::Builder<'a>> {
-            self.builder.set_u16(0, 1)?;
+        pub fn init_abort(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::exception::Builder> {
+            self.builder.set_u16(arena, 0, 1)?;
 
-            let inner = self.builder.init_struct(0, 1, 3)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 3)?;
             Ok(super::exception::Builder { builder: inner })
         }
         /// Initializes `bootstrap`, overwriting any previous value.
@@ -258,10 +258,10 @@ pub mod message {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_bootstrap(&self) -> ::capnp::error::Result<super::bootstrap::Builder<'a>> {
-            self.builder.set_u16(0, 8)?;
+        pub fn init_bootstrap(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::bootstrap::Builder> {
+            self.builder.set_u16(arena, 0, 8)?;
 
-            let inner = self.builder.init_struct(0, 1, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 1)?;
             Ok(super::bootstrap::Builder { builder: inner })
         }
         /// Initializes `call`, overwriting any previous value.
@@ -269,10 +269,10 @@ pub mod message {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_call(&self) -> ::capnp::error::Result<super::call::Builder<'a>> {
-            self.builder.set_u16(0, 2)?;
+        pub fn init_call(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::call::Builder> {
+            self.builder.set_u16(arena, 0, 2)?;
 
-            let inner = self.builder.init_struct(0, 3, 3)?;
+            let inner = self.builder.init_struct(arena, 0, 3, 3)?;
             Ok(super::call::Builder { builder: inner })
         }
         /// Initializes `return`, overwriting any previous value.
@@ -280,10 +280,10 @@ pub mod message {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_return(&self) -> ::capnp::error::Result<super::r#return::Builder<'a>> {
-            self.builder.set_u16(0, 3)?;
+        pub fn init_return(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::r#return::Builder> {
+            self.builder.set_u16(arena, 0, 3)?;
 
-            let inner = self.builder.init_struct(0, 2, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 2, 1)?;
             Ok(super::r#return::Builder { builder: inner })
         }
         /// Initializes `finish`, overwriting any previous value.
@@ -291,10 +291,10 @@ pub mod message {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_finish(&self) -> ::capnp::error::Result<super::finish::Builder<'a>> {
-            self.builder.set_u16(0, 4)?;
+        pub fn init_finish(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::finish::Builder> {
+            self.builder.set_u16(arena, 0, 4)?;
 
-            let inner = self.builder.init_struct(0, 1, 0)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 0)?;
             Ok(super::finish::Builder { builder: inner })
         }
         /// Initializes `resolve`, overwriting any previous value.
@@ -302,10 +302,10 @@ pub mod message {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_resolve(&self) -> ::capnp::error::Result<super::resolve::Builder<'a>> {
-            self.builder.set_u16(0, 5)?;
+        pub fn init_resolve(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::resolve::Builder> {
+            self.builder.set_u16(arena, 0, 5)?;
 
-            let inner = self.builder.init_struct(0, 1, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 1)?;
             Ok(super::resolve::Builder { builder: inner })
         }
         /// Initializes `release`, overwriting any previous value.
@@ -313,10 +313,10 @@ pub mod message {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_release(&self) -> ::capnp::error::Result<super::release::Builder<'a>> {
-            self.builder.set_u16(0, 6)?;
+        pub fn init_release(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::release::Builder> {
+            self.builder.set_u16(arena, 0, 6)?;
 
-            let inner = self.builder.init_struct(0, 1, 0)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 0)?;
             Ok(super::release::Builder { builder: inner })
         }
         /// Initializes `disembargo`, overwriting any previous value.
@@ -324,10 +324,10 @@ pub mod message {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_disembargo(&self) -> ::capnp::error::Result<super::disembargo::Builder<'a>> {
-            self.builder.set_u16(0, 13)?;
+        pub fn init_disembargo(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::disembargo::Builder> {
+            self.builder.set_u16(arena, 0, 13)?;
 
-            let inner = self.builder.init_struct(0, 1, 2)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 2)?;
             Ok(super::disembargo::Builder { builder: inner })
         }
         /// Initializes `provide`, overwriting any previous value.
@@ -335,10 +335,10 @@ pub mod message {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_provide(&self) -> ::capnp::error::Result<super::provide::Builder<'a>> {
-            self.builder.set_u16(0, 10)?;
+        pub fn init_provide(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::provide::Builder> {
+            self.builder.set_u16(arena, 0, 10)?;
 
-            let inner = self.builder.init_struct(0, 1, 2)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 2)?;
             Ok(super::provide::Builder { builder: inner })
         }
         /// Initializes `accept`, overwriting any previous value.
@@ -346,10 +346,10 @@ pub mod message {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_accept(&self) -> ::capnp::error::Result<super::accept::Builder<'a>> {
-            self.builder.set_u16(0, 11)?;
+        pub fn init_accept(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::accept::Builder> {
+            self.builder.set_u16(arena, 0, 11)?;
 
-            let inner = self.builder.init_struct(0, 1, 2)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 2)?;
             Ok(super::accept::Builder { builder: inner })
         }
         /// Initializes `thirdPartyAnswer`, overwriting any previous value.
@@ -357,10 +357,10 @@ pub mod message {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_third_party_answer(&self) -> ::capnp::error::Result<super::third_party_answer::Builder<'a>> {
-            self.builder.set_u16(0, 14)?;
+        pub fn init_third_party_answer(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::third_party_answer::Builder> {
+            self.builder.set_u16(arena, 0, 14)?;
 
-            let inner = self.builder.init_struct(0, 1, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 1)?;
             Ok(super::third_party_answer::Builder { builder: inner })
         }
         /// Initializes `join`, overwriting any previous value.
@@ -368,10 +368,10 @@ pub mod message {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_join(&self) -> ::capnp::error::Result<super::join::Builder<'a>> {
-            self.builder.set_u16(0, 12)?;
+        pub fn init_join(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::join::Builder> {
+            self.builder.set_u16(arena, 0, 12)?;
 
-            let inner = self.builder.init_struct(0, 1, 2)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 2)?;
             Ok(super::join::Builder { builder: inner })
         }
     }
@@ -583,65 +583,65 @@ pub mod exception {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `reason` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_reason(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_reason(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
         /// Sets `type`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_type(&self, value: self::r#type::Type) -> ::capnp::error::Result<()> {
+        pub fn set_type(&self, arena: &mut ::capnp::message::Arena, value: self::r#type::Type) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u16(2, value as u16)
+            self.builder.set_u16(arena, 2, value as u16)
         }
         /// Sets `obsoleteIsCallersFault`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
         #[inline]
-        pub fn set_obsolete_is_callers_fault(&self, value: bool) -> ::capnp::error::Result<()> {
+        pub fn set_obsolete_is_callers_fault(&self, arena: &mut ::capnp::message::Arena, value: bool) -> ::capnp::error::Result<()> {
 
-            self.builder.set_bool_field_mask(0, value, true)
+            self.builder.set_bool_field_mask(arena, 0, value, true)
         }
         /// Sets `obsoleteDurability`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_obsolete_durability(&self, value: u16) -> ::capnp::error::Result<()> {
+        pub fn set_obsolete_durability(&self, arena: &mut ::capnp::message::Arena, value: u16) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u16(1, value)
+            self.builder.set_u16(arena, 1, value)
         }
         /// Sets `trace` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_trace(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_trace(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(1, value)
+            self.builder.set_text(arena, 1, value)
         }
         /// Initializes `details` with `count` elements, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index or count is out of range.
         #[inline]
-        pub fn init_details(&self, count: usize) -> ::capnp::error::Result<Vec<self::detail::Builder<'a>>> {
+        pub fn init_details(&self, arena: &mut ::capnp::message::Arena, count: usize) -> ::capnp::error::Result<Vec<self::detail::Builder>> {
 
-            let list = self.builder.init_struct_list(2, count, 1, 1)?;
+            let list = self.builder.init_struct_list(arena, 2, count, 1, 1)?;
             let mut elements = Vec::with_capacity(count);
             for index in 0..count {
                 let inner = self.builder.get_struct_element(list, index)?;
@@ -758,29 +758,29 @@ impl ::core::convert::TryFrom<u16> for Type {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `detailId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_detail_id(&self, value: u64) -> ::capnp::error::Result<()> {
+        pub fn set_detail_id(&self, arena: &mut ::capnp::message::Arena, value: u64) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u64(0, value)
+            self.builder.set_u64(arena, 0, value)
         }
         /// Sets `data` from raw bytes.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_data(&self, value: &[u8]) -> ::capnp::error::Result<()> {
+        pub fn set_data(&self, arena: &mut ::capnp::message::Arena, value: &[u8]) -> ::capnp::error::Result<()> {
 
-            self.builder.set_data(0, value)
+            self.builder.set_data(arena, 0, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -936,29 +936,29 @@ pub mod call {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `questionId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
+        pub fn set_question_id(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
         /// Initializes `target`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_target(&self) -> ::capnp::error::Result<super::message_target::Builder<'a>> {
+        pub fn init_target(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::message_target::Builder> {
 
-            let inner = self.builder.init_struct(0, 1, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 1)?;
             Ok(super::message_target::Builder { builder: inner })
         }
         /// Sets `interfaceId`.
@@ -966,60 +966,60 @@ pub mod call {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_interface_id(&self, value: u64) -> ::capnp::error::Result<()> {
+        pub fn set_interface_id(&self, arena: &mut ::capnp::message::Arena, value: u64) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u64(1, value)
+            self.builder.set_u64(arena, 1, value)
         }
         /// Sets `methodId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_method_id(&self, value: u16) -> ::capnp::error::Result<()> {
+        pub fn set_method_id(&self, arena: &mut ::capnp::message::Arena, value: u16) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u16(2, value)
+            self.builder.set_u16(arena, 2, value)
         }
         /// Sets `allowThirdPartyTailCall`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
         #[inline]
-        pub fn set_allow_third_party_tail_call(&self, value: bool) -> ::capnp::error::Result<()> {
+        pub fn set_allow_third_party_tail_call(&self, arena: &mut ::capnp::message::Arena, value: bool) -> ::capnp::error::Result<()> {
 
-            self.builder.set_bool_field_mask(128, value, true)
+            self.builder.set_bool_field_mask(arena, 128, value, true)
         }
         /// Sets `noPromisePipelining`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
         #[inline]
-        pub fn set_no_promise_pipelining(&self, value: bool) -> ::capnp::error::Result<()> {
+        pub fn set_no_promise_pipelining(&self, arena: &mut ::capnp::message::Arena, value: bool) -> ::capnp::error::Result<()> {
 
-            self.builder.set_bool_field_mask(129, value, true)
+            self.builder.set_bool_field_mask(arena, 129, value, true)
         }
         /// Sets `onlyPromisePipeline`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
         #[inline]
-        pub fn set_only_promise_pipeline(&self, value: bool) -> ::capnp::error::Result<()> {
+        pub fn set_only_promise_pipeline(&self, arena: &mut ::capnp::message::Arena, value: bool) -> ::capnp::error::Result<()> {
 
-            self.builder.set_bool_field_mask(130, value, true)
+            self.builder.set_bool_field_mask(arena, 130, value, true)
         }
         /// Initializes `params`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_params(&self) -> ::capnp::error::Result<super::payload::Builder<'a>> {
+        pub fn init_params(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::payload::Builder> {
 
-            let inner = self.builder.init_struct(1, 0, 2)?;
+            let inner = self.builder.init_struct(arena, 1, 0, 2)?;
             Ok(super::payload::Builder { builder: inner })
         }
         /// A mutable view of the `sendResultsTo` group, sharing this struct's storage.
         #[must_use]
         #[inline]
-        pub fn reborrow_send_results_to(&self) -> self::send_results_to::Builder<'a> {
+        pub fn reborrow_send_results_to(&self) -> self::send_results_to::Builder {
             self::send_results_to::Builder { builder: self.builder }
         }
     }
@@ -1153,25 +1153,25 @@ pub mod call {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Selects the active union member.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
         #[inline]
-        pub fn set_which(&self, which: SendResultsToWhich) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(3, which as u16)
+        pub fn set_which(&self, arena: &mut ::capnp::message::Arena, which: SendResultsToWhich) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 3, which as u16)
         }
         /// The active union member.
         #[must_use]
         #[inline]
-        pub fn which(&self) -> Option<SendResultsToWhich> {
-            SendResultsToWhich::from_code(self.builder.get_u16(3).unwrap_or(0))
+        pub fn which(&self, arena: &mut ::capnp::message::Arena) -> Option<SendResultsToWhich> {
+            SendResultsToWhich::from_code(self.builder.get_u16(arena, 3).unwrap_or(0))
         }
     }
     /// The schema description for [`Reader`].
@@ -1341,62 +1341,62 @@ pub mod r#return {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Selects the active union member.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
         #[inline]
-        pub fn set_which(&self, which: ReturnWhich) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(3, which as u16)
+        pub fn set_which(&self, arena: &mut ::capnp::message::Arena, which: ReturnWhich) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 3, which as u16)
         }
         /// The active union member.
         #[must_use]
         #[inline]
-        pub fn which(&self) -> Option<ReturnWhich> {
-            ReturnWhich::from_code(self.builder.get_u16(3).unwrap_or(0))
+        pub fn which(&self, arena: &mut ::capnp::message::Arena) -> Option<ReturnWhich> {
+            ReturnWhich::from_code(self.builder.get_u16(arena, 3).unwrap_or(0))
         }
         /// Sets `answerId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_answer_id(&self, value: u32) -> ::capnp::error::Result<()> {
+        pub fn set_answer_id(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
         /// Sets `releaseParamCaps`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
         #[inline]
-        pub fn set_release_param_caps(&self, value: bool) -> ::capnp::error::Result<()> {
+        pub fn set_release_param_caps(&self, arena: &mut ::capnp::message::Arena, value: bool) -> ::capnp::error::Result<()> {
 
-            self.builder.set_bool_field_mask(32, value, true)
+            self.builder.set_bool_field_mask(arena, 32, value, true)
         }
         /// Sets `noFinishNeeded`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
         #[inline]
-        pub fn set_no_finish_needed(&self, value: bool) -> ::capnp::error::Result<()> {
+        pub fn set_no_finish_needed(&self, arena: &mut ::capnp::message::Arena, value: bool) -> ::capnp::error::Result<()> {
 
-            self.builder.set_bool_field_mask(33, value, true)
+            self.builder.set_bool_field_mask(arena, 33, value, true)
         }
         /// Initializes `results`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_results(&self) -> ::capnp::error::Result<super::payload::Builder<'a>> {
-            self.builder.set_u16(3, 0)?;
+        pub fn init_results(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::payload::Builder> {
+            self.builder.set_u16(arena, 3, 0)?;
 
-            let inner = self.builder.init_struct(0, 0, 2)?;
+            let inner = self.builder.init_struct(arena, 0, 0, 2)?;
             Ok(super::payload::Builder { builder: inner })
         }
         /// Initializes `exception`, overwriting any previous value.
@@ -1404,10 +1404,10 @@ pub mod r#return {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_exception(&self) -> ::capnp::error::Result<super::exception::Builder<'a>> {
-            self.builder.set_u16(3, 1)?;
+        pub fn init_exception(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::exception::Builder> {
+            self.builder.set_u16(arena, 3, 1)?;
 
-            let inner = self.builder.init_struct(0, 1, 3)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 3)?;
             Ok(super::exception::Builder { builder: inner })
         }
         /// Sets `takeFromOtherQuestion`.
@@ -1415,10 +1415,10 @@ pub mod r#return {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_take_from_other_question(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(3, 4)?;
+        pub fn set_take_from_other_question(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 3, 4)?;
 
-            self.builder.set_u32(2, value)
+            self.builder.set_u32(arena, 2, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -1551,38 +1551,38 @@ pub mod finish {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `questionId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
+        pub fn set_question_id(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
         /// Sets `releaseResultCaps`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
         #[inline]
-        pub fn set_release_result_caps(&self, value: bool) -> ::capnp::error::Result<()> {
+        pub fn set_release_result_caps(&self, arena: &mut ::capnp::message::Arena, value: bool) -> ::capnp::error::Result<()> {
 
-            self.builder.set_bool_field_mask(32, value, true)
+            self.builder.set_bool_field_mask(arena, 32, value, true)
         }
         /// Sets `requireEarlyCancellationWorkaround`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the bit is outside the data section.
         #[inline]
-        pub fn set_require_early_cancellation_workaround(&self, value: bool) -> ::capnp::error::Result<()> {
+        pub fn set_require_early_cancellation_workaround(&self, arena: &mut ::capnp::message::Arena, value: bool) -> ::capnp::error::Result<()> {
 
-            self.builder.set_bool_field_mask(33, value, true)
+            self.builder.set_bool_field_mask(arena, 33, value, true)
         }
     }
     /// The schema description for [`Reader`].
@@ -1720,44 +1720,44 @@ pub mod resolve {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Selects the active union member.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
         #[inline]
-        pub fn set_which(&self, which: ResolveWhich) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(2, which as u16)
+        pub fn set_which(&self, arena: &mut ::capnp::message::Arena, which: ResolveWhich) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 2, which as u16)
         }
         /// The active union member.
         #[must_use]
         #[inline]
-        pub fn which(&self) -> Option<ResolveWhich> {
-            ResolveWhich::from_code(self.builder.get_u16(2).unwrap_or(0))
+        pub fn which(&self, arena: &mut ::capnp::message::Arena) -> Option<ResolveWhich> {
+            ResolveWhich::from_code(self.builder.get_u16(arena, 2).unwrap_or(0))
         }
         /// Sets `promiseId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_promise_id(&self, value: u32) -> ::capnp::error::Result<()> {
+        pub fn set_promise_id(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
         /// Initializes `cap`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_cap(&self) -> ::capnp::error::Result<super::cap_descriptor::Builder<'a>> {
-            self.builder.set_u16(2, 0)?;
+        pub fn init_cap(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::cap_descriptor::Builder> {
+            self.builder.set_u16(arena, 2, 0)?;
 
-            let inner = self.builder.init_struct(0, 1, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 1)?;
             Ok(super::cap_descriptor::Builder { builder: inner })
         }
         /// Initializes `exception`, overwriting any previous value.
@@ -1765,10 +1765,10 @@ pub mod resolve {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_exception(&self) -> ::capnp::error::Result<super::exception::Builder<'a>> {
-            self.builder.set_u16(2, 1)?;
+        pub fn init_exception(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::exception::Builder> {
+            self.builder.set_u16(arena, 2, 1)?;
 
-            let inner = self.builder.init_struct(0, 1, 3)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 3)?;
             Ok(super::exception::Builder { builder: inner })
         }
     }
@@ -1855,29 +1855,29 @@ pub mod release {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `id`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_id(&self, value: u32) -> ::capnp::error::Result<()> {
+        pub fn set_id(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
         /// Sets `referenceCount`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_reference_count(&self, value: u32) -> ::capnp::error::Result<()> {
+        pub fn set_reference_count(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u32(1, value)
+            self.builder.set_u32(arena, 1, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -1955,20 +1955,20 @@ pub mod bootstrap {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `questionId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
+        pub fn set_question_id(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -2056,29 +2056,29 @@ pub mod provide {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `questionId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
+        pub fn set_question_id(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
         /// Initializes `target`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_target(&self) -> ::capnp::error::Result<super::message_target::Builder<'a>> {
+        pub fn init_target(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::message_target::Builder> {
 
-            let inner = self.builder.init_struct(0, 1, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 1)?;
             Ok(super::message_target::Builder { builder: inner })
         }
     }
@@ -2171,29 +2171,29 @@ pub mod accept {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `questionId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
+        pub fn set_question_id(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
         /// Sets `embargo` from raw bytes.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_embargo(&self, value: &[u8]) -> ::capnp::error::Result<()> {
+        pub fn set_embargo(&self, arena: &mut ::capnp::message::Arena, value: &[u8]) -> ::capnp::error::Result<()> {
 
-            self.builder.set_data(1, value)
+            self.builder.set_data(arena, 1, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -2288,29 +2288,29 @@ pub mod join {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `questionId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
+        pub fn set_question_id(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
         /// Initializes `target`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_target(&self) -> ::capnp::error::Result<super::message_target::Builder<'a>> {
+        pub fn init_target(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::message_target::Builder> {
 
-            let inner = self.builder.init_struct(0, 1, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 1)?;
             Ok(super::message_target::Builder { builder: inner })
         }
     }
@@ -2403,26 +2403,26 @@ pub mod disembargo {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Initializes `target`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_target(&self) -> ::capnp::error::Result<super::message_target::Builder<'a>> {
+        pub fn init_target(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::message_target::Builder> {
 
-            let inner = self.builder.init_struct(0, 1, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 1)?;
             Ok(super::message_target::Builder { builder: inner })
         }
         /// A mutable view of the `context` group, sharing this struct's storage.
         #[must_use]
         #[inline]
-        pub fn reborrow_context(&self) -> self::context::Builder<'a> {
+        pub fn reborrow_context(&self) -> self::context::Builder {
             self::context::Builder { builder: self.builder }
         }
     }
@@ -2516,55 +2516,55 @@ pub mod disembargo {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Selects the active union member.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
         #[inline]
-        pub fn set_which(&self, which: ContextWhich) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(2, which as u16)
+        pub fn set_which(&self, arena: &mut ::capnp::message::Arena, which: ContextWhich) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 2, which as u16)
         }
         /// The active union member.
         #[must_use]
         #[inline]
-        pub fn which(&self) -> Option<ContextWhich> {
-            ContextWhich::from_code(self.builder.get_u16(2).unwrap_or(0))
+        pub fn which(&self, arena: &mut ::capnp::message::Arena) -> Option<ContextWhich> {
+            ContextWhich::from_code(self.builder.get_u16(arena, 2).unwrap_or(0))
         }
         /// Sets `senderLoopback`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_sender_loopback(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(2, 0)?;
+        pub fn set_sender_loopback(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 2, 0)?;
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
         /// Sets `receiverLoopback`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_receiver_loopback(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(2, 1)?;
+        pub fn set_receiver_loopback(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 2, 1)?;
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
         /// Sets `accept` from raw bytes.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_accept(&self, value: &[u8]) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(2, 2)?;
+        pub fn set_accept(&self, arena: &mut ::capnp::message::Arena, value: &[u8]) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 2, 2)?;
 
-            self.builder.set_data(1, value)
+            self.builder.set_data(arena, 1, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -2650,20 +2650,20 @@ pub mod third_party_answer {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `answerId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_answer_id(&self, value: u32) -> ::capnp::error::Result<()> {
+        pub fn set_answer_id(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -2784,45 +2784,45 @@ pub mod message_target {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Selects the active union member.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
         #[inline]
-        pub fn set_which(&self, which: MessageTargetWhich) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(2, which as u16)
+        pub fn set_which(&self, arena: &mut ::capnp::message::Arena, which: MessageTargetWhich) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 2, which as u16)
         }
         /// The active union member.
         #[must_use]
         #[inline]
-        pub fn which(&self) -> Option<MessageTargetWhich> {
-            MessageTargetWhich::from_code(self.builder.get_u16(2).unwrap_or(0))
+        pub fn which(&self, arena: &mut ::capnp::message::Arena) -> Option<MessageTargetWhich> {
+            MessageTargetWhich::from_code(self.builder.get_u16(arena, 2).unwrap_or(0))
         }
         /// Sets `importedCap`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_imported_cap(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(2, 0)?;
+        pub fn set_imported_cap(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 2, 0)?;
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
         /// Initializes `promisedAnswer`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_promised_answer(&self) -> ::capnp::error::Result<super::promised_answer::Builder<'a>> {
-            self.builder.set_u16(2, 1)?;
+        pub fn init_promised_answer(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::promised_answer::Builder> {
+            self.builder.set_u16(arena, 2, 1)?;
 
-            let inner = self.builder.init_struct(0, 1, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 1)?;
             Ok(super::promised_answer::Builder { builder: inner })
         }
     }
@@ -2907,20 +2907,20 @@ pub mod payload {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Initializes `cap_table` with `count` elements, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index or count is out of range.
         #[inline]
-        pub fn init_cap_table(&self, count: usize) -> ::capnp::error::Result<Vec<super::cap_descriptor::Builder<'a>>> {
+        pub fn init_cap_table(&self, arena: &mut ::capnp::message::Arena, count: usize) -> ::capnp::error::Result<Vec<super::cap_descriptor::Builder>> {
 
-            let list = self.builder.init_struct_list(1, count, 1, 1)?;
+            let list = self.builder.init_struct_list(arena, 1, count, 1, 1)?;
             let mut elements = Vec::with_capacity(count);
             for index in 0..count {
                 let inner = self.builder.get_struct_element(list, index)?;
@@ -3011,29 +3011,29 @@ pub mod promised_answer {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `questionId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_question_id(&self, value: u32) -> ::capnp::error::Result<()> {
+        pub fn set_question_id(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
         /// Initializes `transform` with `count` elements, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index or count is out of range.
         #[inline]
-        pub fn init_transform(&self, count: usize) -> ::capnp::error::Result<Vec<self::op::Builder<'a>>> {
+        pub fn init_transform(&self, arena: &mut ::capnp::message::Arena, count: usize) -> ::capnp::error::Result<Vec<self::op::Builder>> {
 
-            let list = self.builder.init_struct_list(0, count, 1, 0)?;
+            let list = self.builder.init_struct_list(arena, 0, count, 1, 0)?;
             let mut elements = Vec::with_capacity(count);
             for index in 0..count {
                 let inner = self.builder.get_struct_element(list, index)?;
@@ -3121,35 +3121,35 @@ pub mod promised_answer {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Selects the active union member.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
         #[inline]
-        pub fn set_which(&self, which: OpWhich) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(0, which as u16)
+        pub fn set_which(&self, arena: &mut ::capnp::message::Arena, which: OpWhich) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 0, which as u16)
         }
         /// The active union member.
         #[must_use]
         #[inline]
-        pub fn which(&self) -> Option<OpWhich> {
-            OpWhich::from_code(self.builder.get_u16(0).unwrap_or(0))
+        pub fn which(&self, arena: &mut ::capnp::message::Arena) -> Option<OpWhich> {
+            OpWhich::from_code(self.builder.get_u16(arena, 0).unwrap_or(0))
         }
         /// Sets `getPointerField`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_get_pointer_field(&self, value: u16) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(0, 1)?;
+        pub fn set_get_pointer_field(&self, arena: &mut ::capnp::message::Arena, value: u16) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 0, 1)?;
 
-            self.builder.set_u16(1, value)
+            self.builder.set_u16(arena, 1, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -3336,65 +3336,65 @@ pub mod cap_descriptor {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Selects the active union member.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
         #[inline]
-        pub fn set_which(&self, which: CapDescriptorWhich) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(0, which as u16)
+        pub fn set_which(&self, arena: &mut ::capnp::message::Arena, which: CapDescriptorWhich) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 0, which as u16)
         }
         /// The active union member.
         #[must_use]
         #[inline]
-        pub fn which(&self) -> Option<CapDescriptorWhich> {
-            CapDescriptorWhich::from_code(self.builder.get_u16(0).unwrap_or(0))
+        pub fn which(&self, arena: &mut ::capnp::message::Arena) -> Option<CapDescriptorWhich> {
+            CapDescriptorWhich::from_code(self.builder.get_u16(arena, 0).unwrap_or(0))
         }
         /// Sets `senderHosted`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_sender_hosted(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(0, 1)?;
+        pub fn set_sender_hosted(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 0, 1)?;
 
-            self.builder.set_u32(1, value)
+            self.builder.set_u32(arena, 1, value)
         }
         /// Sets `senderPromise`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_sender_promise(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(0, 2)?;
+        pub fn set_sender_promise(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 0, 2)?;
 
-            self.builder.set_u32(1, value)
+            self.builder.set_u32(arena, 1, value)
         }
         /// Sets `receiverHosted`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_receiver_hosted(&self, value: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(0, 3)?;
+        pub fn set_receiver_hosted(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 0, 3)?;
 
-            self.builder.set_u32(1, value)
+            self.builder.set_u32(arena, 1, value)
         }
         /// Initializes `receiverAnswer`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_receiver_answer(&self) -> ::capnp::error::Result<super::promised_answer::Builder<'a>> {
-            self.builder.set_u16(0, 4)?;
+        pub fn init_receiver_answer(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::promised_answer::Builder> {
+            self.builder.set_u16(arena, 0, 4)?;
 
-            let inner = self.builder.init_struct(0, 1, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 1)?;
             Ok(super::promised_answer::Builder { builder: inner })
         }
         /// Initializes `thirdPartyHosted`, overwriting any previous value.
@@ -3402,10 +3402,10 @@ pub mod cap_descriptor {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_third_party_hosted(&self) -> ::capnp::error::Result<super::third_party_cap_descriptor::Builder<'a>> {
-            self.builder.set_u16(0, 5)?;
+        pub fn init_third_party_hosted(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::third_party_cap_descriptor::Builder> {
+            self.builder.set_u16(arena, 0, 5)?;
 
-            let inner = self.builder.init_struct(0, 1, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 1, 1)?;
             Ok(super::third_party_cap_descriptor::Builder { builder: inner })
         }
         /// Sets `attachedFd`.
@@ -3413,9 +3413,9 @@ pub mod cap_descriptor {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_attached_fd(&self, value: u8) -> ::capnp::error::Result<()> {
+        pub fn set_attached_fd(&self, arena: &mut ::capnp::message::Arena, value: u8) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u8_masked(2, value, 255u8)
+            self.builder.set_u8_masked(arena, 2, value, 255u8)
         }
     }
     /// The schema description for [`Reader`].
@@ -3528,20 +3528,20 @@ pub mod third_party_cap_descriptor {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `vineId`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_vine_id(&self, value: u32) -> ::capnp::error::Result<()> {
+        pub fn set_vine_id(&self, arena: &mut ::capnp::message::Arena, value: u32) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u32(0, value)
+            self.builder.set_u32(arena, 0, value)
         }
     }
     /// The schema description for [`Reader`].

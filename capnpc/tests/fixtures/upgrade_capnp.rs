@@ -14,44 +14,44 @@ pub mod test_any_pointer {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Reads `any` as a struct of the given shape, upgrading it in place when the existing object is smaller.
         ///
         /// # Errors
         /// [`::capnp::error::Error::NotAStruct`] when the slot holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
         #[inline]
-        pub fn get_any_as_struct(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder<'a>> {
+        pub fn get_any_as_struct(&self, arena: &mut ::capnp::message::Arena, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder> {
 
-            self.builder.get_struct_at(0, data_words, pointer_count)
+            self.builder.get_struct_at(arena, 0, data_words, pointer_count)
         }
         /// Initializes `any` as a struct of the given shape, overwriting any previous value.
         #[inline]
-        pub fn init_any_as_struct(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder<'a>> {
+        pub fn init_any_as_struct(&self, arena: &mut ::capnp::message::Arena, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder> {
 
-            self.builder.init_struct(0, data_words, pointer_count)
+            self.builder.init_struct(arena, 0, data_words, pointer_count)
         }
         /// Reads `any` as a primitive list, widening elements in place when the target is wider.
         #[inline]
-        pub fn get_any_as_list(&self, element_size: ::capnp::wire::ElementSize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
+        pub fn get_any_as_list(&self, arena: &mut ::capnp::message::Arena, element_size: ::capnp::wire::ElementSize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
 
-            self.builder.get_list_as(0, element_size)
+            self.builder.get_list_as(arena, 0, element_size)
         }
         /// Initializes `any` as a primitive list of `count` elements.
         #[inline]
-        pub fn init_any_as_list(&self, element_size: ::capnp::wire::ElementSize, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
+        pub fn init_any_as_list(&self, arena: &mut ::capnp::message::Arena, element_size: ::capnp::wire::ElementSize, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
 
-            self.builder.init_list(0, element_size, count)
+            self.builder.init_list(arena, 0, element_size, count)
         }
         /// Reads `any` as a struct list, upgrading a primitive or pointer list in place.
         #[inline]
-        pub fn get_any_as_struct_list(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
+        pub fn get_any_as_struct_list(&self, arena: &mut ::capnp::message::Arena, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {
 
-            self.builder.get_as_struct_list(0, data_words, pointer_count)
+            self.builder.get_as_struct_list(arena, 0, data_words, pointer_count)
         }
     }
     /// The schema description for [`Reader`].
@@ -140,38 +140,38 @@ pub mod test_old_version {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `old1`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_old1(&self, value: i64) -> ::capnp::error::Result<()> {
+        pub fn set_old1(&self, arena: &mut ::capnp::message::Arena, value: i64) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u64(0, value as u64)
+            self.builder.set_u64(arena, 0, value as u64)
         }
         /// Sets `old2` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_old2(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_old2(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
         /// Initializes `old3`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_old3(&self) -> ::capnp::error::Result<self::Builder<'a>> {
+        pub fn init_old3(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<self::Builder> {
 
-            let inner = self.builder.init_struct(1, 1, 2)?;
+            let inner = self.builder.init_struct(arena, 1, 1, 2)?;
             Ok(self::Builder { builder: inner })
         }
         /// Returns a mutable view of `old3`, upgrading it in place when it was written with an older, smaller schema.
@@ -179,8 +179,8 @@ pub mod test_old_version {
         /// # Errors
         /// [`::capnp::error::Error::NotAStruct`] when the field holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
         #[inline]
-        pub fn get_old3(&self) -> ::capnp::error::Result<self::Builder<'a>> {
-            let inner = self.builder.get_struct_at(1, 1, 2)?;
+        pub fn get_old3(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<self::Builder> {
+            let inner = self.builder.get_struct_at(arena, 1, 1, 2)?;
             Ok(self::Builder { builder: inner })
         }
     }
@@ -301,38 +301,38 @@ pub mod test_new_version {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `old1`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_old1(&self, value: i64) -> ::capnp::error::Result<()> {
+        pub fn set_old1(&self, arena: &mut ::capnp::message::Arena, value: i64) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u64(0, value as u64)
+            self.builder.set_u64(arena, 0, value as u64)
         }
         /// Sets `old2` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_old2(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_old2(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
         /// Initializes `old3`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_old3(&self) -> ::capnp::error::Result<self::Builder<'a>> {
+        pub fn init_old3(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<self::Builder> {
 
-            let inner = self.builder.init_struct(1, 2, 3)?;
+            let inner = self.builder.init_struct(arena, 1, 2, 3)?;
             Ok(self::Builder { builder: inner })
         }
         /// Returns a mutable view of `old3`, upgrading it in place when it was written with an older, smaller schema.
@@ -340,8 +340,8 @@ pub mod test_new_version {
         /// # Errors
         /// [`::capnp::error::Error::NotAStruct`] when the field holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
         #[inline]
-        pub fn get_old3(&self) -> ::capnp::error::Result<self::Builder<'a>> {
-            let inner = self.builder.get_struct_at(1, 2, 3)?;
+        pub fn get_old3(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<self::Builder> {
+            let inner = self.builder.get_struct_at(arena, 1, 2, 3)?;
             Ok(self::Builder { builder: inner })
         }
         /// Sets `new1`.
@@ -349,18 +349,18 @@ pub mod test_new_version {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_new1(&self, value: i64) -> ::capnp::error::Result<()> {
+        pub fn set_new1(&self, arena: &mut ::capnp::message::Arena, value: i64) -> ::capnp::error::Result<()> {
 
-            self.builder.set_u64_masked(1, value as u64, 987u64)
+            self.builder.set_u64_masked(arena, 1, value as u64, 987u64)
         }
         /// Sets `new2` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_new2(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_new2(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(2, value)
+            self.builder.set_text(arena, 2, value)
         }
     }
     /// The schema description for [`Reader`].

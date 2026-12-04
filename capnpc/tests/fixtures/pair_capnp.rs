@@ -22,20 +22,20 @@ pub mod item {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `name` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_name(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_name(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -97,12 +97,12 @@ pub mod pair {
     impl<'a> Reader<'a> {
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
     }
     /// The schema description for [`Reader`].
     pub static PAIR_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
@@ -158,20 +158,20 @@ pub mod pair {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Initializes `first`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_first(&self) -> ::capnp::error::Result<super::super::item::Builder<'a>> {
+        pub fn init_first(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::super::item::Builder> {
 
-            let inner = self.builder.init_struct(0, 0, 1)?;
+            let inner = self.builder.init_struct(arena, 0, 0, 1)?;
             Ok(super::super::item::Builder { builder: inner })
         }
         /// Returns a mutable view of `first`, upgrading it in place when it was written with an older, smaller schema.
@@ -179,8 +179,8 @@ pub mod pair {
         /// # Errors
         /// [`::capnp::error::Error::NotAStruct`] when the field holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
         #[inline]
-        pub fn get_first(&self) -> ::capnp::error::Result<super::super::item::Builder<'a>> {
-            let inner = self.builder.get_struct_at(0, 0, 1)?;
+        pub fn get_first(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::super::item::Builder> {
+            let inner = self.builder.get_struct_at(arena, 0, 0, 1)?;
             Ok(super::super::item::Builder { builder: inner })
         }
         /// Sets `second` from UTF-8 text.
@@ -188,9 +188,9 @@ pub mod pair {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_second(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_second(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(1, value)
+            self.builder.set_text(arena, 1, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -248,29 +248,29 @@ pub mod pair {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `first` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_first(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_first(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
         /// Initializes `second`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_second(&self) -> ::capnp::error::Result<super::super::item::Builder<'a>> {
+        pub fn init_second(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::super::item::Builder> {
 
-            let inner = self.builder.init_struct(1, 0, 1)?;
+            let inner = self.builder.init_struct(arena, 1, 0, 1)?;
             Ok(super::super::item::Builder { builder: inner })
         }
         /// Returns a mutable view of `second`, upgrading it in place when it was written with an older, smaller schema.
@@ -278,8 +278,8 @@ pub mod pair {
         /// # Errors
         /// [`::capnp::error::Error::NotAStruct`] when the field holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
         #[inline]
-        pub fn get_second(&self) -> ::capnp::error::Result<super::super::item::Builder<'a>> {
-            let inner = self.builder.get_struct_at(1, 0, 1)?;
+        pub fn get_second(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::super::item::Builder> {
+            let inner = self.builder.get_struct_at(arena, 1, 0, 1)?;
             Ok(super::super::item::Builder { builder: inner })
         }
     }
@@ -370,20 +370,20 @@ pub mod use_pair {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Initializes `pairIT`, overwriting any previous value.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_pair_i_t(&self) -> ::capnp::error::Result<super::pair::pair_item_text::Builder<'a>> {
+        pub fn init_pair_i_t(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::pair::pair_item_text::Builder> {
 
-            let inner = self.builder.init_struct(0, 0, 2)?;
+            let inner = self.builder.init_struct(arena, 0, 0, 2)?;
             Ok(super::pair::pair_item_text::Builder { builder: inner })
         }
         /// Returns a mutable view of `pairIT`, upgrading it in place when it was written with an older, smaller schema.
@@ -391,8 +391,8 @@ pub mod use_pair {
         /// # Errors
         /// [`::capnp::error::Error::NotAStruct`] when the field holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
         #[inline]
-        pub fn get_pair_i_t(&self) -> ::capnp::error::Result<super::pair::pair_item_text::Builder<'a>> {
-            let inner = self.builder.get_struct_at(0, 0, 2)?;
+        pub fn get_pair_i_t(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::pair::pair_item_text::Builder> {
+            let inner = self.builder.get_struct_at(arena, 0, 0, 2)?;
             Ok(super::pair::pair_item_text::Builder { builder: inner })
         }
         /// Initializes `pairTI`, overwriting any previous value.
@@ -400,9 +400,9 @@ pub mod use_pair {
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn init_pair_t_i(&self) -> ::capnp::error::Result<super::pair::pair_text_item::Builder<'a>> {
+        pub fn init_pair_t_i(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::pair::pair_text_item::Builder> {
 
-            let inner = self.builder.init_struct(1, 0, 2)?;
+            let inner = self.builder.init_struct(arena, 1, 0, 2)?;
             Ok(super::pair::pair_text_item::Builder { builder: inner })
         }
         /// Returns a mutable view of `pairTI`, upgrading it in place when it was written with an older, smaller schema.
@@ -410,8 +410,8 @@ pub mod use_pair {
         /// # Errors
         /// [`::capnp::error::Error::NotAStruct`] when the field holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit.
         #[inline]
-        pub fn get_pair_t_i(&self) -> ::capnp::error::Result<super::pair::pair_text_item::Builder<'a>> {
-            let inner = self.builder.get_struct_at(1, 0, 2)?;
+        pub fn get_pair_t_i(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<super::pair::pair_text_item::Builder> {
+            let inner = self.builder.get_struct_at(arena, 1, 0, 2)?;
             Ok(super::pair::pair_text_item::Builder { builder: inner })
         }
     }

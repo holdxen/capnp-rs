@@ -101,10 +101,11 @@ impose one.
 * **Multi-byte primitive lists lose zero-copy `as_slice`.** `&[u8] -> &[T]` requires
   asserting alignment, which safe Rust cannot express. Decode element-wise or expose
   `&[u8]`.
-* **Builders need a different arena shape.** Handles must be `Copy` indexes over a
-  `RefCell`-backed segment store; the consequence is that `&'a mut [u8]` views into a
-  message being written (`text::Builder::as_bytes_mut`) cannot be returned from safe
-  code. Keep one tiny `unsafe` boundary for that, or drop the API.
+* **Builders need a different arena shape.** Handles are `Copy` indexes over the
+  message's segments, and every write takes the arena as `&mut`; the consequence is
+  that `&'a mut [u8]` views into a message being written (`text::Builder::as_bytes_mut`)
+  cannot be returned from safe code. Bytes are passed in instead
+  (`StructBuilder::write_text_bytes`), which keeps the writer `unsafe`-free.
 * **The RPC layer cannot be lock-free and `Send`.** Capabilities are shared
   reference-counted handles; upstream uses `Rc<RefCell<_>>` and `spawn_local`,
   accepting `!Send`. The alternative is `Arc` + synchronisation. **Resolved:** this

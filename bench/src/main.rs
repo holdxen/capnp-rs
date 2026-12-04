@@ -29,11 +29,12 @@ const ITERS: usize = 200_000;
 
 /// Builds the message both sides read: one struct with `id`, `count`, `name`.
 fn build_ours() -> Vec<u8> {
-    let builder = capnp_rs::message::Builder::new_default();
+    let mut builder = capnp_rs::message::Builder::new_default();
     let root = builder.init_root_struct(2, 1).unwrap();
-    root.set_u32(0, 0xdead_beef).unwrap();
-    root.set_u64(1, 0x0102_0304_0506_0708).unwrap();
-    root.set_text(0, "benchmark").unwrap();
+    root.set_u32(builder.arena_mut(), 0, 0xdead_beef).unwrap();
+    root.set_u64(builder.arena_mut(), 1, 0x0102_0304_0506_0708)
+        .unwrap();
+    root.set_text(builder.arena_mut(), 0, "benchmark").unwrap();
     builder.to_bytes().unwrap()
 }
 

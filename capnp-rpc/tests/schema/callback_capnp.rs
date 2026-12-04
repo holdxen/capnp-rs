@@ -130,12 +130,12 @@ pub mod callback {
     impl<'a> Reader<'a> {
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
     }
     /// The schema description for [`Reader`].
     pub static PING_PARAMS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
@@ -189,12 +189,12 @@ pub mod callback {
     impl<'a> Reader<'a> {
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
     }
     /// The schema description for [`Reader`].
     pub static PING_RESULTS_SCHEMA: ::capnp::schema::StructSchema = ::capnp::schema::StructSchema {
@@ -409,28 +409,28 @@ pub mod greeter {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `name` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_name(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_name(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
         /// Sets `replyTo` to capability table index `index`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_reply_to(&self, index: u32) -> ::capnp::error::Result<()> {
-            self.builder.set_capability(1, index)
+        pub fn set_reply_to(&self, arena: &mut ::capnp::message::Arena, index: u32) -> ::capnp::error::Result<()> {
+            self.builder.set_capability(arena, 1, index)
         }
     }
     /// The schema description for [`Reader`].
@@ -511,20 +511,20 @@ pub mod greeter {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Sets `message` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_message(&self, value: &str) -> ::capnp::error::Result<()> {
+        pub fn set_message(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
     }
     /// The schema description for [`Reader`].

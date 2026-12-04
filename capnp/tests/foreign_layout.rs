@@ -160,7 +160,7 @@ fn a_null_capability_table_reads_as_an_empty_list() {
 /// The message here is a struct with three pointer slots, none of them written.
 #[test]
 fn every_list_accessor_reads_a_null_slot_as_empty() {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     // Three pointer slots, none written: the message a peer sends when it sets nothing.
     builder.init_root_struct(0, 3).unwrap();
     let bytes = builder.to_bytes().unwrap();
@@ -217,7 +217,7 @@ fn every_list_accessor_reads_a_null_slot_as_empty() {
 /// is an error" would read as a plausible improvement right up until a peer sent one.
 #[test]
 fn every_pointer_accessor_reads_a_null_slot_as_its_default() {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     // Four pointer slots, none written.
     builder.init_root_struct(0, 4).unwrap();
     let bytes = builder.to_bytes().unwrap();
@@ -254,7 +254,7 @@ fn every_pointer_accessor_reads_a_null_slot_as_its_default() {
 /// would break whenever a newer writer omits a field.
 #[test]
 fn a_slot_beyond_the_pointer_section_is_a_default() {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     // One pointer slot only.
     builder.init_root_struct(0, 1).unwrap();
     let bytes = builder.to_bytes().unwrap();
@@ -323,11 +323,11 @@ fn a_foreign_bit_list_unpacks_bit_for_bit() {
 /// a reader that shared the mistake — but not against `0x175`.
 #[test]
 fn a_bit_list_we_write_packs_into_the_reference_word() {
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     let root = builder.init_root_struct(0, 1).unwrap();
-    let list = root.init_list(0, capnp::wire::ElementSize::Bit, 9).unwrap();
+    let list = root.init_list(builder.arena_mut(), 0, capnp::wire::ElementSize::Bit, 9).unwrap();
     for index in [0, 2, 4, 5, 6, 8] {
-        root.set_bool_list_element(list, index, true).unwrap();
+        root.set_bool_list_element(builder.arena_mut(), list, index, true).unwrap();
     }
     let bytes = builder.to_bytes().unwrap();
 

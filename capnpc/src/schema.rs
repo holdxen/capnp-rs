@@ -820,9 +820,9 @@ fn read_default_object(
     let Some((segment_id, word_index)) = any.words() else {
         return Ok(Vec::new());
     };
-    let builder = capnp::message::Builder::new_default();
+    let mut builder = capnp::message::Builder::new_default();
     capnp::message::copy::copy_object_as_root(
-        &builder,
+        &mut builder,
         value.message(),
         segment_id,
         word_index,
@@ -919,9 +919,9 @@ fn read_const_value(
             let Some(coords) = value.get_any_pointer(0)? else {
                 return Ok(ConstValue::List(Vec::new()));
             };
-            let b = capnp::message::Builder::new_default();
+            let mut b = capnp::message::Builder::new_default();
             capnp::message::copy::copy_object_as_root(
-                &b,
+                &mut b,
                 value.message(),
                 coords.0,
                 coords.1,
@@ -935,9 +935,9 @@ fn read_const_value(
             let Some(coords) = value.get_any_pointer(0)? else {
                 return Ok(ConstValue::Struct(Vec::new()));
             };
-            let b = capnp::message::Builder::new_default();
+            let mut b = capnp::message::Builder::new_default();
             capnp::message::copy::copy_object_as_root(
-                &b,
+                &mut b,
                 value.message(),
                 coords.0,
                 coords.1,

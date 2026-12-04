@@ -111,7 +111,7 @@ fn read_u32(bytes: &[u8]) -> u32 {{
 
 fn main() -> capnp::error::Result<()> {{
     // Every pointer field stays null, so each getter must fall back to its default.
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 6)?;
     let _holder = defaults_capnp::holder::Builder {{ builder: root }};
     let bytes = builder.to_bytes()?;
@@ -182,11 +182,11 @@ fn main() -> capnp::error::Result<()> {{
     ));
 
     // A written value still wins over the default.
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 6)?;
     let holder = defaults_capnp::holder::Builder {{ builder: root }};
-    let inner = holder.init_s()?;
-    inner.set_a(5)?;
+    let inner = holder.init_s(builder.arena_mut())?;
+    inner.set_a(builder.arena_mut(), 5)?;
     let bytes = builder.to_bytes()?;
     let reader = Reader::new(&bytes)?;
     let mut budget = Budget::default_limits();

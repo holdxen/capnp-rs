@@ -339,9 +339,9 @@ mod in_memory {
 
     /// A message with one data word, enough to prove a frame survives framing.
     fn sample() -> Vec<u8> {
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, 0).unwrap();
-        root.set_u32(0, 0xabcd).unwrap();
+        root.set_u32(builder.arena_mut(), 0, 0xabcd).unwrap();
         builder.to_bytes().unwrap()
     }
 
@@ -498,7 +498,7 @@ mod in_memory {
                 _method: u16,
                 _params: Params,
             ) -> crate::Result<Results> {
-                let builder = capnp::message::Builder::new_default();
+                let mut builder = capnp::message::Builder::new_default();
                 let _root = builder.init_root_struct(0, 0)?;
                 Results::new(std::sync::Arc::new(builder.to_bytes()?))
             }
@@ -525,11 +525,11 @@ mod in_memory {
                 // lives on the other side of the connection.
                 // The params must be a well-formed message; an empty buffer is not
                 // one, and `Params::new` rejects it before the call is made.
-                let builder = capnp::message::Builder::new_default();
+                let mut builder = capnp::message::Builder::new_default();
                 let _root = builder.init_root_struct(0, 0)?;
                 let empty = Params::new(std::sync::Arc::new(builder.to_bytes()?))?;
                 let _ = callback.call(0, 0, empty).await?;
-                let builder = capnp::message::Builder::new_default();
+                let mut builder = capnp::message::Builder::new_default();
                 let _root = builder.init_root_struct(0, 0)?;
                 Results::new(std::sync::Arc::new(builder.to_bytes()?))
             }
@@ -608,7 +608,7 @@ mod in_memory {
                 _method: u16,
                 _params: crate::Params,
             ) -> capnp::error::Result<crate::Results> {
-                let builder = capnp::message::Builder::new_default();
+                let mut builder = capnp::message::Builder::new_default();
                 builder.init_root_struct(0, 0)?;
                 crate::Results::new(std::sync::Arc::new(builder.to_bytes()?))
             }
@@ -651,9 +651,9 @@ mod tests {
 
     /// A message with one data word, for checking that an unpacked frame survives.
     fn sample() -> Vec<u8> {
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, 0).unwrap();
-        root.set_u32(0, 0xabcd).unwrap();
+        root.set_u32(builder.arena_mut(), 0, 0xabcd).unwrap();
         builder.to_bytes().unwrap()
     }
 
@@ -768,9 +768,9 @@ mod end_to_end {
             _method: u16,
             _params: Params,
         ) -> capnp::error::Result<Results> {
-            let builder = capnp::message::Builder::new_default();
+            let mut builder = capnp::message::Builder::new_default();
             let root = builder.init_root_struct(1, 0)?;
-            root.set_u32(0, 0xd00d)?;
+            root.set_u32(builder.arena_mut(), 0, 0xd00d)?;
             Results::new(Arc::new(builder.to_bytes()?))
         }
     }
@@ -862,9 +862,9 @@ mod end_to_end {
         }
 
         let params = {
-            let builder = capnp::message::Builder::new_default();
+            let mut builder = capnp::message::Builder::new_default();
             let root = builder.init_root_struct(1, 0).unwrap();
-            root.set_u32(0, 0x1234).unwrap();
+            root.set_u32(builder.arena_mut(), 0, 0x1234).unwrap();
             builder.to_bytes().unwrap()
         };
         let cap = client.connection().capability(0);
@@ -920,11 +920,11 @@ mod end_to_end {
             async {
                 let mut sent = Vec::new();
                 for index in 0..FRAMES {
-                    let builder = capnp::message::Builder::new_default();
+                    let mut builder = capnp::message::Builder::new_default();
                     let root = builder
                         .init_root_struct(sizes[index % sizes.len()], 0)
                         .expect("root");
-                    root.set_u32(0, u32::try_from(index).expect("small index") + 1000)
+                    root.set_u32(builder.arena_mut(), 0, u32::try_from(index).expect("small index") + 1000)
                         .expect("payload");
                     let frame = builder.to_bytes().expect("serialize");
                     left.write_frame(&frame).await.expect("left write");
@@ -935,11 +935,11 @@ mod end_to_end {
             async {
                 let mut sent = Vec::new();
                 for index in 0..FRAMES {
-                    let builder = capnp::message::Builder::new_default();
+                    let mut builder = capnp::message::Builder::new_default();
                     let root = builder
                         .init_root_struct(sizes[index % sizes.len()], 0)
                         .expect("root");
-                    root.set_u32(0, u32::try_from(index).expect("small index") + 2000)
+                    root.set_u32(builder.arena_mut(), 0, u32::try_from(index).expect("small index") + 2000)
                         .expect("payload");
                     let frame = builder.to_bytes().expect("serialize");
                     right.write_frame(&frame).await.expect("right write");

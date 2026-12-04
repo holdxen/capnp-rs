@@ -278,9 +278,9 @@ mod tests {
         use crate::read::read_message_bytes;
 
         // A real message: one segment, two words (table word + one data word).
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, 0).unwrap();
-        root.set_u32(0, 0x1234_5678).unwrap();
+        root.set_u32(builder.arena_mut(), 0, 0x1234_5678).unwrap();
         let expected = builder.to_bytes().unwrap();
 
         // A message type that writes the serialized bytes to a stream.
@@ -395,7 +395,10 @@ mod tests {
         assert_eq!(clone.len(), 1, "the first message is still queued");
         let second = clone.send(Byte(2));
         drop(clone);
-        assert!(block_on(task).is_ok(), "the task ends after the last sender");
+        assert!(
+            block_on(task).is_ok(),
+            "the task ends after the last sender"
+        );
         assert_eq!(recorder.0.lock().unwrap().bytes, vec![1, 2]);
         assert_eq!(block_on(first).unwrap().0, 1);
         assert_eq!(block_on(second).unwrap().0, 2);

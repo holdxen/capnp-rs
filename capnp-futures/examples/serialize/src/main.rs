@@ -43,17 +43,21 @@ fn sample() -> Record {
 
 /// Builds the message bytes.
 fn encode(record: &Record) -> capnp::error::Result<Vec<u8>> {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     // The schema declares 1 data word and 2 pointer slots; a shape that disagrees would
     // write a body the receiver cannot read.
     let root = builder.init_root_struct(1, 2)?;
     let out = record::Builder { builder: root };
-    out.set_id(record.id)?;
-    out.set_name(&record.name)?;
-    let scores = out.init_scores(record.scores.len())?;
+    out.set_id(builder.arena_mut(), record.id)?;
+    out.set_name(builder.arena_mut(), &record.name)?;
+    let scores = out.init_scores(builder.arena_mut(), record.scores.len())?;
     for (index, value) in record.scores.iter().enumerate() {
-        out.builder
-            .set_primitive_list_element(scores, index, &value.to_le_bytes())?;
+        out.builder.set_primitive_list_element(
+            builder.arena_mut(),
+            scores,
+            index,
+            &value.to_le_bytes(),
+        )?;
     }
     builder.to_bytes()
 }
@@ -68,7 +72,7 @@ fn decode(bytes: &[u8]) -> capnp::error::Result<Record> {
     let input = record::Reader { reader: root };
 
     let scores_view = input.get_scores(&mut budget)?;
-    let scores = capnp::wire::PrimitiveListReader::<u16>::new(scores_view, &reader)?;
+    let scores = capnp::wire::PrimitiveListReader::<u16>::new(scores_view.body(), &reader)?;
     let mut collected = Vec::with_capacity(scores.len());
     for index in 0..scores.len() {
         collected.push(scores.get(index));
@@ -142,7 +146,10 @@ fn main() -> capnp::error::Result<()> {
     // Layer 2: the same bytes read through the async framing path.
     let framed = read_through_async_layer(&bytes)?;
     let from_async = decode(&framed)?;
-    assert_eq!(from_async.id, written.id, "the async layer preserves the message");
+    assert_eq!(
+        from_async.id, written.id,
+        "the async layer preserves the message"
+    );
     assert_eq!(from_async.scores, written.scores);
     println!("async  : id={} name={}", from_async.id, from_async.name);
 

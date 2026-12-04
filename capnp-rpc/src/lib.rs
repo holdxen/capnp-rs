@@ -823,9 +823,9 @@ mod tests {
 
     /// A minimal single-segment message: one data word holding a u32.
     fn valid_payload() -> Vec<u8> {
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, 0).unwrap();
-        root.set_u32(0, 0xabcd).unwrap();
+        root.set_u32(builder.arena_mut(), 0, 0xabcd).unwrap();
         builder.to_bytes().unwrap()
     }
 
@@ -859,7 +859,7 @@ mod tests {
             // `Params` is not `Clone`, so each call builds its own — which is also what a
             // real caller does.
             let params = Params::new(Arc::new({
-                let builder = capnp::message::Builder::new_default();
+                let mut builder = capnp::message::Builder::new_default();
                 builder.init_root_struct(1, 0).unwrap();
                 builder.to_bytes().unwrap()
             }))
@@ -899,9 +899,9 @@ mod tests {
             method: u16,
             _params: Params,
         ) -> Result<Results> {
-            let b = capnp::message::Builder::new_default();
+            let mut b = capnp::message::Builder::new_default();
             let root = b.init_root_struct(1, 0)?;
-            root.set_u64(0, u64::from(method))?;
+            root.set_u64(b.arena_mut(), 0, u64::from(method))?;
             Results::new(Arc::new(b.to_bytes()?))
         }
     }
@@ -917,7 +917,7 @@ mod tests {
         assert_eq!(client.interface_id(), 0x1234);
 
         let params = {
-            let b = capnp::message::Builder::new_default();
+            let mut b = capnp::message::Builder::new_default();
             b.init_root_struct(0, 0).unwrap();
             b.to_bytes().unwrap()
         };
@@ -950,9 +950,9 @@ mod tests {
 
         // A results payload whose single pointer slot is a capability index (0).
         let bytes = {
-            let b = capnp::message::Builder::new_default();
+            let mut b = capnp::message::Builder::new_default();
             let root = b.init_root_struct(0, 1).unwrap();
-            root.set_capability(0, 0).unwrap();
+            root.set_capability(b.arena_mut(), 0, 0).unwrap();
             b.to_bytes().unwrap()
         };
         let results = Results::with_cap_table(Arc::new(bytes), CapTable::from_capabilities(vec![cap]))
@@ -964,7 +964,7 @@ mod tests {
         assert_eq!(client.interface_id(), 0x55);
 
         let params = {
-            let b = capnp::message::Builder::new_default();
+            let mut b = capnp::message::Builder::new_default();
             b.init_root_struct(0, 0).unwrap();
             b.to_bytes().unwrap()
         };

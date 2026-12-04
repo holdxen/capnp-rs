@@ -155,7 +155,7 @@ struct（那是 payload 的形状），解析层把包装去掉，让 list 本�
 | C++ | 我们 | 备注 |
 |---|---|---|
 | `layout.c++/h` | `capnp/src/wire/*` | 指针解析、列表、元素尺寸 |
-| `arena.c++/h` | `capnp/src/message/arena.rs` | 索引化 arena（`RefCell` 式，无 `unsafe`） |
+| `arena.c++/h` | `capnp/src/message/arena.rs` | 索引句柄 + 显式 `&mut Arena`：无 `unsafe`、无 `RefCell`、无锁 |
 | `message.c++/h` | `message/{reader,builder,struct_*}.rs` | 读写句柄；多段写需显式设段上限（C++ 默认自动分段） |
 | `orphan.h` | `message/struct_builder.rs` 的 `Orphan` / `Orphanage` | 只改指针字，不拷贝；跨段 adopt 写 far pointer |
 | `any.c++/h` | `capnp/src/any.rs` | 读成 struct/list + 列表元素取值；写经 `set_any_pointer` 跨消息复制。缺 `AnyPointer` 层的 `adopt`/`disown` 入口 |

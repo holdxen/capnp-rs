@@ -33,61 +33,61 @@ mod support;
 /// data words (the union discriminant in word 0, `typeId` in word 1) and one
 /// pointer (`list.elementType`).
 fn build_request() -> Vec<u8> {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     // CodeGeneratorRequest: 1 data word (holds capnpVersion), 4 pointers.
     let req = builder.init_root_struct(1, 4).unwrap();
 
     // nodes list: 3 nodes (file, Person, and a second struct to prove multiple).
-    let nodes = req.init_struct_list(0, 2, 5, 4).unwrap();
+    let nodes = req.init_struct_list(builder.arena_mut(), 0, 2, 5, 4).unwrap();
 
     // ---- Node 0: the file ----
     let file = req.get_struct_element(nodes, 0).unwrap();
-    file.set_u64(0, 0xfa1e_0001).unwrap();
-    file.set_text(0, "test.capnp").unwrap();
+    file.set_u64(builder.arena_mut(), 0, 0xfa1e_0001).unwrap();
+    file.set_text(builder.arena_mut(), 0, "test.capnp").unwrap();
     // displayNamePrefixLength = 0
     // scopeId = 0
     // kind discriminant: file = 0 (the first union member)
-    file.set_u16(6, 0).unwrap(); // WHICH = file
+    file.set_u16(builder.arena_mut(), 6, 0).unwrap(); // WHICH = file
 
     // ---- Node 1: struct Person ----
     let person = req.get_struct_element(nodes, 1).unwrap();
-    person.set_u64(0, 0xbeef_0001).unwrap();
-    person.set_text(0, "test.capnp:Person").unwrap();
-    person.set_u32(2, 11).unwrap(); // prefix "test.capnp:".len() == 11
-    person.set_u64(3, 0xfa1e_0001).unwrap(); // scope
+    person.set_u64(builder.arena_mut(), 0, 0xbeef_0001).unwrap();
+    person.set_text(builder.arena_mut(), 0, "test.capnp:Person").unwrap();
+    person.set_u32(builder.arena_mut(), 2, 11).unwrap(); // prefix "test.capnp:".len() == 11
+    person.set_u64(builder.arena_mut(), 3, 0xfa1e_0001).unwrap(); // scope
     // Node struct sizes: 1 data word, 2 pointers (name + child)
-    person.set_u16(7, 1).unwrap();
-    person.set_u16(12, 2).unwrap();
+    person.set_u16(builder.arena_mut(), 7, 1).unwrap();
+    person.set_u16(builder.arena_mut(), 12, 2).unwrap();
     // kind discriminant: struct = 1
-    person.set_u16(6, 1).unwrap(); // WHICH = struct
+    person.set_u16(builder.arena_mut(), 6, 1).unwrap(); // WHICH = struct
 
     // fields list: 3 fields, each a Field struct.
-    let fields = person.init_struct_list(3, 3, 3, 3).unwrap();
+    let fields = person.init_struct_list(builder.arena_mut(), 3, 3, 3, 3).unwrap();
 
     // Field 0: id @0 :UInt32 -> slot.offset 0, type uint32
     let f0 = person.get_struct_element(fields, 0).unwrap();
-    f0.set_text(0, "id").unwrap();
-    f0.set_u16(0, 0).unwrap(); // codeOrder
-    f0.set_u32(1, 0).unwrap(); // slot.offset
-    let t0 = f0.init_struct(2, 2, 1).unwrap();
-    t0.set_u16(0, 8).unwrap(); // Type union: uint32 = 8
+    f0.set_text(builder.arena_mut(), 0, "id").unwrap();
+    f0.set_u16(builder.arena_mut(), 0, 0).unwrap(); // codeOrder
+    f0.set_u32(builder.arena_mut(), 1, 0).unwrap(); // slot.offset
+    let t0 = f0.init_struct(builder.arena_mut(), 2, 2, 1).unwrap();
+    t0.set_u16(builder.arena_mut(), 0, 8).unwrap(); // Type union: uint32 = 8
 
     // Field 1: name @1 :Text -> slot.offset 0, type text
     let f1 = person.get_struct_element(fields, 1).unwrap();
-    f1.set_text(0, "name").unwrap();
-    f1.set_u16(0, 1).unwrap(); // codeOrder
-    f1.set_u32(1, 0).unwrap();
-    let t1 = f1.init_struct(2, 2, 1).unwrap();
-    t1.set_u16(0, 12).unwrap(); // Type union: text = 12
+    f1.set_text(builder.arena_mut(), 0, "name").unwrap();
+    f1.set_u16(builder.arena_mut(), 0, 1).unwrap(); // codeOrder
+    f1.set_u32(builder.arena_mut(), 1, 0).unwrap();
+    let t1 = f1.init_struct(builder.arena_mut(), 2, 2, 1).unwrap();
+    t1.set_u16(builder.arena_mut(), 0, 12).unwrap(); // Type union: text = 12
 
     // Field 2: child @2 :Person -> slot.offset 1, type struct typeId
     let f2 = person.get_struct_element(fields, 2).unwrap();
-    f2.set_text(0, "child").unwrap();
-    f2.set_u16(0, 2).unwrap(); // codeOrder
-    f2.set_u32(1, 1).unwrap();
-    let t2 = f2.init_struct(2, 2, 1).unwrap();
-    t2.set_u16(0, 16).unwrap(); // Type union: struct = 16
-    t2.set_u64(1, 0xbeef_0001).unwrap(); // struct.typeId
+    f2.set_text(builder.arena_mut(), 0, "child").unwrap();
+    f2.set_u16(builder.arena_mut(), 0, 2).unwrap(); // codeOrder
+    f2.set_u32(builder.arena_mut(), 1, 1).unwrap();
+    let t2 = f2.init_struct(builder.arena_mut(), 2, 2, 1).unwrap();
+    t2.set_u16(builder.arena_mut(), 0, 16).unwrap(); // Type union: struct = 16
+    t2.set_u64(builder.arena_mut(), 1, 0xbeef_0001).unwrap(); // struct.typeId
 
     builder.to_bytes().unwrap()
 }
@@ -160,22 +160,22 @@ fn generated_code_compiles_against_the_runtime() {
 /// callable handle can be conjured from bytes alone.
 #[test]
 fn interface_fields_are_capability_indices() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let req = builder.init_root_struct(1, 4).unwrap();
-    let nodes = req.init_struct_list(0, 1, 5, 4).unwrap();
+    let nodes = req.init_struct_list(builder.arena_mut(), 0, 1, 5, 4).unwrap();
     let node = req.get_struct_element(nodes, 0).unwrap();
-    node.set_u64(0, 1).unwrap();
-    node.set_text(0, "x:Foo").unwrap();
-    node.set_u32(2, 2).unwrap();
-    node.set_u16(7, 0).unwrap();
-    node.set_u16(12, 1).unwrap();
-    node.set_u16(6, 1).unwrap(); // WHICH = struct
-    let fields = node.init_struct_list(3, 1, 3, 3).unwrap();
+    node.set_u64(builder.arena_mut(), 0, 1).unwrap();
+    node.set_text(builder.arena_mut(), 0, "x:Foo").unwrap();
+    node.set_u32(builder.arena_mut(), 2, 2).unwrap();
+    node.set_u16(builder.arena_mut(), 7, 0).unwrap();
+    node.set_u16(builder.arena_mut(), 12, 1).unwrap();
+    node.set_u16(builder.arena_mut(), 6, 1).unwrap(); // WHICH = struct
+    let fields = node.init_struct_list(builder.arena_mut(), 3, 1, 3, 3).unwrap();
     let f = node.get_struct_element(fields, 0).unwrap();
-    f.set_text(0, "iface").unwrap();
-    f.set_u32(1, 0).unwrap();
-    let t = f.init_struct(2, 2, 1).unwrap();
-    t.set_u16(0, 17).unwrap(); // interface
+    f.set_text(builder.arena_mut(), 0, "iface").unwrap();
+    f.set_u32(builder.arena_mut(), 1, 0).unwrap();
+    let t = f.init_struct(builder.arena_mut(), 2, 2, 1).unwrap();
+    t.set_u16(builder.arena_mut(), 0, 17).unwrap(); // interface
 
     let bytes = builder.to_bytes().unwrap();
     let reader = Reader::new(&bytes).unwrap();
@@ -191,7 +191,7 @@ fn interface_fields_are_capability_indices() {
         "through the capability accessor, not a struct follow:\n{source}"
     );
     assert!(
-        source.contains("pub fn set_iface(&self, index: u32)"),
+        source.contains("pub fn set_iface(&self, arena: &mut ::capnp::message::Arena, index: u32)"),
         "and the setter takes an index, because the sender owns the table:\n{source}"
     );
 }
@@ -199,23 +199,23 @@ fn interface_fields_are_capability_indices() {
 /// A field type the generator cannot represent must be refused rather than emitted.
 #[test]
 fn rejects_unsupported_types_rather_than_emitting_broken_code() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let req = builder.init_root_struct(1, 4).unwrap();
-    let nodes = req.init_struct_list(0, 1, 5, 4).unwrap();
+    let nodes = req.init_struct_list(builder.arena_mut(), 0, 1, 5, 4).unwrap();
     let node = req.get_struct_element(nodes, 0).unwrap();
-    node.set_u64(0, 1).unwrap();
-    node.set_text(0, "x:Foo").unwrap();
-    node.set_u32(2, 2).unwrap();
-    node.set_u16(7, 0).unwrap();
-    node.set_u16(12, 1).unwrap();
-    node.set_u16(6, 1).unwrap(); // WHICH = struct
-    let fields = node.init_struct_list(3, 1, 3, 3).unwrap();
+    node.set_u64(builder.arena_mut(), 0, 1).unwrap();
+    node.set_text(builder.arena_mut(), 0, "x:Foo").unwrap();
+    node.set_u32(builder.arena_mut(), 2, 2).unwrap();
+    node.set_u16(builder.arena_mut(), 7, 0).unwrap();
+    node.set_u16(builder.arena_mut(), 12, 1).unwrap();
+    node.set_u16(builder.arena_mut(), 6, 1).unwrap(); // WHICH = struct
+    let fields = node.init_struct_list(builder.arena_mut(), 3, 1, 3, 3).unwrap();
     let f = node.get_struct_element(fields, 0).unwrap();
-    f.set_text(0, "weird").unwrap();
-    f.set_u32(1, 0).unwrap();
-    let t = f.init_struct(2, 2, 1).unwrap();
+    f.set_text(builder.arena_mut(), 0, "weird").unwrap();
+    f.set_u32(builder.arena_mut(), 1, 0).unwrap();
+    let t = f.init_struct(builder.arena_mut(), 2, 2, 1).unwrap();
     // 19 is not a discriminant `Type` declares, so no field type maps to it.
-    t.set_u16(0, 19).unwrap();
+    t.set_u16(builder.arena_mut(), 0, 19).unwrap();
 
     let bytes = builder.to_bytes().unwrap();
     let reader = Reader::new(&bytes).unwrap();
@@ -295,22 +295,22 @@ capnp = {{ path = "{}" }}
 /// An enum node generates a `#[repr(u16)]` enum plus a total `from_code`.
 #[test]
 fn generates_enum_from_a_self_built_request() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let req = builder.init_root_struct(1, 4).unwrap();
     // 5 pointer slots: displayName, nestedNodes, annotations, fields, enumerants.
-    let nodes = req.init_struct_list(0, 1, 5, 5).unwrap();
+    let nodes = req.init_struct_list(builder.arena_mut(), 0, 1, 5, 5).unwrap();
 
     let e = req.get_struct_element(nodes, 0).unwrap();
-    e.set_u64(0, 0xea7e_0001).unwrap();
-    e.set_text(0, "PhoneType").unwrap();
-    e.set_u16(6, 2).unwrap(); // WHICH = enum
+    e.set_u64(builder.arena_mut(), 0, 0xea7e_0001).unwrap();
+    e.set_text(builder.arena_mut(), 0, "PhoneType").unwrap();
+    e.set_u16(builder.arena_mut(), 6, 2).unwrap(); // WHICH = enum
 
     // enumerants list: 3 members.
-    let enums = e.init_struct_list(3, 3, 1, 2).unwrap();
+    let enums = e.init_struct_list(builder.arena_mut(), 3, 3, 1, 2).unwrap();
     for (i, name) in ["mobile", "home", "work"].iter().enumerate() {
         let m = e.get_struct_element(enums, i).unwrap();
-        m.set_text(0, *name).unwrap();
-        m.set_u16(0, i as u16).unwrap();
+        m.set_text(builder.arena_mut(), 0, *name).unwrap();
+        m.set_u16(builder.arena_mut(), 0, i as u16).unwrap();
     }
 
     let bytes = builder.to_bytes().unwrap();
@@ -331,18 +331,18 @@ fn generates_enum_from_a_self_built_request() {
 /// unknown codes map to `None` rather than panicking.
 #[test]
 fn generated_enum_compiles_and_behaves() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let req = builder.init_root_struct(1, 4).unwrap();
-    let nodes = req.init_struct_list(0, 1, 5, 5).unwrap();
+    let nodes = req.init_struct_list(builder.arena_mut(), 0, 1, 5, 5).unwrap();
     let e = req.get_struct_element(nodes, 0).unwrap();
-    e.set_u64(0, 0xea7e_0002).unwrap();
-    e.set_text(0, "Shape").unwrap();
-    e.set_u16(6, 2).unwrap(); // WHICH = enum
-    let enums = e.init_struct_list(3, 2, 1, 2).unwrap();
+    e.set_u64(builder.arena_mut(), 0, 0xea7e_0002).unwrap();
+    e.set_text(builder.arena_mut(), 0, "Shape").unwrap();
+    e.set_u16(builder.arena_mut(), 6, 2).unwrap(); // WHICH = enum
+    let enums = e.init_struct_list(builder.arena_mut(), 3, 2, 1, 2).unwrap();
     for (i, name) in ["circle", "square"].iter().enumerate() {
         let m = e.get_struct_element(enums, i).unwrap();
-        m.set_text(0, *name).unwrap();
-        m.set_u16(0, i as u16).unwrap();
+        m.set_text(builder.arena_mut(), 0, *name).unwrap();
+        m.set_u16(builder.arena_mut(), 0, i as u16).unwrap();
     }
     let bytes = builder.to_bytes().unwrap();
     let reader = Reader::new(&bytes).unwrap();
@@ -393,28 +393,28 @@ capnp = {{ path = "{}" }}
 /// support is exactly the kind of thing that can produce invalid Rust.
 #[test]
 fn generates_union_and_compiles() {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let req = builder.init_root_struct(1, 4).unwrap();
-    let nodes = req.init_struct_list(0, 1, 7, 5).unwrap();
+    let nodes = req.init_struct_list(builder.arena_mut(), 0, 1, 7, 5).unwrap();
     let s = req.get_struct_element(nodes, 0).unwrap();
-    s.set_u64(0, 0xea7e_0003).unwrap();
-    s.set_text(0, "Choice").unwrap();
-    s.set_u16(6, 1).unwrap(); // WHICH = struct
-    s.set_u16(7, 1).unwrap(); // data words
-    s.set_u16(12, 2).unwrap(); // pointers
-    s.set_u16(15, 2).unwrap(); // discriminantCount
-    s.set_u32(8, 0).unwrap(); // discriminantOffset
+    s.set_u64(builder.arena_mut(), 0, 0xea7e_0003).unwrap();
+    s.set_text(builder.arena_mut(), 0, "Choice").unwrap();
+    s.set_u16(builder.arena_mut(), 6, 1).unwrap(); // WHICH = struct
+    s.set_u16(builder.arena_mut(), 7, 1).unwrap(); // data words
+    s.set_u16(builder.arena_mut(), 12, 2).unwrap(); // pointers
+    s.set_u16(builder.arena_mut(), 15, 2).unwrap(); // discriminantCount
+    s.set_u32(builder.arena_mut(), 8, 0).unwrap(); // discriminantOffset
 
     // Two union members: circle(radius) and square(size).
-    let fields = s.init_struct_list(3, 2, 3, 3).unwrap();
+    let fields = s.init_struct_list(builder.arena_mut(), 3, 2, 3, 3).unwrap();
     for (i, (name, disc)) in [("radius", 0u16), ("size", 1u16)].iter().enumerate() {
         let f = s.get_struct_element(fields, i).unwrap();
-        f.set_text(0, *name).unwrap();
-        f.set_u16(0, i as u16).unwrap();
-        f.set_u16(1, *disc ^ 0xffff).unwrap(); // discriminantValue is stored XOR default
-        f.set_u32(4, 1).unwrap(); // offset
-        let t = f.init_struct(2, 2, 1).unwrap();
-        t.set_u16(0, 8).unwrap(); // uint32
+        f.set_text(builder.arena_mut(), 0, *name).unwrap();
+        f.set_u16(builder.arena_mut(), 0, i as u16).unwrap();
+        f.set_u16(builder.arena_mut(), 1, *disc ^ 0xffff).unwrap(); // discriminantValue is stored XOR default
+        f.set_u32(builder.arena_mut(), 4, 1).unwrap(); // offset
+        let t = f.init_struct(builder.arena_mut(), 2, 2, 1).unwrap();
+        t.set_u16(builder.arena_mut(), 0, 8).unwrap(); // uint32
     }
 
     let bytes = builder.to_bytes().unwrap();
@@ -436,8 +436,8 @@ fn generates_union_and_compiles() {
             .find(&format!("pub fn {setter}("))
             .unwrap_or_else(|| panic!("{setter} is generated:\n{source}"));
         let body = &source[start..];
-        let selection = body.find("self.builder.set_u16(0, ");
-        let value = body.find("self.builder.set_u32(");
+        let selection = body.find("self.builder.set_u16(arena, 0, ");
+        let value = body.find("self.builder.set_u32(arena, ");
         assert!(
             selection.is_some(),
             "{setter} must select its union member:\n{source}"

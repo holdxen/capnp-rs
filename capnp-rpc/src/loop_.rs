@@ -687,7 +687,6 @@ pub fn open_answer(answers: &AnswerTable, call: &Call) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use capnp::message::Builder;
     use std::sync::Arc;
 
     fn receive_bytes(bytes: &Arc<Vec<u8>>) -> Result<Inbound> {
@@ -700,16 +699,20 @@ mod tests {
     }
 
     fn return_frame(question_id: u32, which: u16) -> Arc<Vec<u8>> {
-        let builder = Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, 1).unwrap();
-        root.set_u16(0, MessageKind::Return.to_discriminant().unwrap())
-            .unwrap();
-        let ret = root.init_struct(0, 2, 1).unwrap();
-        ret.set_u32(0, question_id).unwrap();
-        ret.set_bool_field(32, true).unwrap();
-        ret.set_u16(3, which).unwrap();
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Return.to_discriminant().unwrap(),
+        )
+        .unwrap();
+        let ret = root.init_struct(builder.arena_mut(), 0, 2, 1).unwrap();
+        ret.set_u32(builder.arena_mut(), 0, question_id).unwrap();
+        ret.set_bool_field(builder.arena_mut(), 32, true).unwrap();
+        ret.set_u16(builder.arena_mut(), 3, which).unwrap();
         if which == 0 || which == 1 {
-            ret.init_struct(0, 0, 1).unwrap();
+            ret.init_struct(builder.arena_mut(), 0, 0, 1).unwrap();
         }
         Arc::new(builder.to_bytes().unwrap())
     }
@@ -785,14 +788,12 @@ mod tests {
     /// whatever `Message` defaults to.
     #[test]
     fn generated_union_builders_write_their_discriminant() {
-        use capnp::message::Builder;
-
         // `Message.kind` is a group holding the union; `init_bootstrap` selects
         // `bootstrap` (ordinal 8) and returns the body builder.
-        let builder = Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, 1).unwrap();
         let msg = wire::rpc_capnp::message::Builder { builder: root };
-        msg.init_bootstrap().unwrap();
+        msg.init_bootstrap(builder.arena_mut()).unwrap();
         let bytes = builder.to_bytes().unwrap();
 
         let reader = capnp::message::Reader::new(&bytes).unwrap();
@@ -937,16 +938,22 @@ mod tests {
     /// never happened.
     #[test]
     fn receiver_loopback_without_a_request_is_rejected() {
-        let builder = Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, 1).unwrap();
-        root.set_u16(0, MessageKind::Disembargo.to_discriminant().unwrap())
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Disembargo.to_discriminant().unwrap(),
+        )
+        .unwrap();
+        let disembargo = root.init_struct(builder.arena_mut(), 0, 1, 2).unwrap();
+        disembargo.set_u16(builder.arena_mut(), 2, 1).unwrap(); // receiverLoopback
+        disembargo.set_u32(builder.arena_mut(), 0, 9).unwrap();
+        let target = disembargo
+            .init_struct(builder.arena_mut(), 0, 1, 1)
             .unwrap();
-        let disembargo = root.init_struct(0, 1, 2).unwrap();
-        disembargo.set_u16(2, 1).unwrap(); // receiverLoopback
-        disembargo.set_u32(0, 9).unwrap();
-        let target = disembargo.init_struct(0, 1, 1).unwrap();
-        target.set_u16(2, 0).unwrap();
-        target.set_u32(0, 0).unwrap();
+        target.set_u16(builder.arena_mut(), 2, 0).unwrap();
+        target.set_u32(builder.arena_mut(), 0, 0).unwrap();
         let bytes = Arc::new(builder.to_bytes().unwrap());
         assert!(receive_bytes(&bytes).is_err());
     }
@@ -955,13 +962,17 @@ mod tests {
     /// embargo by the pair (target, id).
     #[test]
     fn disembargo_without_a_target_is_rejected() {
-        let builder = Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, 1).unwrap();
-        root.set_u16(0, MessageKind::Disembargo.to_discriminant().unwrap())
-            .unwrap();
-        let disembargo = root.init_struct(0, 1, 2).unwrap();
-        disembargo.set_u16(2, 0).unwrap();
-        disembargo.set_u32(0, 1).unwrap();
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Disembargo.to_discriminant().unwrap(),
+        )
+        .unwrap();
+        let disembargo = root.init_struct(builder.arena_mut(), 0, 1, 2).unwrap();
+        disembargo.set_u16(builder.arena_mut(), 2, 0).unwrap();
+        disembargo.set_u32(builder.arena_mut(), 0, 1).unwrap();
         let bytes = Arc::new(builder.to_bytes().unwrap());
         assert!(receive_bytes(&bytes).is_err());
     }
@@ -1003,12 +1014,12 @@ mod tests {
             bytes.len(),
             "payload bytes are the frame, passed through without a copy"
         );
-        let (segment_id, word_index) = call
-            .params
-            .root_location
-            .expect("a call carries content");
+        let (segment_id, word_index) = call.params.root_location.expect("a call carries content");
         assert_eq!(segment_id, 0, "single-segment frame");
-        assert!(word_index > 0, "content sits inside the Call, not at the root");
+        assert!(
+            word_index > 0,
+            "content sits inside the Call, not at the root"
+        );
 
         // Reading from the recorded location yields the content, not the envelope:
         // this frame's content is a byte list, which is not a struct, so resolving

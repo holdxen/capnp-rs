@@ -1474,16 +1474,16 @@ fn write_builder(
     all: &[Node],
 ) -> Result<(), Error> {
     let _ = writeln!(out, "    #[derive(Clone, Copy, Debug)]");
-    let _ = writeln!(out, "    pub struct Builder<'a> {{");
+    let _ = writeln!(out, "    pub struct Builder {{");
     // Same reasoning as the reader: an empty struct's builder is constructed by a
     // caller even though no generated setter touches it.
     let _ = writeln!(out, "        #[allow(dead_code)]");
     let _ = writeln!(
         out,
-        "        pub(crate) builder: ::capnp::message::StructBuilder<'a>,"
+        "        pub(crate) builder: ::capnp::message::StructBuilder,"
     );
     let _ = writeln!(out, "    }}\n");
-    let _ = writeln!(out, "    impl<'a> Builder<'a> {{");
+    let _ = writeln!(out, "    impl Builder {{");
 
     // A union needs a way to select a member before writing it, or the reader cannot
     // tell which field the bytes belong to.
@@ -1504,19 +1504,22 @@ fn write_builder(
         );
         let _ = writeln!(
             out,
-            "        pub fn set_which(&self, which: {enum_name}) -> ::capnp::error::Result<()> {{"
+            "        pub fn set_which(&self, arena: &mut ::capnp::message::Arena, which: {enum_name}) -> ::capnp::error::Result<()> {{"
         );
         let _ = writeln!(
             out,
-            "            self.builder.set_u16({offset}, which as u16)"
+            "            self.builder.set_u16(arena, {offset}, which as u16)"
         );
         let _ = writeln!(out, "        }}");
         let _ = writeln!(out, "        /// The active union member.");
         let _ = writeln!(out, "        #[must_use]");
-        let _ = writeln!(out, "        pub fn which(&self) -> Option<{enum_name}> {{");
         let _ = writeln!(
             out,
-            "            {enum_name}::from_code(self.builder.get_u16({offset}).unwrap_or(0))"
+            "        pub fn which(&self, arena: &mut ::capnp::message::Arena) -> Option<{enum_name}> {{"
+        );
+        let _ = writeln!(
+            out,
+            "            {enum_name}::from_code(self.builder.get_u16(arena, {offset}).unwrap_or(0))"
         );
         let _ = writeln!(out, "        }}");
         let _ = &members;
@@ -1537,7 +1540,7 @@ fn write_builder(
                     let _ = writeln!(out, "        #[must_use]");
                     let _ = writeln!(
                         out,
-                        "        pub fn reborrow_{name}(&self) -> {module}::Builder<'a> {{"
+                        "        pub fn reborrow_{name}(&self) -> {module}::Builder {{"
                     );
                     let _ = writeln!(
                         out,
@@ -1589,9 +1592,9 @@ fn write_orphan_methods(out: &mut String, field: &Field) {
     );
     let _ = writeln!(
         out,
-        "        pub fn disown_{name}(&self) -> ::capnp::error::Result<::capnp::message::Orphan<'a>> {{"
+        "        pub fn disown_{name}(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<::capnp::message::Orphan> {{"
     );
-    let _ = writeln!(out, "            self.builder.disown({offset})");
+    let _ = writeln!(out, "            self.builder.disown(arena, {offset})");
     let _ = writeln!(out, "        }}");
     let _ = writeln!(
         out,
@@ -1600,9 +1603,9 @@ fn write_orphan_methods(out: &mut String, field: &Field) {
     );
     let _ = writeln!(
         out,
-        "        pub fn adopt_{name}(&self, orphan: ::capnp::message::Orphan<'a>) -> ::capnp::error::Result<()> {{"
+        "        pub fn adopt_{name}(&self, arena: &mut ::capnp::message::Arena, orphan: ::capnp::message::Orphan) -> ::capnp::error::Result<()> {{"
     );
-    let _ = writeln!(out, "            self.builder.adopt({offset}, orphan)");
+    let _ = writeln!(out, "            self.builder.adopt(arena, {offset}, orphan)");
     let _ = writeln!(out, "        }}");
 }
 
@@ -1629,7 +1632,7 @@ fn write_mutators(
     // the discriminant at whatever it was, so the reader sees a different member than the
     // one that was written — a silent, structurally valid misread.
     let select = discriminant.map(|(discriminant_offset, value)| {
-        format!("            self.builder.set_u16({discriminant_offset}, {value})?;\n")
+        format!("            self.builder.set_u16(arena, {discriminant_offset}, {value})?;\n")
     });
     let select = select.as_deref().unwrap_or("");
 
@@ -1641,10 +1644,10 @@ fn write_mutators(
             let _ = writeln!(out, "        /// Propagates copy errors from the source object.");
             let _ = writeln!(
                 out,
-                "        pub fn {setter}(&self, value: &::capnp::any::AnyPointer<'_, '_>) -> ::capnp::error::Result<()> {{"
+                "        pub fn {setter}(&self, arena: &mut ::capnp::message::Arena, value: &::capnp::any::AnyPointer<'_, '_>) -> ::capnp::error::Result<()> {{"
             );
             let _ = writeln!(out, "{select}");
-            let _ = writeln!(out, "            self.builder.set_any_pointer({offset}, value)");
+            let _ = writeln!(out, "            self.builder.set_any_pointer(arena, {offset}, value)");
             let _ = writeln!(out, "        }}");
             let _ = writeln!(out, "        /// Initializes `{}` as a struct of the given shape.", field.name);
             let _ = writeln!(out, "        ///");
@@ -1652,10 +1655,10 @@ fn write_mutators(
             let _ = writeln!(out, "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range.");
             let _ = writeln!(
                 out,
-                "        pub fn {init}_struct(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder<'a>> {{"
+                "        pub fn {init}_struct(&self, arena: &mut ::capnp::message::Arena, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder> {{"
             );
             let _ = writeln!(out, "{select}");
-            let _ = writeln!(out, "            self.builder.init_struct({offset}, data_words, pointer_count)");
+            let _ = writeln!(out, "            self.builder.init_struct(arena, {offset}, data_words, pointer_count)");
             let _ = writeln!(out, "        }}");
             let _ = writeln!(out, "        /// Initializes `{}` as a primitive/pointer list.", field.name);
             let _ = writeln!(out, "        ///");
@@ -1663,10 +1666,10 @@ fn write_mutators(
             let _ = writeln!(out, "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range.");
             let _ = writeln!(
                 out,
-                "        pub fn {init}_list(&self, element_size: ::capnp::wire::ElementSize, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+                "        pub fn {init}_list(&self, arena: &mut ::capnp::message::Arena, element_size: ::capnp::wire::ElementSize, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
             );
             let _ = writeln!(out, "{select}");
-            let _ = writeln!(out, "            self.builder.init_list({offset}, element_size, count)");
+            let _ = writeln!(out, "            self.builder.init_list(arena, {offset}, element_size, count)");
             let _ = writeln!(out, "        }}");
             let _ = writeln!(out, "        /// Initializes `{}` as a struct list of the given shape.", field.name);
             let _ = writeln!(out, "        ///");
@@ -1674,10 +1677,10 @@ fn write_mutators(
             let _ = writeln!(out, "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range.");
             let _ = writeln!(
                 out,
-                "        pub fn {init}_struct_list(&self, count: usize, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+                "        pub fn {init}_struct_list(&self, arena: &mut ::capnp::message::Arena, count: usize, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
             );
             let _ = writeln!(out, "{select}");
-            let _ = writeln!(out, "            self.builder.init_struct_list({offset}, count, data_words, pointer_count)");
+            let _ = writeln!(out, "            self.builder.init_struct_list(arena, {offset}, count, data_words, pointer_count)");
             let _ = writeln!(out, "        }}");
         }
         Type::Int(width) | Type::UInt(width) => {
@@ -1703,7 +1706,7 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {setter}(&self, value: {rust}) -> ::capnp::error::Result<()> {{"
+                "        pub fn {setter}(&self, arena: &mut ::capnp::message::Arena, value: {rust}) -> ::capnp::error::Result<()> {{"
             );
             // A signed value is written as its bit pattern, so it converts to the
             // unsigned width the accessor takes. A nonzero default is XORed, or the
@@ -1723,20 +1726,20 @@ fn write_mutators(
                 Some(mask) => {
                     let _ = writeln!(
                         out,
-                        "            self.builder.{accessor}_masked({offset}, {arg}, {mask})"
+                        "            self.builder.{accessor}_masked(arena, {offset}, {arg}, {mask})"
                     );
                 }
                 None => {
-                    let _ = writeln!(out, "            self.builder.{accessor}({offset}, {arg})");
+                    let _ = writeln!(out, "            self.builder.{accessor}(arena, {offset}, {arg})");
                 }
             }
             let _ = writeln!(out, "        }}");
         }
         Type::Bool => {
             let call = if matches!(field.default, crate::schema::Default::Bool(true)) {
-                format!("set_bool_field_mask({offset}, value, true)")
+                format!("set_bool_field_mask(arena, {offset}, value, true)")
             } else {
-                format!("set_bool_field({offset}, value)")
+                format!("set_bool_field(arena, {offset}, value)")
             };
             let _ = writeln!(out, "        /// Sets `{}`.", field.name);
             let _ = writeln!(out, "        ///");
@@ -1747,7 +1750,7 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {setter}(&self, value: bool) -> ::capnp::error::Result<()> {{"
+                "        pub fn {setter}(&self, arena: &mut ::capnp::message::Arena, value: bool) -> ::capnp::error::Result<()> {{"
             );
             let _ = writeln!(out, "{select}");
             let _ = writeln!(out, "            self.builder.{call}");
@@ -1771,11 +1774,11 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {setter}(&self, index: u32) -> ::capnp::error::Result<()> {{"
+                "        pub fn {setter}(&self, arena: &mut ::capnp::message::Arena, index: u32) -> ::capnp::error::Result<()> {{"
             );
             let _ = writeln!(
                 out,
-                "            self.builder.set_capability({offset}, index)"
+                "            self.builder.set_capability(arena, {offset}, index)"
             );
             let _ = writeln!(out, "        }}");
         }
@@ -1794,10 +1797,10 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {setter}(&self, value: &str) -> ::capnp::error::Result<()> {{"
+                "        pub fn {setter}(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {{"
             );
             let _ = writeln!(out, "{select}");
-            let _ = writeln!(out, "            self.builder.set_text({offset}, value)");
+            let _ = writeln!(out, "            self.builder.set_text(arena, {offset}, value)");
             let _ = writeln!(out, "        }}");
         }
         Type::Data => {
@@ -1810,10 +1813,10 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {setter}(&self, value: &[u8]) -> ::capnp::error::Result<()> {{"
+                "        pub fn {setter}(&self, arena: &mut ::capnp::message::Arena, value: &[u8]) -> ::capnp::error::Result<()> {{"
             );
             let _ = writeln!(out, "{select}");
-            let _ = writeln!(out, "            self.builder.set_data({offset}, value)");
+            let _ = writeln!(out, "            self.builder.set_data(arena, {offset}, value)");
             let _ = writeln!(out, "        }}");
         }
         Type::Float(width) => {
@@ -1830,7 +1833,7 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {setter}(&self, value: {rust}) -> ::capnp::error::Result<()> {{"
+                "        pub fn {setter}(&self, arena: &mut ::capnp::message::Arena, value: {rust}) -> ::capnp::error::Result<()> {{"
             );
             let _ = writeln!(out, "{select}");
             match float_mask(&field.default, *width) {
@@ -1839,11 +1842,11 @@ fn write_mutators(
                 Some(mask) => {
                     let _ = writeln!(
                         out,
-                        "            self.builder.{accessor}_masked({offset}, value, {mask})"
+                        "            self.builder.{accessor}_masked(arena, {offset}, value, {mask})"
                     );
                 }
                 None => {
-                    let _ = writeln!(out, "            self.builder.{accessor}({offset}, value)");
+                    let _ = writeln!(out, "            self.builder.{accessor}(arena, {offset}, value)");
                 }
             }
             let _ = writeln!(out, "        }}");
@@ -1872,7 +1875,7 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {setter}(&self, value: {rust}) -> ::capnp::error::Result<()> {{"
+                "        pub fn {setter}(&self, arena: &mut ::capnp::message::Arena, value: {rust}) -> ::capnp::error::Result<()> {{"
             );
             // A field defaulting to a non-zero enumerant stores `value XOR default`;
             // writing the logical code would make the reader add the default back and
@@ -1883,11 +1886,11 @@ fn write_mutators(
                 Some(mask) => {
                     let _ = writeln!(
                         out,
-                        "            self.builder.set_u16_masked({offset}, {arg}, {mask})"
+                        "            self.builder.set_u16_masked(arena, {offset}, {arg}, {mask})"
                     );
                 }
                 None => {
-                    let _ = writeln!(out, "            self.builder.set_u16({offset}, {arg})");
+                    let _ = writeln!(out, "            self.builder.set_u16(arena, {offset}, {arg})");
                 }
             }
             let _ = writeln!(out, "        }}");
@@ -1917,12 +1920,12 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {init}(&self) -> ::capnp::error::Result<{target}::Builder<'a>> {{"
+                "        pub fn {init}(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<{target}::Builder> {{"
             );
             let _ = writeln!(out, "{select}");
             let _ = writeln!(
                 out,
-                "            let inner = self.builder.init_struct({offset}, {data_words}, {pointer_count})?;"
+                "            let inner = self.builder.init_struct(arena, {offset}, {data_words}, {pointer_count})?;"
             );
             let _ = writeln!(
                 out,
@@ -1947,11 +1950,11 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {get_struct}(&self) -> ::capnp::error::Result<{target}::Builder<'a>> {{"
+                "        pub fn {get_struct}(&self, arena: &mut ::capnp::message::Arena) -> ::capnp::error::Result<{target}::Builder> {{"
             );
             let _ = writeln!(
                 out,
-                "            let inner = self.builder.get_struct_at({offset}, {data_words}, {pointer_count})?;"
+                "            let inner = self.builder.get_struct_at(arena, {offset}, {data_words}, {pointer_count})?;"
             );
             let _ = writeln!(
                 out,
@@ -1985,12 +1988,12 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {get}(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder<'a>> {{"
+                "        pub fn {get}(&self, arena: &mut ::capnp::message::Arena, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder> {{"
             );
             let _ = writeln!(out, "{select}");
             let _ = writeln!(
                 out,
-                "            self.builder.get_struct_at({offset}, data_words, pointer_count)"
+                "            self.builder.get_struct_at(arena, {offset}, data_words, pointer_count)"
             );
             let _ = writeln!(out, "        }}");
             let _ = writeln!(
@@ -2000,12 +2003,12 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {init}(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder<'a>> {{"
+                "        pub fn {init}(&self, arena: &mut ::capnp::message::Arena, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder> {{"
             );
             let _ = writeln!(out, "{select}");
             let _ = writeln!(
                 out,
-                "            self.builder.init_struct({offset}, data_words, pointer_count)"
+                "            self.builder.init_struct(arena, {offset}, data_words, pointer_count)"
             );
             let _ = writeln!(out, "        }}");
 
@@ -2020,12 +2023,12 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {get_list}(&self, element_size: ::capnp::wire::ElementSize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+                "        pub fn {get_list}(&self, arena: &mut ::capnp::message::Arena, element_size: ::capnp::wire::ElementSize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
             );
             let _ = writeln!(out, "{select}");
             let _ = writeln!(
                 out,
-                "            self.builder.get_list_as({offset}, element_size)"
+                "            self.builder.get_list_as(arena, {offset}, element_size)"
             );
             let _ = writeln!(out, "        }}");
             let _ = writeln!(
@@ -2035,12 +2038,12 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {init_list}(&self, element_size: ::capnp::wire::ElementSize, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+                "        pub fn {init_list}(&self, arena: &mut ::capnp::message::Arena, element_size: ::capnp::wire::ElementSize, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
             );
             let _ = writeln!(out, "{select}");
             let _ = writeln!(
                 out,
-                "            self.builder.init_list({offset}, element_size, count)"
+                "            self.builder.init_list(arena, {offset}, element_size, count)"
             );
             let _ = writeln!(out, "        }}");
 
@@ -2053,12 +2056,12 @@ fn write_mutators(
             );
             let _ = writeln!(
                 out,
-                "        pub fn {get_struct_list}(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+                "        pub fn {get_struct_list}(&self, arena: &mut ::capnp::message::Arena, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
             );
             let _ = writeln!(out, "{select}");
             let _ = writeln!(
                 out,
-                "            self.builder.get_as_struct_list({offset}, data_words, pointer_count)"
+                "            self.builder.get_as_struct_list(arena, {offset}, data_words, pointer_count)"
             );
             let _ = writeln!(out, "        }}");
         }
@@ -2114,12 +2117,12 @@ fn write_list_mutator(
         let target = module_of(*id, modules, self_path);
         let _ = writeln!(
             out,
-            "        pub fn {init}(&self, count: usize) -> ::capnp::error::Result<Vec<{target}::Builder<'a>>> {{"
+            "        pub fn {init}(&self, arena: &mut ::capnp::message::Arena, count: usize) -> ::capnp::error::Result<Vec<{target}::Builder>> {{"
         );
         let _ = writeln!(out, "{select}");
         let _ = writeln!(
             out,
-            "            let list = self.builder.init_struct_list({offset}, count, {data_words}, {pointer_count})?;"
+            "            let list = self.builder.init_struct_list(arena, {offset}, count, {data_words}, {pointer_count})?;"
         );
         let _ = writeln!(
             out,
@@ -2145,14 +2148,14 @@ fn write_list_mutator(
     // type the caller is handed.
     let _ = writeln!(
         out,
-        "        pub fn {init}(&self, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+        "        pub fn {init}(&self, arena: &mut ::capnp::message::Arena, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
     );
     // Selecting the member is part of writing it: without this the allocated list is
     // unreachable through the union, which reads as the old member instead.
     let _ = writeln!(out, "{select}");
     let _ = writeln!(
         out,
-        "            self.builder.init_list({offset}, ::capnp::wire::ElementSize::{element_size:?}, count)"
+        "            self.builder.init_list(arena, {offset}, ::capnp::wire::ElementSize::{element_size:?}, count)"
     );
     let _ = writeln!(out, "        }}");
 }

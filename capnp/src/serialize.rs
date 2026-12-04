@@ -149,11 +149,11 @@ mod tests {
     #[test]
     fn computed_length_matches_what_the_reader_consumes() {
         for segments in [1usize, 2, 3, 5] {
-            let builder = crate::message::Builder::new_default();
+            let mut builder = crate::message::Builder::new_default();
             // One segment is what the builder produces; the others are assembled below.
             let root = builder.init_root_struct(1, 1).unwrap();
-            root.set_u32(0, 0x1234).unwrap();
-            root.init_struct(0, 1, 1).unwrap();
+            root.set_u32(builder.arena_mut(), 0, 0x1234).unwrap();
+            root.init_struct(builder.arena_mut(), 0, 1, 1).unwrap();
             let bytes = builder.to_bytes().unwrap();
 
             if segments == 1 {
@@ -249,9 +249,9 @@ mod tests {
     /// third together is what makes a loop either spin forever or hide a truncation.
     #[test]
     fn a_stream_of_messages_ends_cleanly_and_only_at_the_end() {
-        let builder = crate::message::Builder::new_default();
+        let mut builder = crate::message::Builder::new_default();
         let root = builder.init_root_struct(1, 0).unwrap();
-        root.set_u32(0, 0x1234).unwrap();
+        root.set_u32(builder.arena_mut(), 0, 0x1234).unwrap();
         let one = builder.to_bytes().unwrap();
 
         // Two messages back to back, then nothing.

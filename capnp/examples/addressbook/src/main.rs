@@ -93,7 +93,10 @@ fn main() -> capnp::error::Result<()> {
         assert_eq!(read.name, wrote.name, "person {index}: name");
         assert_eq!(read.email, wrote.email, "person {index}: email");
         assert_eq!(read.phones, wrote.phones, "person {index}: phones");
-        assert_eq!(read.employment, wrote.employment, "person {index}: employment");
+        assert_eq!(
+            read.employment, wrote.employment,
+            "person {index}: employment"
+        );
         print_person(read);
     }
 
@@ -106,39 +109,44 @@ fn main() -> capnp::error::Result<()> {
 
 /// Serializes the book into the standard message format.
 fn write_book(people: &[Person]) -> capnp::error::Result<Vec<u8>> {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(1, 1)?;
     let book = address_book::Builder { builder: root };
 
     // A struct list: `init_people` allocates every element and hands back a builder for
     // each, so no index arithmetic happens here.
-    let people_builders = book.init_people(people.len())?;
+    let people_builders = book.init_people(builder.arena_mut(), people.len())?;
     for (person_builder, person) in people_builders.iter().zip(people) {
-        person_builder.set_id(person.id)?;
-        person_builder.set_name(&person.name)?;
-        person_builder.set_email(&person.email)?;
+        person_builder.set_id(builder.arena_mut(), person.id)?;
+        person_builder.set_name(builder.arena_mut(), &person.name)?;
+        person_builder.set_email(builder.arena_mut(), &person.email)?;
 
         // A nested list inside a list element.
-        let phone_builders = person_builder.init_phones(person.phones.len())?;
+        let phone_builders =
+            person_builder.init_phones(builder.arena_mut(), person.phones.len())?;
         for (phone_builder, (number, kind)) in phone_builders.iter().zip(&person.phones) {
-            phone_builder.set_number(number)?;
-            phone_builder.set_type(match kind {
-                PhoneKind::Mobile => person::phone_number::r#type::Type::Mobile,
-                PhoneKind::Home => person::phone_number::r#type::Type::Home,
-                PhoneKind::Work => person::phone_number::r#type::Type::Work,
-            })?;
+            phone_builder.set_number(builder.arena_mut(), number)?;
+            phone_builder.set_type(
+                builder.arena_mut(),
+                match kind {
+                    PhoneKind::Mobile => person::phone_number::r#type::Type::Mobile,
+                    PhoneKind::Home => person::phone_number::r#type::Type::Home,
+                    PhoneKind::Work => person::phone_number::r#type::Type::Work,
+                },
+            )?;
         }
 
         // The union: selecting a member is what writes it, and a `Void` member has a
         // setter that takes `()`.
         let employment = person_builder.reborrow_employment();
         match &person.employment {
-            Employment::Employer(name) => employment.set_employer(name)?,
-            Employment::School(name) => employment.set_school(name)?,
+            Employment::Employer(name) => employment.set_employer(builder.arena_mut(), name)?,
+            Employment::School(name) => employment.set_school(builder.arena_mut(), name)?,
             // A `Void` arm has no setter of its own — selecting it *is* the write.
-            Employment::SelfEmployed => {
-                employment.set_which(person::employment::EmploymentWhich::SelfEmployed)?
-            }
+            Employment::SelfEmployed => employment.set_which(
+                builder.arena_mut(),
+                person::employment::EmploymentWhich::SelfEmployed,
+            )?,
         }
     }
     builder.to_bytes()

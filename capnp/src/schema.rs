@@ -810,13 +810,13 @@ impl<'a> DynamicStruct<'a> {
 /// `Allocator`, and the no-allocator build has no `Arena` to write into.
 #[cfg(feature = "alloc")]
 #[derive(Clone, Copy)]
-pub struct DynamicStructBuilder<'a, A: crate::message::Allocator = crate::message::HeapAllocator> {
-    builder: crate::message::StructBuilder<'a, A>,
+pub struct DynamicStructBuilder {
+    builder: crate::message::StructBuilder,
     schema: &'static StructSchema,
 }
 
 #[cfg(feature = "alloc")]
-impl<A: crate::message::Allocator> core::fmt::Debug for DynamicStructBuilder<'_, A> {
+impl core::fmt::Debug for DynamicStructBuilder {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("DynamicStructBuilder")
             .field("schema", &self.schema.name)
@@ -825,10 +825,10 @@ impl<A: crate::message::Allocator> core::fmt::Debug for DynamicStructBuilder<'_,
 }
 
 #[cfg(feature = "alloc")]
-impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
+impl DynamicStructBuilder {
     /// Wraps a struct handle with a schema.
     #[must_use]
-    pub fn new(builder: crate::message::StructBuilder<'a, A>, schema: &'static StructSchema) -> Self {
+    pub fn new(builder: crate::message::StructBuilder, schema: &'static StructSchema) -> Self {
         Self { builder, schema }
     }
 
@@ -840,7 +840,7 @@ impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
 
     /// The underlying handle, for reads through the generated-style accessors.
     #[must_use]
-    pub fn builder(&self) -> crate::message::StructBuilder<'a, A> {
+    pub fn builder(&self) -> crate::message::StructBuilder {
         self.builder
     }
 
@@ -848,11 +848,11 @@ impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
     ///
     /// # Errors
     /// [`Error::OutOfBounds`] when the discriminant slot is outside the data section.
-    pub fn which(&self) -> Result<Option<u16>> {
+    pub fn which<A: crate::message::Allocator>(&self, arena: &mut crate::message::arena::Arena<A>) -> Result<Option<u16>> {
         let Some(offset) = self.schema.discriminant_offset else {
             return Ok(None);
         };
-        Ok(Some(self.builder.get_u16(offset as usize)?))
+        Ok(Some(self.builder.get_u16(arena, offset as usize)?))
     }
 
     /// Writes `value` to the field called `name`.
@@ -861,12 +861,17 @@ impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
     /// - [`Error::BuildFailed`] when the name is not in the schema, or when `value`'s
     ///   variant does not match the field's type.
     /// - [`Error::OutOfBounds`] when the field's slot is outside its section.
-    pub fn set(&self, name: &str, value: &Value<'_>) -> Result<()> {
+    pub fn set<A: crate::message::Allocator>(
+        &self,
+        arena: &mut crate::message::arena::Arena<A>,
+        name: &str,
+        value: &Value<'_>,
+    ) -> Result<()> {
         let field = self
             .schema
             .field(name)
             .ok_or(Error::BuildFailed("no such field in the schema"))?;
-        self.set_field(field, value)
+        self.set_field(arena, field, value)
     }
 
     /// Writes `value` to `field`.
@@ -879,13 +884,13 @@ impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
     ///
     /// # Errors
     /// [`Error::BuildFailed`] when `value`'s variant does not match the field's type.
-    pub fn set_field(&self, field: &'static Field, value: &Value<'_>) -> Result<()> {
+    pub fn set_field<A: crate::message::Allocator>(&self, arena: &mut crate::message::arena::Arena<A>, field: &'static Field, value: &Value<'_>) -> Result<()> {
         if let Some(discriminant) = field.discriminant {
             let offset = self
                 .schema
                 .discriminant_offset
                 .ok_or(Error::BuildFailed("schema has a union field but no discriminant"))?;
-            self.builder.set_u16(offset as usize, discriminant)?;
+            self.builder.set_u16(arena, offset as usize, discriminant)?;
         }
 
         let offset = usize::try_from(field.offset).map_err(|_| Error::OutOfBounds)?;
@@ -895,24 +900,24 @@ impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
             // A bool's default is a bit, so the mask is `true` when the default bit is set.
             (Type::Bool, Value::Bool(v)) => {
                 let default = matches!(bits, FieldDefault::Bits(b) if b != 0);
-                self.builder.set_bool_field_mask(offset, *v, default)
+                self.builder.set_bool_field_mask(arena, offset, *v, default)
             }
-            (Type::UInt(8), Value::UInt(v)) => self.builder.set_u8_masked(
+            (Type::UInt(8), Value::UInt(v)) => self.builder.set_u8_masked(arena, 
                 offset,
                 u8::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit UInt8"))?,
                 u8::try_from(bits.bits()).unwrap_or(u8::MAX),
             ),
-            (Type::UInt(16), Value::UInt(v)) => self.builder.set_u16_masked(
+            (Type::UInt(16), Value::UInt(v)) => self.builder.set_u16_masked(arena, 
                 offset,
                 u16::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit UInt16"))?,
                 u16::try_from(bits.bits()).unwrap_or(u16::MAX),
             ),
-            (Type::UInt(32), Value::UInt(v)) => self.builder.set_u32_masked(
+            (Type::UInt(32), Value::UInt(v)) => self.builder.set_u32_masked(arena, 
                 offset,
                 u32::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit UInt32"))?,
                 u32::try_from(bits.bits()).unwrap_or(u32::MAX),
             ),
-            (Type::UInt(_), Value::UInt(v)) => self.builder.set_u64_masked(offset, *v, bits.bits()),
+            (Type::UInt(_), Value::UInt(v)) => self.builder.set_u64_masked(arena, offset, *v, bits.bits()),
             // A signed field stores its unsigned bit pattern, so the mask applies at that
             // width and the conversion happens on the way in.
             // A signed value's wire form is its two's-complement bit pattern at the
@@ -922,7 +927,7 @@ impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
             (Type::Int(8), Value::Int(v)) => {
                 let narrowed =
                     i8::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit Int8"))?;
-                self.builder.set_u8_masked(
+                self.builder.set_u8_masked(arena, 
                     offset,
                     narrowed.cast_unsigned(),
                     u8::try_from(bits.bits()).unwrap_or(u8::MAX),
@@ -931,7 +936,7 @@ impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
             (Type::Int(16), Value::Int(v)) => {
                 let narrowed =
                     i16::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit Int16"))?;
-                self.builder.set_u16_masked(
+                self.builder.set_u16_masked(arena, 
                     offset,
                     narrowed.cast_unsigned(),
                     u16::try_from(bits.bits()).unwrap_or(u16::MAX),
@@ -940,49 +945,49 @@ impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
             (Type::Int(32), Value::Int(v)) => {
                 let narrowed =
                     i32::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit Int32"))?;
-                self.builder.set_u32_masked(
+                self.builder.set_u32_masked(arena, 
                     offset,
                     narrowed.cast_unsigned(),
                     u32::try_from(bits.bits()).unwrap_or(u32::MAX),
                 )
             }
             (Type::Int(_), Value::Int(v)) => {
-                self.builder.set_u64_masked(offset, (*v).cast_unsigned(), bits.bits())
+                self.builder.set_u64_masked(arena, offset, (*v).cast_unsigned(), bits.bits())
             }
             (Type::Float(32), Value::Float(v)) => {
                 // A 32-bit field takes the value narrowed; the loss is the caller's
                 // choice, the same as passing an `f64` to a generated `set_f32`.
                 #[allow(clippy::cast_possible_truncation)]
                 let narrowed = *v as f32;
-                self.builder.set_f32_masked(
+                self.builder.set_f32_masked(arena, 
                     offset,
                     narrowed,
                     u32::try_from(bits.bits()).unwrap_or(u32::MAX),
                 )
             }
-            (Type::Float(_), Value::Float(v)) => self.builder.set_f64_masked(offset, *v, bits.bits()),
+            (Type::Float(_), Value::Float(v)) => self.builder.set_f64_masked(arena, offset, *v, bits.bits()),
             (Type::Text, Value::Text(bytes)) => {
                 // Written as an empty string when the bytes are empty: a null pointer
                 // would read back as the *default*, which is a different value.
-                self.builder.set_text(
+                self.builder.set_text(arena, 
                     offset,
                     core::str::from_utf8(bytes).map_err(|_| Error::BuildFailed("text is not UTF-8"))?,
                 )
             }
-            (Type::Data, Value::Data(bytes)) => self.builder.set_data(offset, bytes),
+            (Type::Data, Value::Data(bytes)) => self.builder.set_data(arena, offset, bytes),
             (Type::Struct(_) | Type::Group(_), Value::Struct(inner)) => {
-                write_struct_into(&self.builder, offset, inner, field.ty)
+                write_struct_into(&self.builder, arena, offset, inner, field.ty)
             }
             (Type::Interface, Value::Capability(index)) => {
-                self.builder.set_capability(offset, *index)
+                self.builder.set_capability(arena, offset, *index)
             }
             (Type::AnyPointer, Value::AnyPointer(source)) => {
-                self.builder.set_any_pointer(offset, source)
+                self.builder.set_any_pointer(arena, offset, source)
             }
             // A list needs its element count before the elements, and the source may be
             // any length, so it is a copy rather than a reference.
             (Type::List(element), Value::List(source)) => {
-                copy_list_into(&self.builder, offset, element, source)
+                copy_list_into(&self.builder, arena, offset, element, source)
             }
             _ => Err(Error::BuildFailed("value does not match the field's type")),
         }
@@ -995,8 +1000,9 @@ impl<'a, A: crate::message::Allocator + Copy> DynamicStructBuilder<'a, A> {
 /// at the field's shape and writing every field — there is no way to point at another
 /// message's struct.
 #[cfg(feature = "alloc")]
-fn write_struct_into<A: crate::message::Allocator + Copy>(
-    parent: &crate::message::StructBuilder<'_, A>,
+fn write_struct_into<A: crate::message::Allocator>(
+    parent: &crate::message::StructBuilder,
+    arena: &mut crate::message::arena::Arena<A>,
     offset: usize,
     source: &DynamicStruct<'_>,
     ty: Type,
@@ -1010,7 +1016,7 @@ fn write_struct_into<A: crate::message::Allocator + Copy>(
                 if field.discriminant.is_some() && source.which().ok() != Some(field.discriminant) {
                     continue;
                 }
-                view.set_field(field, &source.get_field(field)?)?;
+                view.set_field(arena, field, &source.get_field(field)?)?;
             }
             return Ok(());
         }
@@ -1019,14 +1025,15 @@ fn write_struct_into<A: crate::message::Allocator + Copy>(
     };
     let data_words = target_schema.data_words;
     let pointer_count = target_schema.pointer_count;
-    let child = parent.init_struct(offset, data_words, pointer_count)?;
-    copy_struct_body_fields(&child, source, target_schema)
+    let child = parent.init_struct(arena, offset, data_words, pointer_count)?;
+    copy_struct_body_fields(&child, arena, source, target_schema)
 }
 
 /// Writes every field of `source` into `child`, which must have `schema`'s shape.
 #[cfg(feature = "alloc")]
-fn copy_struct_body_fields<A: crate::message::Allocator + Copy>(
-    child: &crate::message::StructBuilder<'_, A>,
+fn copy_struct_body_fields<A: crate::message::Allocator>(
+    child: &crate::message::StructBuilder,
+    arena: &mut crate::message::arena::Arena<A>,
     source: &DynamicStruct<'_>,
     schema: &'static StructSchema,
 ) -> Result<()> {
@@ -1036,7 +1043,7 @@ fn copy_struct_body_fields<A: crate::message::Allocator + Copy>(
             continue;
         }
         let value = source.get_field(field)?;
-        target.set_field(field, &value)?;
+        target.set_field(arena, field, &value)?;
     }
     Ok(())
 }
@@ -1047,8 +1054,9 @@ fn copy_struct_body_fields<A: crate::message::Allocator + Copy>(
 /// element is written. A list cannot be shared between messages: its elements are
 /// pointers into the source, which mean nothing in the destination.
 #[cfg(feature = "alloc")]
-fn copy_list_into<A: crate::message::Allocator + Copy>(
-    parent: &crate::message::StructBuilder<'_, A>,
+fn copy_list_into<A: crate::message::Allocator>(
+    parent: &crate::message::StructBuilder,
+    arena: &mut crate::message::arena::Arena<A>,
     offset: usize,
     element: &'static Type,
     source: &ListValue<'_>,
@@ -1057,7 +1065,8 @@ fn copy_list_into<A: crate::message::Allocator + Copy>(
     match element {
         // A pointer-element list has one slot per element, and each is filled afterwards.
         Type::Struct(schema) => {
-            let list = parent.init_struct_list(offset, count, schema.data_words, schema.pointer_count)?;
+            let list =
+                parent.init_struct_list(arena, offset, count, schema.data_words, schema.pointer_count)?;
             let target_schema = schema;
             for index in 0..count {
                 let value = source.get(index, &mut Budget::new(usize::MAX))?;
@@ -1065,18 +1074,19 @@ fn copy_list_into<A: crate::message::Allocator + Copy>(
                     return Err(Error::NotAStruct);
                 };
                 let child = parent.get_struct_element(list, index)?;
-                copy_struct_body_fields(&child, &inner, target_schema)?;
+                copy_struct_body_fields(&child, arena, &inner, target_schema)?;
             }
             Ok(())
         }
         Type::Text => {
-            let list = parent.init_list(offset, crate::wire::ElementSize::Pointer, count)?;
+            let list = parent.init_list(arena, offset, crate::wire::ElementSize::Pointer, count)?;
             for index in 0..count {
                 let value = source.get(index, &mut Budget::new(usize::MAX))?;
                 let Value::Text(bytes) = value else {
                     return Err(Error::NotAText);
                 };
                 parent.set_pointer_list_text(
+                    arena,
                     list,
                     index,
                     core::str::from_utf8(bytes)
@@ -1086,46 +1096,46 @@ fn copy_list_into<A: crate::message::Allocator + Copy>(
             Ok(())
         }
         Type::Data => {
-            let list = parent.init_list(offset, crate::wire::ElementSize::Pointer, count)?;
+            let list = parent.init_list(arena, offset, crate::wire::ElementSize::Pointer, count)?;
             for index in 0..count {
                 let value = source.get(index, &mut Budget::new(usize::MAX))?;
                 let Value::Data(bytes) = value else {
                     return Err(Error::NotAList);
                 };
-                parent.set_pointer_list_data(list, index, bytes)?;
+                parent.set_pointer_list_data(arena, list, index, bytes)?;
             }
             Ok(())
         }
         Type::Interface => {
-            let list = parent.init_list(offset, crate::wire::ElementSize::Pointer, count)?;
+            let list = parent.init_list(arena, offset, crate::wire::ElementSize::Pointer, count)?;
             for index in 0..count {
                 let value = source.get(index, &mut Budget::new(usize::MAX))?;
                 let Value::Capability(index_value) = value else {
                     return Err(Error::NotACapability);
                 };
-                parent.set_pointer_list_capability(list, index, index_value)?;
+                parent.set_pointer_list_capability(arena, list, index, index_value)?;
             }
             Ok(())
         }
         Type::AnyPointer => {
-            let list = parent.init_list(offset, crate::wire::ElementSize::Pointer, count)?;
+            let list = parent.init_list(arena, offset, crate::wire::ElementSize::Pointer, count)?;
             for index in 0..count {
                 let value = source.get(index, &mut Budget::new(usize::MAX))?;
                 let Value::AnyPointer(pointer) = value else {
                     return Err(Error::NotAList);
                 };
-                parent.set_pointer_list_any_pointer(list, index, &pointer)?;
+                parent.set_pointer_list_any_pointer(arena, list, index, &pointer)?;
             }
             Ok(())
         }
         // A primitive element has a wire width the setter can write directly.
         _ => {
             let size = element.element_size();
-            let list = parent.init_list(offset, size, count)?;
+            let list = parent.init_list(arena, offset, size, count)?;
             for index in 0..count {
                 let value = source.get(index, &mut Budget::new(usize::MAX))?;
                 let bytes = primitive_bytes(&value)?;
-                parent.set_primitive_list_element(list, index, &bytes)?;
+                parent.set_primitive_list_element(arena, list, index, &bytes)?;
             }
             Ok(())
         }

@@ -57,9 +57,9 @@ struct Echo {
 impl Echo {
     /// Builds the shared result.
     fn new() -> Self {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         let root = builder.init_root_struct(1, 0).unwrap();
-        root.set_u32(0, 0xabcd).unwrap();
+        root.set_u32(builder.arena_mut(), 0, 0xabcd).unwrap();
         Self {
             result: Arc::new(builder.to_bytes().unwrap()),
         }
@@ -84,9 +84,9 @@ impl Capability for Echo {
 
 /// The params message every case sends: one data word, nothing else.
 fn params_bytes() -> Vec<u8> {
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let root = builder.init_root_struct(1, 0).unwrap();
-    root.set_u32(0, 0x1234).unwrap();
+    root.set_u32(builder.arena_mut(), 0, 0x1234).unwrap();
     builder.to_bytes().unwrap()
 }
 

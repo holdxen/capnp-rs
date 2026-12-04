@@ -20,7 +20,9 @@
 use alloc::vec::Vec;
 
 use crate::error::{Error, Result};
+use crate::message::arena::Arena;
 use crate::message::builder::Builder;
+use crate::message::Allocator;
 use crate::message::reader::Reader;
 use crate::message::struct_builder::StructBuilder;
 use crate::message::struct_reader::StructReader;
@@ -39,7 +41,7 @@ pub fn canonicalize(reader: &Reader<'_>) -> Result<Vec<u8>> {
 
     // A null root canonicalizes to a one-word segment holding a null pointer.
     if root.is_null() {
-        let builder = Builder::new_default();
+        let mut builder = Builder::new_default();
         builder.init_root_struct(0, 0)?;
         return builder.to_bytes();
     }
@@ -52,9 +54,16 @@ pub fn canonicalize(reader: &Reader<'_>) -> Result<Vec<u8>> {
     // Canonical form forbids trailing zero words in either section, so the copy is
     // sized to what is *actually used*, not to what the source declared.
     let (data_words, pointer_count) = trimmed_shape(reader, &src)?;
-    let builder = Builder::new_default();
+    let mut builder = Builder::new_default();
     let dst = builder.init_root_struct(data_words, pointer_count)?;
-    copy_struct(reader, src, dst, data_words, pointer_count)?;
+    copy_struct(
+        reader,
+        src,
+        dst,
+        builder.arena_mut(),
+        data_words,
+        pointer_count,
+    )?;
     builder.to_bytes()
 }
 
@@ -85,10 +94,11 @@ fn trimmed_shape(reader: &Reader<'_>, src: &StructReader<'_, '_>) -> Result<(usi
 }
 
 /// Copies a struct's data section verbatim, then rebuilds each pointer field.
-fn copy_struct(
+fn copy_struct<A: Allocator>(
     reader: &Reader<'_>,
     src: StructReader<'_, '_>,
-    dst: StructBuilder<'_>,
+    dst: StructBuilder,
+    arena: &mut Arena<A>,
     data_words: usize,
     pointer_count: usize,
 ) -> Result<()> {
@@ -96,7 +106,7 @@ fn copy_struct(
     let data_len = data_words * BYTES_PER_WORD;
     if data_len > 0 {
         let words = reader.arena_bytes(src.segment_id(), src.word_index(), data_len)?;
-        dst.write_data_words(&words)?;
+        dst.write_data_words(arena, &words)?;
     }
 
     for i in 0..pointer_count {
@@ -107,17 +117,18 @@ fn copy_struct(
         if ptr.is_null() {
             continue; // null pointers stay null
         }
-        copy_pointer(reader, src.segment_id(), ptr_word, dst, i)?;
+        copy_pointer(reader, src.segment_id(), ptr_word, dst, arena, i)?;
     }
     Ok(())
 }
 
 /// Rebuilds one pointer field.
-fn copy_pointer(
+fn copy_pointer<A: Allocator>(
     reader: &Reader<'_>,
     segment_id: usize,
     ptr_word: usize,
-    dst: StructBuilder<'_>,
+    dst: StructBuilder,
+    arena: &mut Arena<A>,
     field: usize,
 ) -> Result<()> {
     // A capability pointer must be rejected *before* `follow`: that function
@@ -145,15 +156,15 @@ fn copy_pointer(
             };
             let src = StructReader::from_body(reader, body)?;
             let (data_words, pointer_count) = trimmed_shape(reader, &src)?;
-            let dst_child = dst.init_struct(field, data_words, pointer_count)?;
-            copy_struct(reader, src, dst_child, data_words, pointer_count)?;
+            let dst_child = dst.init_struct(arena, field, data_words, pointer_count)?;
+            copy_struct(reader, src, dst_child, arena, data_words, pointer_count)?;
         }
         Kind::List => {
             let size = describing.list_element_size();
             if size == ElementSize::InlineComposite {
-                copy_struct_list(reader, &target, describing, dst, field)?;
+                copy_struct_list(reader, &target, describing, dst, arena, field)?;
             } else {
-                copy_plain_list(reader, &target, describing, dst, field)?;
+                copy_plain_list(reader, &target, describing, dst, arena, field)?;
             }
         }
         Kind::Other => {
@@ -168,11 +179,12 @@ fn copy_pointer(
 }
 
 /// Copies a non-composite list by re-emitting its body bytes.
-fn copy_plain_list(
+fn copy_plain_list<A: Allocator>(
     reader: &Reader<'_>,
     target: &crate::wire::Target,
     describing: Pointer,
-    dst: StructBuilder<'_>,
+    dst: StructBuilder,
+    arena: &mut Arena<A>,
     field: usize,
 ) -> Result<()> {
     let size = describing.list_element_size();
@@ -181,22 +193,23 @@ fn copy_plain_list(
     let body_words = usize::try_from(bits.div_ceil(u64::from(crate::wire::BITS_PER_WORD_U32)))
         .map_err(|_| Error::OutOfBounds)?;
 
-    let list = dst.init_list(field, size, count)?;
+    let list = dst.init_list(arena, field, size, count)?;
     let bytes = reader.arena_bytes(
         target.segment_id,
         target.word_index,
         body_words * BYTES_PER_WORD,
     )?;
-    dst.write_list_body(list, &bytes)?;
+    dst.write_list_body(arena, list, &bytes)?;
     Ok(())
 }
 
 /// Copies a struct list element by element.
-fn copy_struct_list(
+fn copy_struct_list<A: Allocator>(
     reader: &Reader<'_>,
     target: &crate::wire::Target,
     _describing: Pointer,
-    dst: StructBuilder<'_>,
+    dst: StructBuilder,
+    arena: &mut Arena<A>,
     field: usize,
 ) -> Result<()> {
     // The tag sits at the body word and carries the element count in its low half.
@@ -226,7 +239,7 @@ fn copy_struct_list(
         trimmed_shape(reader, &first)?
     };
 
-    let list = dst.init_struct_list(field, count, data_words, pointer_count)?;
+    let list = dst.init_struct_list(arena, field, count, data_words, pointer_count)?;
     for index in 0..count {
         let element_word = list.struct_element_start(index).ok_or(Error::OutOfBounds)?;
         let src = StructReader::from_body(
@@ -240,7 +253,7 @@ fn copy_struct_list(
         )?;
         let dst_element = dst.get_struct_element(list, index)?;
         let (dw, pc) = trimmed_shape(reader, &src)?;
-        copy_struct(reader, src, dst_element, dw, pc)?;
+        copy_struct(reader, src, dst_element, arena, dw, pc)?;
     }
     Ok(())
 }

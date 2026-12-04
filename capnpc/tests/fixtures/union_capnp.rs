@@ -54,35 +54,35 @@ pub mod test_old_union_version {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Selects the active union member.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
         #[inline]
-        pub fn set_which(&self, which: TestOldUnionVersionWhich) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(0, which as u16)
+        pub fn set_which(&self, arena: &mut ::capnp::message::Arena, which: TestOldUnionVersionWhich) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 0, which as u16)
         }
         /// The active union member.
         #[must_use]
         #[inline]
-        pub fn which(&self) -> Option<TestOldUnionVersionWhich> {
-            TestOldUnionVersionWhich::from_code(self.builder.get_u16(0).unwrap_or(0))
+        pub fn which(&self, arena: &mut ::capnp::message::Arena) -> Option<TestOldUnionVersionWhich> {
+            TestOldUnionVersionWhich::from_code(self.builder.get_u16(arena, 0).unwrap_or(0))
         }
         /// Sets `b`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_b(&self, value: u64) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(0, 1)?;
+        pub fn set_b(&self, arena: &mut ::capnp::message::Arena, value: u64) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 0, 1)?;
 
-            self.builder.set_u64(1, value)
+            self.builder.set_u64(arena, 1, value)
         }
     }
     /// The schema description for [`Reader`].
@@ -209,45 +209,45 @@ pub mod test_new_union_version {
         }
     }
     #[derive(Clone, Copy, Debug)]
-    pub struct Builder<'a> {
+    pub struct Builder {
         #[allow(dead_code)]
-        pub(crate) builder: ::capnp::message::StructBuilder<'a>,
+        pub(crate) builder: ::capnp::message::StructBuilder,
     }
 
-    impl<'a> Builder<'a> {
+    impl Builder {
         /// Selects the active union member.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the discriminant slot is missing.
         #[inline]
-        pub fn set_which(&self, which: TestNewUnionVersionWhich) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(0, which as u16)
+        pub fn set_which(&self, arena: &mut ::capnp::message::Arena, which: TestNewUnionVersionWhich) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 0, which as u16)
         }
         /// The active union member.
         #[must_use]
         #[inline]
-        pub fn which(&self) -> Option<TestNewUnionVersionWhich> {
-            TestNewUnionVersionWhich::from_code(self.builder.get_u16(0).unwrap_or(0))
+        pub fn which(&self, arena: &mut ::capnp::message::Arena) -> Option<TestNewUnionVersionWhich> {
+            TestNewUnionVersionWhich::from_code(self.builder.get_u16(arena, 0).unwrap_or(0))
         }
         /// Sets `b`.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field is outside the data section.
         #[inline]
-        pub fn set_b(&self, value: u64) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(0, 1)?;
+        pub fn set_b(&self, arena: &mut ::capnp::message::Arena, value: u64) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 0, 1)?;
 
-            self.builder.set_u64(1, value)
+            self.builder.set_u64(arena, 1, value)
         }
         /// Sets `c` from UTF-8 text.
         ///
         /// # Errors
         /// [`::capnp::error::Error::OutOfBounds`] when the field index is out of range.
         #[inline]
-        pub fn set_c(&self, value: &str) -> ::capnp::error::Result<()> {
-            self.builder.set_u16(0, 2)?;
+        pub fn set_c(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {
+            self.builder.set_u16(arena, 0, 2)?;
 
-            self.builder.set_text(0, value)
+            self.builder.set_text(arena, 0, value)
         }
     }
     /// The schema description for [`Reader`].

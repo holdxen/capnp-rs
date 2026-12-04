@@ -274,11 +274,11 @@ impl Cap {
                         .get_content()?
                         .ok_or(Error::BuildFailed("the return carries no results"))?;
                     let mut out_budget = capnp::message::Budget::default_limits();
-                    let builder = capnp::message::Builder::new_default();
+                    let mut builder = capnp::message::Builder::new_default();
                     // `content` is an `AnyPointer`; copying the object it names into a
                     // fresh message makes it the root.
                     capnp::message::copy::copy_object_as_root(
-                        &builder,
+                        &mut builder,
                         payload.reader.message(),
                         coords.0,
                         coords.1,
@@ -308,7 +308,7 @@ impl Cap {
                 // `canceled` because the caller stopped waiting. An empty message says
                 // "finished" without inventing values to read.
                 Some(ReturnWhich::ResultsSentElsewhere | ReturnWhich::Canceled) => {
-                    let builder = capnp::message::Builder::new_default();
+                    let mut builder = capnp::message::Builder::new_default();
                     builder.init_root_struct(0, 0)?;
                     Ok(Arc::new(builder.to_bytes()?))
                 }
@@ -1385,7 +1385,7 @@ impl Connection {
             // caller that sees it should treat the call as abandoned, so an empty result
             // is the honest payload — there is nothing to carry and nothing to report.
             Return::ResultsSentElsewhere { .. } | Return::Canceled { .. } => {
-                let builder = capnp::message::Builder::new_default();
+                let mut builder = capnp::message::Builder::new_default();
                 builder.init_root_struct(0, 0)?;
                 crate::Results::new(Arc::new(builder.to_bytes()?))
             }
@@ -1950,9 +1950,9 @@ mod tests {
                 return Err(Error::BuildFailed("unknown method"));
             }
             // A result message: one data word holding the value.
-            let builder = capnp::message::Builder::new_default();
+            let mut builder = capnp::message::Builder::new_default();
             let root = builder.init_root_struct(1, 0)?;
-            root.set_u32(0, self.value)?;
+            root.set_u32(builder.arena_mut(), 0, self.value)?;
             Results::new(Arc::new(builder.to_bytes()?))
         }
     }
@@ -2196,10 +2196,10 @@ mod tests {
                 return Err(Error::BuildFailed("unknown method"));
             }
             // Result: a struct whose pointer slot 0 holds a capability.
-            let builder = capnp::message::Builder::new_default();
+            let mut builder = capnp::message::Builder::new_default();
             let root = builder.init_root_struct(1, 1)?;
-            root.set_u32(0, 0xbeef)?;
-            root.set_capability(0, 0)?;
+            root.set_u32(builder.arena_mut(), 0, 0xbeef)?;
+            root.set_capability(builder.arena_mut(), 0, 0)?;
             Results::with_cap_table(
                 Arc::new(builder.to_bytes()?),
                 crate::CapTable::from_capabilities(vec![
@@ -2264,9 +2264,9 @@ mod tests {
         let server = Connection::new(Some(Arc::new(Nester)));
         server.answers.open(9).unwrap();
         // A result whose root has no capability at slot 0.
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
-        root.init_struct(0, 1, 0).unwrap();
+        root.init_struct(builder.arena_mut(), 0, 1, 0).unwrap();
         server
             .answers
             .send_return_full(
@@ -2387,9 +2387,9 @@ mod tests {
                 return Err(Error::BuildFailed("unknown method"));
             }
             // A result whose root is a capability: one pointer slot, no data.
-            let builder = capnp::message::Builder::new_default();
+            let mut builder = capnp::message::Builder::new_default();
             let root = builder.init_root_struct(0, 1)?;
-            root.set_capability(0, 0)?;
+            root.set_capability(builder.arena_mut(), 0, 0)?;
             Results::with_cap_table(
                 Arc::new(builder.to_bytes()?),
                 crate::CapTable::from_capabilities(vec![
@@ -2513,9 +2513,9 @@ mod tests {
             let allowed = self.allowed.clone();
             let waker = self.waker.clone();
             WaitOnce { allowed, waker }.await;
-            let builder = capnp::message::Builder::new_default();
+            let mut builder = capnp::message::Builder::new_default();
             let root = builder.init_root_struct(1, 0)?;
-            root.set_u32(0, 0x600d)?;
+            root.set_u32(builder.arena_mut(), 0, 0x600d)?;
             Results::new(Arc::new(builder.to_bytes()?))
         }
     }
@@ -2671,9 +2671,9 @@ mod tests {
         let callback_export = client.exports.export(Arc::new(Refuser)).unwrap();
 
         // Params whose pointer slot 0 holds capability index 0.
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
-        root.set_capability(0, 0).unwrap();
+        root.set_capability(builder.arena_mut(), 0, 0).unwrap();
         let params_bytes = builder.to_bytes().unwrap();
 
         // `senderHosted` is the correct descriptor: this side hosts the callable
@@ -3284,9 +3284,9 @@ mod tests {
 
     /// The params message the resolve tests send: one data word.
     fn params_message() -> Vec<u8> {
-        let builder = capnp::message::Builder::new_default();
+        let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, 0).unwrap();
-        root.set_u32(0, 0x1234).unwrap();
+        root.set_u32(builder.arena_mut(), 0, 0x1234).unwrap();
         builder.to_bytes().unwrap()
     }
 
@@ -3322,9 +3322,9 @@ mod tests {
             let frame = wire::results_return(
                 1,
                 &{
-                    let builder = capnp::message::Builder::new_default();
+                    let mut builder = capnp::message::Builder::new_default();
                     let root = builder.init_root_struct(1, 0).unwrap();
-                    root.set_u32(0, value).unwrap();
+                    root.set_u32(builder.arena_mut(), 0, value).unwrap();
                     builder.to_bytes().unwrap()
                 },
                 &[],
@@ -3352,9 +3352,9 @@ mod tests {
         let frame = wire::results_return(
             1,
             &{
-                let builder = capnp::message::Builder::new_default();
+                let mut builder = capnp::message::Builder::new_default();
                 let root = builder.init_root_struct(1, 0).unwrap();
-                root.set_u32(0, 0x77).unwrap();
+                root.set_u32(builder.arena_mut(), 0, 0x77).unwrap();
                 builder.to_bytes().unwrap()
             },
             &[],
