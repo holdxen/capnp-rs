@@ -400,6 +400,27 @@ fn write_struct(
     );
     let _ = writeln!(out, "    }}\n");
     let _ = writeln!(out, "    impl<'a> Reader<'a> {{");
+    // The read mirror of `Builder::new_root`: it resolves the root pointer and wraps
+    // the handle, so a caller does not write `Reader { reader: reader.root(..)? }`.
+    if !node.is_group {
+        let _ = writeln!(
+            out,
+            "        /// Reads this struct as the root of `reader`."
+        );
+        let _ = writeln!(out, "        ///");
+        let _ = writeln!(out, "        /// # Errors");
+        let _ = writeln!(
+            out,
+            "        /// Propagates the root pointer's resolution errors."
+        );
+        let _ = writeln!(
+            out,
+            "        pub fn read(reader: &'a ::capnp::message::Reader<'a>, budget: &mut ::capnp::message::Budget) -> ::capnp::error::Result<Self> {{"
+        );
+        let _ = writeln!(out, "            let root = reader.root(budget)?;");
+        let _ = writeln!(out, "            Ok(Self {{ reader: root }})");
+        let _ = writeln!(out, "        }}");
+    }
 
     // A struct with a union exposes the discriminant, and a `which()` helper that
     // names the active member. Both are read-only: writing a union needs builder

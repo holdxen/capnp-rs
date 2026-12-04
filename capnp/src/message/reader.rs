@@ -35,17 +35,34 @@ enum SegmentTable<'a> {
     Owned(alloc::vec::Vec<&'a [u8]>),
     /// A table the caller already sliced, or the single `static` segment of a default.
     Borrowed(&'a [&'a [u8]]),
+    /// A one-segment message, held as one slice.
+    ///
+    /// The overwhelmingly common message needs no table at all; keeping it as a slice
+    /// avoids the `Vec` that the general parser would otherwise allocate.
+    Single(&'a [u8]),
 }
 
-impl<'a> core::ops::Deref for SegmentTable<'a> {
-    type Target = [&'a [u8]];
-
-    fn deref(&self) -> &Self::Target {
+impl<'a> SegmentTable<'a> {
+    fn len(&self) -> usize {
         match self {
             #[cfg(feature = "alloc")]
-            Self::Owned(segments) => segments,
-            Self::Borrowed(segments) => segments,
+            Self::Owned(segments) => segments.len(),
+            Self::Borrowed(segments) => segments.len(),
+            Self::Single(_) => 1,
         }
+    }
+
+    fn get(&self, index: usize) -> Option<&'a [u8]> {
+        match self {
+            #[cfg(feature = "alloc")]
+            Self::Owned(segments) => segments.get(index).copied(),
+            Self::Borrowed(segments) => segments.get(index).copied(),
+            Self::Single(segment) => (index == 0).then_some(*segment),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &'a [u8]> + '_ {
+        (0..self.len()).filter_map(|index| self.get(index))
     }
 }
 
@@ -120,8 +137,7 @@ impl<'a> Reader<'a> {
             return Err(Error::BadSegmentCount(segment_count));
         }
 
-        let mut sizes = Vec::with_capacity(segment_count);
-        sizes.push(u32::from_le_bytes(size_bytes) as usize);
+        let segment0_words = u32::from_le_bytes(size_bytes) as usize;
 
         // Remaining sizes are packed as 4-byte entries right after word 0.
         let extra_count = segment_count - 1;
@@ -129,6 +145,26 @@ impl<'a> Reader<'a> {
         if bytes.len() < table_bytes {
             return Err(Error::Truncated);
         }
+
+        // The common case: one segment, no table to keep. This path allocates nothing.
+        if segment_count == 1 {
+            if segment0_words as u64 > word_limit as u64 {
+                return Err(Error::LimitExceeded);
+            }
+            let len = segment0_words
+                .checked_mul(BYTES_PER_WORD)
+                .ok_or(Error::Truncated)?;
+            let end = table_bytes.checked_add(len).ok_or(Error::Truncated)?;
+            let body = bytes.get(table_bytes..end).ok_or(Error::Truncated)?;
+            return Ok(Self {
+                segments: SegmentTable::Single(body),
+                table_bytes,
+                root_location: Some((0, 0)),
+            });
+        }
+
+        let mut sizes = Vec::with_capacity(segment_count);
+        sizes.push(segment0_words);
         for i in 0..extra_count {
             let start = BYTES_PER_WORD + i * 4;
             let raw: [u8; 4] = bytes
@@ -205,8 +241,13 @@ impl<'a> Reader<'a> {
     /// Such a reader is built from the segment bodies alone, with `table_bytes` zero.
     #[must_use]
     pub const fn from_segments(segments: &'a [&'a [u8]], table_bytes: usize) -> Self {
+        let segments = if segments.len() == 1 {
+            SegmentTable::Single(segments[0])
+        } else {
+            SegmentTable::Borrowed(segments)
+        };
         Self {
-            segments: SegmentTable::Borrowed(segments),
+            segments,
             table_bytes,
             root_location: Some((0, 0)),
         }
@@ -215,7 +256,7 @@ impl<'a> Reader<'a> {
     /// Total bytes the message occupies, including the segment table.
     #[must_use]
     pub fn total_bytes(&self) -> usize {
-        self.table_bytes + self.segments.iter().map(|s| s.len()).sum::<usize>()
+        self.table_bytes + self.segments.iter().map(<[u8]>::len).sum::<usize>()
     }
 
     /// Reads `len` bytes starting at `word_index` of `segment_id`.
@@ -260,7 +301,6 @@ impl<'a> Reader<'a> {
     pub(crate) fn segment(&self, id: usize) -> Result<&'a [u8]> {
         self.segments
             .get(id)
-            .copied()
             .ok_or_else(|| Error::BadSegment(u32::try_from(id).unwrap_or(u32::MAX)))
     }
 

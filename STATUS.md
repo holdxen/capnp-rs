@@ -19,6 +19,7 @@
 |---|---|---|
 | 读写任意字段（标量 / 文本 / data / 列表 / 嵌套 struct / union / group） | `capnp::message` | 103 个单元测试；`shapes.capnp` 覆盖每种形状的写后读 |
 | **建消息 + 序列化成 bytes 一步完成** | `MessageBuilder::build`（闭包内 `message` 直接当 `&mut Arena`） | `capnp/tests/roundtrip.rs`；`Builder: DerefMut<Arena>` 让 `root.set_x(message, …)` 直接可用 |
+| **读一条消息的根 struct** | `MessageReader::new` + `X::Reader::read(&reader, &mut budget)` | `capnpc/tests/generated_code_macro.rs`；`Reader::new` 对单段消息不再分配段表 |
 | `List(Struct)` / `List(Text)` / `List(Data)` / `List(Enum)` / `List(Bool)` / `List(Interface)` / `List(List(...))` | `capnp::wire::list_types` | 每种有直接单元测试 + 生成代码端到端 |
 | 非零默认值（`value XOR default`） | `StructReader::get_*_masked` | 每种宽度 + C++ 字节对照 |
 | 多段消息与 far / double-far 指针（**读**） | `capnp::wire::resolve` | `lists.rs` / `foreign_layout.rs` |

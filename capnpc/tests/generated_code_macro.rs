@@ -99,10 +99,9 @@ mod tests {
         thing.set_name(&mut message, "macro").unwrap();
         let bytes = message.to_bytes().unwrap();
 
-        let reader = capnp::message::Reader::new(&bytes).unwrap();
+        let reader = capnp::message::MessageReader::new(&bytes).unwrap();
         let mut budget = capnp::message::Budget::new(64);
-        let root = reader.root(&mut budget).unwrap();
-        let thing = super::thing_capnp::thing::Reader { reader: root };
+        let thing = super::thing_capnp::thing::Reader::read(&reader, &mut budget).unwrap();
         assert_eq!(thing.get_id(), 7);
         assert_eq!(thing.get_name(&mut budget).unwrap(), b"macro");
     }

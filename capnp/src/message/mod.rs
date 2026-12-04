@@ -6,6 +6,7 @@
 
 pub use budget::{Budget, DEFAULT_NESTING_LIMIT, DEFAULT_TRAVERSAL_LIMIT_WORDS};
 pub use cursor::Cursor;
+pub use reader::Reader as MessageReader;
 pub use reader::{Reader, SEGMENTS_COUNT_LIMIT};
 pub use struct_reader::StructReader;
 

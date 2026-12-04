@@ -5,7 +5,7 @@
 //! Writing and reading a message, without generated code — this is the whole cycle:
 //!
 //! ```
-//! use capnp::message::{Budget, MessageBuilder, Reader};
+//! use capnp::message::{Budget, MessageBuilder, MessageReader};
 //!
 //! // Write: build and serialize in one call.
 //! let bytes = MessageBuilder::build(|message| {
@@ -16,7 +16,7 @@
 //! })?;
 //!
 //! // Read: `Reader::new` parses the segment table; `root` resolves the pointer.
-//! let reader = Reader::new(&bytes)?;
+//! let reader = MessageReader::new(&bytes)?;
 //! let mut budget = Budget::new(1024);
 //! let root = reader.root(&mut budget)?;
 //! assert_eq!(root.get_u32(0), 0xabcd);
