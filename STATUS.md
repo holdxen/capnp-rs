@@ -1,9 +1,13 @@
 # 状态
 
-一句话：**能写应用、能与 C++ 互通、能动态读取；不能加载陌生 schema，不做 RPC level 2+。**
+一句话：**能写应用、能与 C++ 互通、能动态读写（含 `AnyPointer` 与 interface）、能用生成码或用运行时拿到
+的 capability 发起 RPC；不能加载陌生 schema，不做 RPC level 2+。**
 
 这份文档回答三个问题：现在**能**做什么、**不能**做什么及原因、以及每一项**怎么验证**。
 详细历史在 `PLAN.md`，反射的设计取舍在 `DYNAMIC_PLAN.md`。
+
+核对方式：文中每条「有」都在代码里找得到入口（路径或符号），每条「没有」都 grep 过仓库。
+文档落后于代码是本项目已经犯过的错，见 §5。
 
 ---
 
@@ -13,30 +17,44 @@
 
 | 能力 | 位置 | 验证 |
 |---|---|---|
-| 读写任意字段（标量 / 文本 / data / 列表 / 嵌套 struct / union / group） | `capnp::message` | 420+ 测试；`shapes.capnp` 覆盖每种形状的写后读 |
+| 读写任意字段（标量 / 文本 / data / 列表 / 嵌套 struct / union / group） | `capnp::message` | 102 个单元测试；`shapes.capnp` 覆盖每种形状的写后读 |
 | `List(Struct)` / `List(Text)` / `List(Data)` / `List(Enum)` / `List(Bool)` / `List(Interface)` / `List(List(...))` | `capnp::wire::list_types` | 每种有直接单元测试 + 生成代码端到端 |
 | 非零默认值（`value XOR default`） | `StructReader::get_*_masked` | 每种宽度 + C++ 字节对照 |
 | 多段消息与 far / double-far 指针（**读**） | `capnp::wire::resolve` | `lists.rs` / `foreign_layout.rs` |
 | packed 编解码 | `capnp::serialize_packed` | 与 `capnp convert` 逐字节双向对照 |
 | 深拷贝 | `capnp::message::copy` | 跨段 / double-far 列表 |
+| **`AnyPointer`（读写）** | `capnp::any` | `AnyPointer::{as_struct, as_list}`、`AnyList::{get_struct, get_pointer, get_data_element}`；写走 `StructBuilder::{set_any_pointer, init_any_pointer_as_struct, set_pointer_list_any_pointer}`，`copy` 层按目标 arena 泛型化。`capnp/tests/any_pointer.rs` |
+| **`Orphan` / `Orphanage`（免拷贝搬运）** | `StructBuilder::{disown, adopt}`、`Orphanage::{new_orphan_struct, new_orphan_list}` | 只改指针字、对象不动；orphan 是 move-only，未 adopt 就 drop 会清零。`capnpc/tests/orphan.rs` + 单元测试 |
 | 规范化检查 | `capnp::wire::canonical` | 6 条规则各一测试 |
-| 反射：按字段名/索引**动态读写** | `capnp::schema` | 读：动态与静态每类字段一致；写：字节与生成 setter 相同 |
+| 反射：按字段名/索引**动态读写** | `capnp::schema` | 读：动态与静态每类字段一致；写：字节与生成 setter 相同。`Type::{Interface, AnyPointer}` 各有对应的 `Value` 变体 |
 
 ### 代码生成
 
 | 能力 | 验证 |
 |---|---|
-| struct / enum / interface / union / group / 嵌套列表的 reader 与 builder | `shapes.capnp` 21 条端到端 |
+| struct / enum / interface / union / group / 嵌套列表的 reader 与 builder | `shapes.capnp` 端到端 |
 | 生成的 client（构造 `Call`、解析 `Return`）与 server（`Server` trait + 分派） | `hello_world` 双向跑通 |
 | `_with_caps`（参数含 capability） | `bidirectional.rs` 真实回调 |
+| **接口继承**（`interface B extends(A)`）：`Server: A::Server` 超 trait、`Client::as_a()`、分派按 `Call.interfaceId` 接受全部传递祖先 | `capnpc/tests/inheritance.rs`（真实 `capnp` 编译并调用） |
+| **`AnyPointer` 字段**：`get_x` / `has_x` / `set_x` / `init_x_struct` / `init_x_as_struct` / `init_x_as_list` / `init_x_as_struct_list` / `get_x_as_*` | `capnpc/tests/any_pointer.rs` |
+| **指针字段的 `disown_x` / `adopt_x`** | `capnpc/tests/orphan.rs` |
+| **泛型（单态化）**：每个（泛型节点, 绑定集）生成独立模块 | `capnpc/tests/generics.rs` |
 | `generated_code!` 宏 | 真实 crate 带 `build.rs` |
 | `capnpc-rust` 插件 | `capnp compile -orust:dir` 直接可用 |
 
-### RPC（level 0 + 1 完整）
+### RPC（level 0 + 1）
 
 bootstrap、call、return、finish、release、resolve（含 `senderPromise`）、disembargo、
 promise pipelining（空/非空 transform、return 前到达的调用排队）、双向 capability、
 参数回调、tail call（`takeFromOtherQuestion` 与 `resultsSentElsewhere`）。
+
+参数 capability 的所有权按协议区分：handler 只借用参数时 `Return.releaseParamCaps` 为 `true`，
+调用方随后释放；handler 把参数里的 capability 存下来时置 `false`，调用方保留。判断靠参数槽的
+引用计数（`RetentionProbe`），不需要调用方声明。
+
+**`DynamicClient`**（`capnp_rpc::DynamicClient`）把「运行时才知道 interface id」的 capability 包起来，
+用 `Capability::call` 发请求，无需生成码：可以从 `CapTable` 索引取，也可以从 `Results` 的 interface
+字段取（`from_results_field`）。这与 C++ 的 `DynamicCapability` 对应。
 
 ### 序列化
 
@@ -60,7 +78,7 @@ SturdyRef, ProvisionId, RecipientId, ThirdPartyCapId, JoinResult
 文件自己说：「All vats in a vat network must agree on these parameters」。各实现必须自定义
 地址、认证、密钥方案，没有跨实现的标准可对照。
 
-**C++ 参考实现同样止步于 level 1**（2026-12 查证）：
+**C++ 参考实现同样止步于 level 1**（查证于 2026-12）：
 
 - `rpc.c++` 的 `handleMessage` 只分派九种消息，其余走 `default:` 回 `unimplemented`
 - third-party 描述符只当 vine 透传，注释直说 `// We don't support third-party caps`
@@ -74,56 +92,76 @@ SturdyRef, ProvisionId, RecipientId, ThirdPartyCapId, JoinResult
 
 ### 多段消息的**写**
 
-`Builder` 总是单段（`Arena::reserve` 只在给定段内增长，从不新建）。读侧完整支持多段。
-这是**未实现**而非缺陷：没有场景要求它，且 C++ 的实现也会在容量不足时新建段——若将来
-需要，是独立的一块工作。
+写侧仍然是单段。`Arena::add_segment` 存在，但只有 `Builder` 首次取根、以及测试会调用它：
+所有子对象都在父的 `segment_id` 里 `reserve`，`ensure_segment` 走的是 `grow_to` 把同一段
+加长；`write_pointer` 只写同段相对偏移，**从不生成 far pointer**；`StructBuilder::adopt` 对
+跨段 orphan 直接返回 `OutOfBounds`。
+
+「有 `add_segment` API」不等于「写路径支持多段」，核对要看调用方。读侧完整支持多段/far。
+
+这是**未实现**而非缺陷：没有场景要求它，且 C++ 也会在容量不足时新建段——将来要做，是独立
+的一块工作（far pointer 的分配与 rebase）。
 
 ### 非零的 struct / list / interface 默认值
 
-`schema::Default` 报 `Unsupported`，生成器拒绝而非写零。文本与 data 的默认值**已支持**
-（`FieldDefault::Bytes`）。
+文本与 data 的默认值**已支持**（`FieldDefault::Bytes`）。其余指针类型的默认值：解析层把
+`Value` 的 list/struct/interface 分支标成 `Default::Unsupported`，生成器再把它落到
+`FieldDefault::Zero`——静态访问器不加 mask、动态读也按零。**两端一致，但都不等于 schema
+声明的默认值。** 记在 §3。
 
 ### 反射的动态 `init` / `adopt` / `disown`
 
-`DynamicStructBuilder` 有 `set`，没有 `init`（先分配后填）与 `adopt` / `disown`
-（免拷贝搬运，依赖 `Orphan`）。前者对动态写不必要——典型用法是一次性 `set`；后者需要
-arena 支持无主对象，见 §2.5 的 `Orphan` 条目。
+动态 builder 只有 `set` / `set_field`。`set` 一个 `Value::Struct` 会按目标 schema 分配内联
+存储并逐字段写入（`write_struct_into`），所以「先分配后填」的 `init` 对动态写不是必需。
+
+`adopt` / `disown` 在**消息层**已经可用（`Orphan` / `Orphanage`，见 §1），动态层没暴露它们：
+缺的是一个「动态 schema 的 orphan 视图」，不是 arena 能力。属于未实现，不是设计冲突。
 
 ### flow control
 
-`flowLimit` / `callWordsInFlight` 是协议的可选优化，不影响正确性。
+`flowLimit` / `callWordsInFlight` 是协议的可选优化，不影响正确性，代码里没有相关字段。
+
+`stream.capnp` 的 `-> stream` 是客户端侧的流控：空的 `StreamResult`，线上与 `-> ()` 兼容，
+作用是让服务端串行交付并按客户端缓冲窗口背压。我们没有实现它，所以 `-> stream` 的接口在
+生成后等同于 `-> ()`（能调，但没有背压语义）。
 
 ---
 
 ## 2.5 与 C++ 实现的逐项对比
 
-2026-12 对照了 `c%2B%2B/src/capnp/` 的全部源文件（不含测试）。分三类：**有**、**等价但
-形状不同**、**没有**。
+对照了 `c%2B%2B/src/capnp/` 的全部源文件（不含测试）。分三类：**有**、**等价但形状不同**、
+**没有**。
 
 ### 有，且对等
 
 | C++ | 我们 | 备注 |
 |---|---|---|
-| `layout.c++/h`（152k+52k） | `capnp/src/wire/*` | 指针解析、列表、元素尺寸 |
-| `arena.c++/h` | `capnp/src/message/arena.rs` | 索引化 arena（我们是 `RefCell` 式，无 `unsafe`） |
+| `layout.c++/h` | `capnp/src/wire/*` | 指针解析、列表、元素尺寸 |
+| `arena.c++/h` | `capnp/src/message/arena.rs` | 索引化 arena（`RefCell` 式，无 `unsafe`） |
 | `message.c++/h` | `message/{reader,builder,struct_*}.rs` | 读写句柄 |
+| `orphan.h` | `message/struct_builder.rs` 的 `Orphan` / `Orphanage` | 只改指针字，不拷贝；跨段不支持（写侧本就没有跨段） |
+| `any.c++/h` | `capnp/src/any.rs` | 读成 struct/list + 列表元素取值；写经 `set_any_pointer` 跨消息复制。缺 `AnyPointer` 层的 `adopt`/`disown` 入口 |
 | `serialize.c++/h` | `serialize.rs` | 二进制分帧 |
 | `serialize-packed.c++/h` | `serialize_packed.rs` | packed |
 | `serialize-async.c++/h` | `capnp-futures` | 异步读 + `write_queue` |
-| `stringify.c++` | `schema::Debug` | 可读打印（我们只对 dynamic 值） |
-| `dynamic.c++/h`（77k+62k） | `schema.rs` **读侧** | 见 §2 的「动态写」 |
-| `rpc.c++/h`（215k+40k） | `capnp-rpc`（约 12k 行） | level 0+1 |
+| `stringify.c++` | `schema::Debug` | 可读打印（只对 dynamic 值） |
+| `dynamic.c++/h` | `schema.rs` | 读写都有；缺动态 `adopt`/`disown`、非零指针默认值 |
+| `rpc.c++/h` | `capnp-rpc`（约 9.6k 行） | level 0+1 |
+| `dynamic-capability.c++` | `capnp_rpc::DynamicClient` | 用运行时 interface id 调用，走同一条 `Capability::call` |
 | `rpc-twoparty.*` | `capnp-rpc/src/tcp.rs` | 双端传输 |
-| `schema.capnp.*`（519k 生成代码） | `capnpc/src/schema.rs`（699 行手写） | 我们只读 `CodeGeneratorRequest` 需要的部分 |
-| `any.c++/h` | `get_any_pointer` / `resolve_any_pointer_as_struct` | 功能子集 |
+| `schema.capnp.*` | `capnpc/src/schema.rs`（1k 行手写） | 只读 `CodeGeneratorRequest` 需要的部分 |
 | `blob.h`、`list.h`、`common.h` | 分散在各处 | 类型别名与工具 |
+
+接口继承在 C++ 里靠 `getTransitiveSuperclasses` + 合并的 `dispatchCall`，这里靠
+`Server` 的超 trait + 按 `interfaceId` 分支，行为一致。
 
 ### 等价但形状不同
 
 | C++ | 我们 | 差异 |
 |---|---|---|
-| `capability.c++/h`（46k+59k） | `capnp-rpc/src/lib.rs` 的 `Capability` trait | 我们不用 `kj::Own` / `ClientHook` 链 |
+| `capability.c++/h` | `capnp-rpc/src/lib.rs` 的 `Capability` trait | 不用 `kj::Own` / `ClientHook` 链；future 由 `async_trait` 装箱 |
 | `generated-header-support.h` | `capnp::generated_code!` 宏 + 生成器 | 生成物形状不同 |
+| 泛型的模板实例化 | 生成期的**单态化**（每个绑定集一份模块） | 只解析泛型节点自己的参数；引用**外层**参数的字段不解 brand chain，见 §3 |
 | `endian.h` | `u16::from_le_bytes` 等 | 直接用标准库 |
 | `pointer-helpers.h` | `wire::Pointer` | — |
 
@@ -133,48 +171,53 @@ arena 支持无主对象，见 §2.5 的 `Orphan` 条目。
 
 | 缺什么 | C++ 里的作用 | 影响 | 为什么没做 |
 |---|---|---|---|
-| **`Orphan` / `adopt` / `disown`** | 已分配但无人指向的对象，可移到别处**不拷贝** | 性能：把一个大 struct 从一个字段移到另一个字段要复制 | 需要 arena 支持「无主对象」；我们的 `StructBuilder` 假设始终有父。**功能可用拷贝替代** |
 | **`serialize-text`（`TextCodec`）** | 纯文本格式，供 `capnp encode/decode` 与调试 | 无法与 `capnp` CLI 的文本模式互通 | 属于「工具生态」，与 §2 排除的运行时 schema 同源 |
 | **`schema-loader` / `schema-parser`** | 运行时解析 `.capnp`、解析 schema 语言 | 无法实现 `capnp convert` 类工具 | 同 §2 的「运行时加载陌生 `.capnp`」 |
 | **`membrane.h` + `membrane.c++`** | 在 capability 之间插入策略层，可拦截/重定向调用 | 无法实现沙箱、权限边界、审计 | 需要 `Capability` 的代理链；是**安全特性**，不是协议特性 |
 | **`reconnect.h` + `reconnect.c++`** | 断线后用 `SturdyRef` 重连并恢复 capability | 无法自动重连 | 依赖 level 2（`SturdyRef`），见 §2 |
 | **`persistent.capnp`** | `SturdyRef` 的 schema 定义 | 同上 | level 2 |
-| **`raw-schema.h` + `schema.c++`（31k）** | 运行时可变的 schema 表示 | 与编译期 `'static` 表不同 | 同 schema-loader |
-| **`dynamic-capability.c++`** | 动态 capability 的调用与描述 | `Value::Capability(u32)` 只交回索引，**不能调用** | 解析索引属于 RPC 层，与 `get_capability` 的划分一致 |
-| **`pretty-print.h`** | 消息的缩进打印 | 我们的 `Debug` 有等价能力但没有独立 API | 无独立需求 |
+| **`raw-schema.h` + `schema.c++`** | 运行时可变的 schema 表示 | 与编译期 `'static` 表不同 | 同 schema-loader |
+| **动态 orphan 视图** | 动态层 `adopt` / `disown` | 动态写只能拷贝 | 消息层已有 orphan，缺的是接上动态 schema，见 §2 |
+| **`pretty-print.h`** | 消息的缩进打印 | `Debug` 有等价能力但没有独立 API | 无独立需求 |
 
-### 这次对比发现的一个真实缺口
+### 上次对比发现的缺口（已修，教训保留）
 
 逐项核对时发现 `schema::Type` **没有 `Interface` 变体**，生成器把 interface 字段与
 `List(Interface)` 的元素都降级成 `Type::Void`。后果是动态读一个 interface 字段得到
 `Value::Void`，与「该字段不存在」无法区分。
 
-之前「读侧完整」的结论因此是错的，而测试没抓到：我写的断言是
-`targets.get(0).is_ok()`，而 `Ok(Value::Void)` 也满足它。
+之前「读侧完整」的结论因此是错的，而测试没抓到：断言写的是 `targets.get(0).is_ok()`，
+而 `Ok(Value::Void)` 也满足它。
 
-已修：`Type::Interface` 变体、`Value::Capability(u32)`、字段与列表元素的两个读取分支、
-以及生成器**两处**映射（`schema_type` 与 `list_element_static`——后者是 `List` 元素单独
-走的路径，第一版漏了它，症状是 `List(Target)` 仍报 `Void`）。
+已修：`Type::Interface`、`Value::Capability(u32)`、字段与列表元素两个读取分支、生成器**两处**
+映射（`schema_type` 与 `list_element_static`）。测试改为断言具体索引。
 
-测试改为断言**具体索引** `Value::Capability(3)`，而不是「能读出点什么」。
+同样的形状在本轮又出现一次：`Type` 加 `AnyPointer` 时，`schema.rs`、`codegen.rs`、
+`capnpc/schema.rs` 里每个 `match` 都得加分支，漏一个就是字段被静默跳过——靠
+`match` 的穷尽性检查抓，不靠人眼。
 
 ### 结论
 
-**协议层（消息读写、编码、RPC level 0/1）与 C++ 对等。** 差的是三类周边：
+**协议层（消息读写、编码、RPC level 0/1、接口继承、`AnyPointer` 读写）与 C++ 基本对等**，
+剩余差异记在 §3。差的是三类周边：
 
-1. **性能特性**：`Orphan` 的免拷贝移动
+1. **性能特性**：跨段的 orphan 移动（写侧本就单段，代价是消息整体只能一段）
 2. **工具生态**：文本格式、运行时 schema（都依赖 schema 在运行时可知）
 3. **安全与运维**：membrane、reconnect（后者又依赖 level 2）
 
-第 1 类可以用拷贝替代，第 2、3 类都需要运行时 schema 或 level 2 —— 那两件事本项目
-明确排除，理由见 §2。
+第 1 类受写侧单段限制；第 2、3 类需要运行时 schema 或 level 2 —— 那两件事本项目明确排除，
+理由见 §2。
 
 ## 3. 已知限制
 
 | 限制 | 后果 | 记录位置 |
 |---|---|---|
+| 非零的 struct / list / interface 默认值被当作零 | 静态与动态读都忽略 schema 声明的默认值；两端一致，但与 C++ 不同 | `capnpc/src/codegen.rs::default_expr` |
+| 内层泛型引用**外层**参数时不解析 brand chain | 该字段被跳过，schema 表报 `Void` | `capnpc/src/codegen.rs::specialize_node` |
+| 动态 capability 的 interface id 由调用方提供 | `capnp::schema::Type::Interface` 不携带接口的 node id，`DynamicClient::from_results_field` 需要显式传入 | `capnp-rpc/src/lib.rs` |
+| `Orphan` 只在同一段内 adopt | 写侧单段的直接推论；跨段 orphan 返回 `OutOfBounds` | `StructBuilder::adopt` |
 | 多字节 primitive list 无零拷贝 `as_slice` | 逐元素 `from_le_bytes`；`u8`/`i8` 保留零拷贝 | PLAN §1.3 |
-| 32 位目标只能编译验证 | macOS 无 i686-linux 链接器；CI 需在 Linux 上跑 | PLAN §5.3 |
+| 32 位目标：本机只能 `cargo check` | macOS 没有 i686-linux 链接器；CI 在 Linux 上装 `gcc-multilib` 跑完整测试 | `.github/workflows/ci.yml` |
 | `source` 布局手写时易错 | body 从「指针后一个 word」起；`Kind::Other = 3`；list 的 `size \| count << 3` | 见 §5 |
 | 反射的 `Debug` 在无 `alloc` 时只打印类型名与长度 | 格式化文本需要堆 | PLAN §11.6.30 |
 
@@ -183,29 +226,34 @@ arena 支持无主对象，见 §2.5 的 `Orphan` 条目。
 ## 4. 怎么验证
 
 ```bash
-cargo test --workspace          # 439 个测试
-cargo clippy --workspace --all-targets
-cargo +nightly miri test -p capnp --lib      # 102 个（RPC 的 tokio 测试在 Miri 下排除）
-cargo test --doc --workspace    # 4 个可执行文档示例
+cargo test --workspace                    # 487 个（含 no_std 的 3 个）
+cargo clippy --workspace --all-targets -- -D warnings
+cargo miri test -p capnp --lib            # 102 个单元测试（RPC 的 tokio 测试不在其中）
+cargo test --doc --workspace              # 4 个可执行文档示例
 ```
 
-特殊组合（各自独立 workspace，需分别执行）：
+CI 的 miri job 跑的是 `cargo miri test -p capnp`（含集成测试，不只是 `--lib`）。
+
+特殊组合：
 
 ```bash
-cd capnp/tests/nostd      && cargo test        # no_std + alloc：3 个
-cd capnp/tests/no_alloc   && cargo test        # 纯 no_alloc：1 个
-cd capnp/examples/addressbook            && cargo run
-cd capnp-futures/examples/serialize      && cargo run
+cargo test -p capnp-nostd-test            # no_std + alloc：3 个（已在上面那行里）
+cargo test --manifest-path capnp/tests/no_alloc/Cargo.toml   # 纯 no_alloc：1 个（独立 workspace）
 cargo run -p capnp-rpc --example calculator_end_to_end
-# hello_world 双向（需 capnp 编译器）：见 examples/README
+# hello_world 双向（需 capnp 编译器）：见 capnp-rpc/README.md
 ```
 
 32 位与 C++ 互操作：
 
 ```bash
+# 本机（macOS）只能到 check；完整测试在 CI 的 Linux job 上
 cargo check --workspace --target i686-unknown-linux-gnu
+cargo test --workspace --target i686-unknown-linux-gnu
 # C++ 互通：用真实 socket 跑 hello_world，两个方向都返回 "Hello, Rust!"
 ```
+
+`capnpc` 里走 `CompilerCommand` 的测试要求 `capnp` 在 `PATH` 上（验证过 1.5.0）；找不到时返回
+``BuildFailed("the `capnp` executable was not found")``，**不会跳过**。
 
 ---
 
@@ -236,6 +284,15 @@ capnproto-rust 仓库的版本——后者有 `thirdPartyAnswer @14`（level 3�
 - 说「生成的 union builder 是虚构的」，实际它是坏的（不写判别式），但存在
 
 规则：先 grep，再说有没有。
+
+### 文档没跟着代码走
+
+`STATUS.md` 曾同时把三件**已经存在**的事写成「没有」或「做不到」：`Orphan` / `Orphanage`
+（`capnpc/tests/orphan.rs` 已有）、泛型单态化（`capnpc/tests/generics.rs` 已有）、
+`AnyPointer` 写侧（`set_any_pointer` 已有）。反向也犯过：看到 `Arena::add_segment` 就以为
+「支持多段写」，而实际写路径从不调用它、也不生成 far pointer。
+
+规则：功能落地的同一个提交里更新本文件；结论以调用方和测试为准，不以「有这个 API」为准。
 
 ### 互斥的 cfg 不报错，只让代码消失
 
