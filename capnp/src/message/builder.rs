@@ -19,6 +19,22 @@ pub struct Builder<A: Allocator = HeapAllocator> {
     arena: Arena<A>,
 }
 
+/// A message can be used wherever `&mut Arena` is expected, so a setter reads
+/// `root.set_u32(&mut message, 0, 1)` instead of `root.set_u32(message.arena_mut(), 0, 1)`.
+impl<A: Allocator> core::ops::Deref for Builder<A> {
+    type Target = Arena<A>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.arena
+    }
+}
+
+impl<A: Allocator> core::ops::DerefMut for Builder<A> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.arena
+    }
+}
+
 impl<A: Allocator> Builder<A> {
     /// A message whose first segment is allocated on demand.
     pub fn new(allocator: A) -> Self {
@@ -178,5 +194,33 @@ impl Builder<HeapAllocator> {
     #[must_use]
     pub fn new_default_with_segment_limit(segment_limit: usize) -> Self {
         Self::with_segment_limit(HeapAllocator, segment_limit)
+    }
+
+    /// Fills a fresh message with `f`, then serializes it.
+    ///
+    /// This is the whole "create a message and get its bytes" flow in one call: the
+    /// closure receives the message, writes through it, and the bytes come back. The
+    /// arena is threaded automatically because `Builder` dereferences to `Arena`:
+    ///
+    /// ```
+    /// let bytes = capnp::message::MessageBuilder::build(|message| {
+    ///     let root = message.init_root_struct(1, 1)?;
+    ///     root.set_u32(message, 0, 0xabcd)?;
+    ///     root.set_text(message, 0, "hello")?;
+    ///     Ok(())
+    /// })?;
+    /// # Ok::<(), capnp::error::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Propagates the closure's error, or a serialization error when the closure left
+    /// no segments.
+    pub fn build<F>(f: F) -> Result<Vec<u8>>
+    where
+        F: FnOnce(&mut Self) -> Result<()>,
+    {
+        let mut message = Self::new_default();
+        f(&mut message)?;
+        message.to_bytes()
     }
 }

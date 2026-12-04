@@ -5,14 +5,15 @@
 //! Writing and reading a message, without generated code — this is the whole cycle:
 //!
 //! ```
-//! use capnp::message::{Budget, Builder, Reader};
+//! use capnp::message::{Budget, MessageBuilder, Reader};
 //!
-//! // Write: a struct with one data word and one pointer slot.
-//! let mut builder = Builder::new_default();
-//! let root = builder.init_root_struct(1, 1)?;
-//! root.set_u32(builder.arena_mut(), 0, 0xabcd)?;
-//! root.set_text(builder.arena_mut(), 0, "hello")?;
-//! let bytes = builder.to_bytes()?;
+//! // Write: build and serialize in one call.
+//! let bytes = MessageBuilder::build(|message| {
+//!     let root = message.init_root_struct(1, 1)?;
+//!     root.set_u32(message, 0, 0xabcd)?;
+//!     root.set_text(message, 0, "hello")?;
+//!     Ok(())
+//! })?;
 //!
 //! // Read: `Reader::new` parses the segment table; `root` resolves the pointer.
 //! let reader = Reader::new(&bytes)?;

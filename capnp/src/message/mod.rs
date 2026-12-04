@@ -12,6 +12,8 @@ pub use struct_reader::StructReader;
 #[cfg(feature = "alloc")]
 pub use builder::Builder;
 #[cfg(feature = "alloc")]
+pub use builder::Builder as MessageBuilder;
+#[cfg(feature = "alloc")]
 pub use struct_builder::{Orphan, Orphanage, StructBuilder};
 #[cfg(feature = "alloc")]
 pub use word::{

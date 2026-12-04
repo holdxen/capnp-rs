@@ -569,3 +569,20 @@ fn a_nested_list_tag_encodes_count_low_and_sizes_high() {
     assert_eq!(upper & 0xffff, 2, "data words per element");
     assert_eq!(upper >> 16, 1, "pointer words per element");
 }
+
+#[test]
+fn the_build_helper_writes_and_serializes_in_one_call() {
+    let bytes = capnp::message::MessageBuilder::build(|message| {
+        let root = message.init_root_struct(1, 1)?;
+        root.set_u32(message, 0, 0xabcd)?;
+        root.set_text(message, 0, "hello")?;
+        Ok(())
+    })
+    .unwrap();
+
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(1024);
+    let root = reader.root(&mut budget).unwrap();
+    assert_eq!(root.get_u32(0), 0xabcd);
+    assert_eq!(root.get_text(0, &mut budget).unwrap(), b"hello");
+}

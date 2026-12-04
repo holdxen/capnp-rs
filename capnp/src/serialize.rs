@@ -204,7 +204,11 @@ mod tests {
         assert_eq!(table_tail_words(1), 0, "a single segment needs no tail");
         assert_eq!(table_tail_words(2), 1, "one extra size, still one word");
         assert_eq!(table_tail_words(3), 1, "two extra sizes share a word");
-        assert_eq!(table_tail_words(4), 2, "three extra sizes need a second word");
+        assert_eq!(
+            table_tail_words(4),
+            2,
+            "three extra sizes need a second word"
+        );
         assert_eq!(table_tail_words(5), 2, "four extra sizes fill two words");
     }
 

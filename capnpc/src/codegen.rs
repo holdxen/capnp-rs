@@ -84,9 +84,12 @@ pub fn generate(request: &Request<'_, '_>) -> Result<String, Error> {
         let mut sets: Vec<Vec<crate::schema::Type>> = Vec::new();
         for n in &nodes {
             for f in &n.fields {
-                if f.bindings.is_empty() { continue; }
+                if f.bindings.is_empty() {
+                    continue;
+                }
                 let target = match &f.ty {
-                    crate::schema::Type::Struct(t) | crate::schema::Type::Enum(t)
+                    crate::schema::Type::Struct(t)
+                    | crate::schema::Type::Enum(t)
                     | crate::schema::Type::Interface(t) => *t,
                     _ => continue,
                 };
@@ -181,7 +184,8 @@ fn write_tree(
                 // used at call sites. Each module has its own Reader/Builder with the
                 // type parameters replaced by concrete types.
                 if !node.parameters.is_empty() {
-                    if let Some((_, sets)) = bindings_by_node.iter().find(|(id, _)| *id == node.id) {
+                    if let Some((_, sets)) = bindings_by_node.iter().find(|(id, _)| *id == node.id)
+                    {
                         for bindings in sets {
                             let suffix = binding_suffix(bindings, all);
                             let spec = specialize_node(node, bindings);
@@ -195,7 +199,11 @@ fn write_tree(
                                 spec_prefix.push(suffix.clone());
                             }
                             let indent = "    ".repeat(depth);
-                            let _ = writeln!(out, "{indent}pub mod {last_name} {{", last_name = spec_prefix.last().cloned().unwrap_or_default());
+                            let _ = writeln!(
+                                out,
+                                "{indent}pub mod {last_name} {{",
+                                last_name = spec_prefix.last().cloned().unwrap_or_default()
+                            );
                             write_struct(out, &spec, &spec_prefix, paths, modules, enums, all)?;
                             let _ = writeln!(out, "{indent}}}");
                         }
@@ -323,16 +331,21 @@ fn module_path(node: &Node, _nodes: &[Node]) -> Vec<String> {
 /// A stable module-name suffix for a binding set, e.g. `item` or `text`.
 fn binding_suffix(bindings: &[crate::schema::Type], all: &[Node]) -> String {
     use crate::schema::Type;
-    let parts: Vec<String> = bindings.iter().map(|b| match b {
-        Type::Text => "text".to_string(),
-        Type::Data => "data".to_string(),
-        Type::Struct(id) | Type::Enum(id) | Type::Interface(id) => all
-            .iter()
-            .find(|n| n.id == *id)
-            .map_or_else(|| "any".to_string(), |n| to_snake_case(&short_name(n))),
-        Type::List(inner) => format!("list_{}", binding_suffix(std::slice::from_ref(inner), all)),
-        _ => "any".to_string(),
-    }).collect();
+    let parts: Vec<String> = bindings
+        .iter()
+        .map(|b| match b {
+            Type::Text => "text".to_string(),
+            Type::Data => "data".to_string(),
+            Type::Struct(id) | Type::Enum(id) | Type::Interface(id) => all
+                .iter()
+                .find(|n| n.id == *id)
+                .map_or_else(|| "any".to_string(), |n| to_snake_case(&short_name(n))),
+            Type::List(inner) => {
+                format!("list_{}", binding_suffix(std::slice::from_ref(inner), all))
+            }
+            _ => "any".to_string(),
+        })
+        .collect();
     parts.join("_")
 }
 
@@ -651,27 +664,45 @@ fn write_interface(
     // A capability received in a result arrives type-erased, because the table cannot
     // know which interface its slot implements. This is how a caller gets back to the
     // generated call helpers.
-    let _ = writeln!(out, "        /// A client for a capability the peer sent back.");
+    let _ = writeln!(
+        out,
+        "        /// A client for a capability the peer sent back."
+    );
     let _ = writeln!(out, "        ///");
-    let _ = writeln!(out, "        /// The slot in a result's capability table is an");
-    let _ = writeln!(out, "        /// `Arc<dyn Capability>`, which knows what to call but not which");
-    let _ = writeln!(out, "        /// interface it implements — the schema does. An imported one recovers");
-    let _ = writeln!(out, "        /// its `Cap` through `Capability::as_cap`, so the generated");
+    let _ = writeln!(
+        out,
+        "        /// The slot in a result's capability table is an"
+    );
+    let _ = writeln!(
+        out,
+        "        /// `Arc<dyn Capability>`, which knows what to call but not which"
+    );
+    let _ = writeln!(
+        out,
+        "        /// interface it implements — the schema does. An imported one recovers"
+    );
+    let _ = writeln!(
+        out,
+        "        /// its `Cap` through `Capability::as_cap`, so the generated"
+    );
     let _ = writeln!(out, "        /// `*Request()` helpers work on it.");
     let _ = writeln!(out, "        ///");
     let _ = writeln!(out, "        /// # Errors");
-    let _ = writeln!(out, "        /// [`::capnp::error::Error::BuildFailed`] when the capability is local:");
-    let _ = writeln!(out, "        /// a local object has no export to address.");
     let _ = writeln!(
         out,
-        "        pub fn from_capability("
+        "        /// [`::capnp::error::Error::BuildFailed`] when the capability is local:"
     );
+    let _ = writeln!(out, "        /// a local object has no export to address.");
+    let _ = writeln!(out, "        pub fn from_capability(");
     let _ = writeln!(
         out,
         "            capability: ::std::sync::Arc<dyn ::capnp_rpc::Capability>,"
     );
     let _ = writeln!(out, "        ) -> ::capnp::error::Result<Self> {{");
-    let _ = writeln!(out, "            let cap = capability.as_cap().ok_or_else(|| {{");
+    let _ = writeln!(
+        out,
+        "            let cap = capability.as_cap().ok_or_else(|| {{"
+    );
     let _ = writeln!(out, "                ::capnp::error::Error::BuildFailed(");
     let _ = writeln!(
         out,
@@ -683,7 +714,10 @@ fn write_interface(
     let _ = writeln!(out, "        }}");
     let _ = writeln!(out, "        /// The capability this client wraps.");
     let _ = writeln!(out, "        #[must_use]");
-    let _ = writeln!(out, "        pub fn cap(&self) -> &::capnp_rpc::connection::Cap {{");
+    let _ = writeln!(
+        out,
+        "        pub fn cap(&self) -> &::capnp_rpc::connection::Cap {{"
+    );
     let _ = writeln!(out, "            &self.cap");
     let _ = writeln!(out, "        }}");
 
@@ -844,8 +878,14 @@ fn write_interface(
             "        /// This capability through its inherited `{segment}` interface."
         );
         let _ = writeln!(out, "        #[must_use]");
-        let _ = writeln!(out, "        pub fn {accessor}(&self) -> {base_module}::Client {{");
-        let _ = writeln!(out, "            {base_module}::Client::new(self.cap.clone())");
+        let _ = writeln!(
+            out,
+            "        pub fn {accessor}(&self) -> {base_module}::Client {{"
+        );
+        let _ = writeln!(
+            out,
+            "            {base_module}::Client::new(self.cap.clone())"
+        );
         let _ = writeln!(out, "        }}");
     }
 
@@ -985,7 +1025,10 @@ fn write_server(
     let ancestors = transitive_superclasses(node, all);
     let own_id = node.id;
     let _ = writeln!(out, "                match interface_id {{");
-    let _ = writeln!(out, "                    {own_id:#x} | 0 => match method {{");
+    let _ = writeln!(
+        out,
+        "                    {own_id:#x} | 0 => match method {{"
+    );
     for method in &node.methods {
         let name = escape_keyword(&to_snake_case(&method.name));
         let _ = writeln!(
@@ -1001,7 +1044,11 @@ fn write_server(
     let _ = writeln!(out, "                    }},");
     for ancestor in &ancestors {
         let base_module = module_of(ancestor.id, modules, path);
-        let _ = writeln!(out, "                    {:#x} => match method {{", ancestor.id);
+        let _ = writeln!(
+            out,
+            "                    {:#x} => match method {{",
+            ancestor.id
+        );
         for method in &ancestor.methods {
             let name = escape_keyword(&to_snake_case(&method.name));
             let _ = writeln!(
@@ -1134,7 +1181,9 @@ fn byte_literal(bytes: &[u8]) -> String {
             b'\\' => out.push_str("\\\\"),
             b'\"' => out.push_str("\\\""),
             0x20..=0x7e => out.push(b as char),
-            _ => { let _ = write!(out, "\\x{b:02x}"); }
+            _ => {
+                let _ = write!(out, "\\x{b:02x}");
+            }
         }
     }
     out.push('\"');
@@ -1145,21 +1194,31 @@ fn byte_literal(bytes: &[u8]) -> String {
 #[allow(clippy::unnecessary_wraps)]
 fn write_const(out: &mut String, node: &Node) -> Result<(), Error> {
     let name = to_constant_name(&short_name(node));
-    let Some((ty, value)) = &node.const_value else { return Ok(()) };
+    let Some((ty, value)) = &node.const_value else {
+        return Ok(());
+    };
     match value {
         ConstValue::Unsupported => {
-            let _ = writeln!(out, "// const {name}: aggregate constants are not emitted yet");
+            let _ = writeln!(
+                out,
+                "// const {name}: aggregate constants are not emitted yet"
+            );
             return Ok(());
         }
         ConstValue::Void => {
             let _ = writeln!(out, "pub const {name}: () = ();");
         }
         ConstValue::Bool(v) => {
-            let _ = writeln!(out, "pub const {name}: bool = {};", if *v { "true" } else { "false" });
+            let _ = writeln!(
+                out,
+                "pub const {name}: bool = {};",
+                if *v { "true" } else { "false" }
+            );
         }
         ConstValue::Int(v) => {
             let t = match ty {
-                Type::Int(8) => "i8", Type::Int(16) => "i16",
+                Type::Int(8) => "i8",
+                Type::Int(16) => "i16",
                 Type::Int(32) => "i32",
                 _ => "i64",
             };
@@ -1167,7 +1226,8 @@ fn write_const(out: &mut String, node: &Node) -> Result<(), Error> {
         }
         ConstValue::UInt(v) => {
             let t = match ty {
-                Type::UInt(8) => "u8", Type::UInt(16) => "u16",
+                Type::UInt(8) => "u8",
+                Type::UInt(16) => "u16",
                 Type::UInt(32) => "u32",
                 _ => "u64",
             };
@@ -1393,7 +1453,9 @@ fn schema_type(
         SchemaType::AnyPointer => "::capnp::schema::Type::AnyPointer".to_string(),
         // A `Void` field and a type this run cannot describe both report `Void`: the
         // former genuinely holds no value, and the latter has no schema to point at.
-        SchemaType::Void | SchemaType::Parameter(_) | SchemaType::Unsupported(_) => "::capnp::schema::Type::Void".to_string(),
+        SchemaType::Void | SchemaType::Parameter(_) | SchemaType::Unsupported(_) => {
+            "::capnp::schema::Type::Void".to_string()
+        }
         SchemaType::List(element) => {
             // `Type::List` holds a `&'static Type`, so the element type must live
             // somewhere `'static`; `list_element_static` supplies that expression.
@@ -1464,6 +1526,7 @@ fn schema_static_path(id: u64, from: &[String], modules: &[(u64, String)]) -> St
 ///
 /// A caller that wants the upstream feel — `builder.set_id(1)`, chained — still can, because
 /// the methods take `&self`.
+#[allow(clippy::too_many_lines)] // one emitter for the whole builder surface
 fn write_builder(
     out: &mut String,
     node: &Node,
@@ -1484,6 +1547,30 @@ fn write_builder(
     );
     let _ = writeln!(out, "    }}\n");
     let _ = writeln!(out, "    impl Builder {{");
+    // The root constructor. Without it a caller has to know the struct's shape and
+    // wrap the handle by hand: `Builder::new_default()`, `init_root_struct(1, 1)`, then
+    // `X::Builder { builder: root }` — three steps and two magic numbers for the most
+    // common operation in the crate.
+    if !node.is_group {
+        let _ = writeln!(
+            out,
+            "        /// Allocates this struct as the root of `message`."
+        );
+        let _ = writeln!(out, "        ///");
+        let _ = writeln!(out, "        /// # Errors");
+        let _ = writeln!(out, "        /// Propagates allocation errors.");
+        let _ = writeln!(
+            out,
+            "        pub fn new_root<A: ::capnp::message::Allocator>(message: &mut ::capnp::message::Builder<A>) -> ::capnp::error::Result<Self> {{"
+        );
+        let _ = writeln!(
+            out,
+            "            let root = message.init_root_struct({}, {})?;",
+            node.data_word_count, node.pointer_count
+        );
+        let _ = writeln!(out, "            Ok(Self {{ builder: root }})");
+        let _ = writeln!(out, "        }}");
+    }
 
     // A union needs a way to select a member before writing it, or the reader cannot
     // tell which field the bytes belong to.
@@ -1605,7 +1692,10 @@ fn write_orphan_methods(out: &mut String, field: &Field) {
         out,
         "        pub fn adopt_{name}(&self, arena: &mut ::capnp::message::Arena, orphan: ::capnp::message::Orphan) -> ::capnp::error::Result<()> {{"
     );
-    let _ = writeln!(out, "            self.builder.adopt(arena, {offset}, orphan)");
+    let _ = writeln!(
+        out,
+        "            self.builder.adopt(arena, {offset}, orphan)"
+    );
     let _ = writeln!(out, "        }}");
 }
 
@@ -1638,49 +1728,89 @@ fn write_mutators(
 
     match &field.ty {
         Type::AnyPointer => {
-            let _ = writeln!(out, "        /// Sets `{}` to a copy of an untyped pointer.", field.name);
+            let _ = writeln!(
+                out,
+                "        /// Sets `{}` to a copy of an untyped pointer.",
+                field.name
+            );
             let _ = writeln!(out, "        ///");
             let _ = writeln!(out, "        /// # Errors");
-            let _ = writeln!(out, "        /// Propagates copy errors from the source object.");
+            let _ = writeln!(
+                out,
+                "        /// Propagates copy errors from the source object."
+            );
             let _ = writeln!(
                 out,
                 "        pub fn {setter}(&self, arena: &mut ::capnp::message::Arena, value: &::capnp::any::AnyPointer<'_, '_>) -> ::capnp::error::Result<()> {{"
             );
             let _ = writeln!(out, "{select}");
-            let _ = writeln!(out, "            self.builder.set_any_pointer(arena, {offset}, value)");
+            let _ = writeln!(
+                out,
+                "            self.builder.set_any_pointer(arena, {offset}, value)"
+            );
             let _ = writeln!(out, "        }}");
-            let _ = writeln!(out, "        /// Initializes `{}` as a struct of the given shape.", field.name);
+            let _ = writeln!(
+                out,
+                "        /// Initializes `{}` as a struct of the given shape.",
+                field.name
+            );
             let _ = writeln!(out, "        ///");
             let _ = writeln!(out, "        /// # Errors");
-            let _ = writeln!(out, "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range.");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range."
+            );
             let _ = writeln!(
                 out,
                 "        pub fn {init}_struct(&self, arena: &mut ::capnp::message::Arena, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder> {{"
             );
             let _ = writeln!(out, "{select}");
-            let _ = writeln!(out, "            self.builder.init_struct(arena, {offset}, data_words, pointer_count)");
+            let _ = writeln!(
+                out,
+                "            self.builder.init_struct(arena, {offset}, data_words, pointer_count)"
+            );
             let _ = writeln!(out, "        }}");
-            let _ = writeln!(out, "        /// Initializes `{}` as a primitive/pointer list.", field.name);
+            let _ = writeln!(
+                out,
+                "        /// Initializes `{}` as a primitive/pointer list.",
+                field.name
+            );
             let _ = writeln!(out, "        ///");
             let _ = writeln!(out, "        /// # Errors");
-            let _ = writeln!(out, "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range.");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range."
+            );
             let _ = writeln!(
                 out,
                 "        pub fn {init}_list(&self, arena: &mut ::capnp::message::Arena, element_size: ::capnp::wire::ElementSize, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
             );
             let _ = writeln!(out, "{select}");
-            let _ = writeln!(out, "            self.builder.init_list(arena, {offset}, element_size, count)");
+            let _ = writeln!(
+                out,
+                "            self.builder.init_list(arena, {offset}, element_size, count)"
+            );
             let _ = writeln!(out, "        }}");
-            let _ = writeln!(out, "        /// Initializes `{}` as a struct list of the given shape.", field.name);
+            let _ = writeln!(
+                out,
+                "        /// Initializes `{}` as a struct list of the given shape.",
+                field.name
+            );
             let _ = writeln!(out, "        ///");
             let _ = writeln!(out, "        /// # Errors");
-            let _ = writeln!(out, "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range.");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range."
+            );
             let _ = writeln!(
                 out,
                 "        pub fn {init}_struct_list(&self, arena: &mut ::capnp::message::Arena, count: usize, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
             );
             let _ = writeln!(out, "{select}");
-            let _ = writeln!(out, "            self.builder.init_struct_list(arena, {offset}, count, data_words, pointer_count)");
+            let _ = writeln!(
+                out,
+                "            self.builder.init_struct_list(arena, {offset}, count, data_words, pointer_count)"
+            );
             let _ = writeln!(out, "        }}");
         }
         Type::Int(width) | Type::UInt(width) => {
@@ -1730,7 +1860,10 @@ fn write_mutators(
                     );
                 }
                 None => {
-                    let _ = writeln!(out, "            self.builder.{accessor}(arena, {offset}, {arg})");
+                    let _ = writeln!(
+                        out,
+                        "            self.builder.{accessor}(arena, {offset}, {arg})"
+                    );
                 }
             }
             let _ = writeln!(out, "        }}");
@@ -1800,7 +1933,10 @@ fn write_mutators(
                 "        pub fn {setter}(&self, arena: &mut ::capnp::message::Arena, value: &str) -> ::capnp::error::Result<()> {{"
             );
             let _ = writeln!(out, "{select}");
-            let _ = writeln!(out, "            self.builder.set_text(arena, {offset}, value)");
+            let _ = writeln!(
+                out,
+                "            self.builder.set_text(arena, {offset}, value)"
+            );
             let _ = writeln!(out, "        }}");
         }
         Type::Data => {
@@ -1816,7 +1952,10 @@ fn write_mutators(
                 "        pub fn {setter}(&self, arena: &mut ::capnp::message::Arena, value: &[u8]) -> ::capnp::error::Result<()> {{"
             );
             let _ = writeln!(out, "{select}");
-            let _ = writeln!(out, "            self.builder.set_data(arena, {offset}, value)");
+            let _ = writeln!(
+                out,
+                "            self.builder.set_data(arena, {offset}, value)"
+            );
             let _ = writeln!(out, "        }}");
         }
         Type::Float(width) => {
@@ -1846,7 +1985,10 @@ fn write_mutators(
                     );
                 }
                 None => {
-                    let _ = writeln!(out, "            self.builder.{accessor}(arena, {offset}, value)");
+                    let _ = writeln!(
+                        out,
+                        "            self.builder.{accessor}(arena, {offset}, value)"
+                    );
                 }
             }
             let _ = writeln!(out, "        }}");
@@ -1880,7 +2022,11 @@ fn write_mutators(
             // A field defaulting to a non-zero enumerant stores `value XOR default`;
             // writing the logical code would make the reader add the default back and
             // report the wrong member. The selection goes first, as for every member.
-            let arg = if rust == "u16" { "value".to_string() } else { "value as u16".to_string() };
+            let arg = if rust == "u16" {
+                "value".to_string()
+            } else {
+                "value as u16".to_string()
+            };
             let _ = writeln!(out, "{select}");
             match int_mask(&field.default, 16) {
                 Some(mask) => {
@@ -1890,7 +2036,10 @@ fn write_mutators(
                     );
                 }
                 None => {
-                    let _ = writeln!(out, "            self.builder.set_u16(arena, {offset}, {arg})");
+                    let _ = writeln!(
+                        out,
+                        "            self.builder.set_u16(arena, {offset}, {arg})"
+                    );
                 }
             }
             let _ = writeln!(out, "        }}");
@@ -2608,7 +2757,10 @@ fn primitives_list(out: &mut String, method: &str, offset: u32, default: Option<
             out,
             "            if !self.reader.is_pointer_non_null({offset}) {{"
         );
-        let _ = writeln!(out, "                let list = {default}.root_list(budget)?;");
+        let _ = writeln!(
+            out,
+            "                let list = {default}.root_list(budget)?;"
+        );
         let _ = writeln!(
             out,
             "                return Ok(::capnp::wire::PrimitiveList::new(\
@@ -2658,7 +2810,10 @@ fn typed_list(
             out,
             "            if !self.reader.is_pointer_non_null({offset}) {{"
         );
-        let _ = writeln!(out, "                let list = {default}.root_list(budget)?;");
+        let _ = writeln!(
+            out,
+            "                let list = {default}.root_list(budget)?;"
+        );
         let _ = writeln!(
             out,
             "                return {ty}::new(list.list_body(), list.message());"
@@ -2703,10 +2858,17 @@ fn write_accessors(
 
     match &field.ty {
         Type::AnyPointer => {
-            let _ = writeln!(out, "        /// Reads `{}` as an untyped pointer.", field.name);
+            let _ = writeln!(
+                out,
+                "        /// Reads `{}` as an untyped pointer.",
+                field.name
+            );
             let _ = writeln!(out, "        ///");
             let _ = writeln!(out, "        /// # Errors");
-            let _ = writeln!(out, "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range.");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::OutOfBounds`] when the field is out of range."
+            );
             let _ = writeln!(
                 out,
                 "        pub fn {getter}(self) -> ::capnp::error::Result<::capnp::any::AnyPointer<'a, 'a>> {{"
@@ -2950,10 +3112,8 @@ fn write_accessors(
                     let _ = writeln!(out, "        pub fn {getter}(self) -> u16 {{");
                     match int_mask(&field.default, 16) {
                         Some(mask) => {
-                            let _ = writeln!(
-                                out,
-                                "            self.reader.get_u16({offset}) ^ {mask}"
-                            );
+                            let _ =
+                                writeln!(out, "            self.reader.get_u16({offset}) ^ {mask}");
                         }
                         None => {
                             let _ = writeln!(out, "            self.reader.get_u16({offset})");

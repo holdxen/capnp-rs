@@ -41,16 +41,12 @@ impl hello_world_capnp::hello_world::Server for HelloWorld {
     /// The future form is what lets an implementation wait: a method that calls a
     /// capability it was handed has to await the peer's answer, which arrives on another
     /// frame. A synchronous `fn` would have to return before that answer existed.
-    async fn say_hello(
-        self: &Arc<Self>,
-        params: Params,
-    ) -> Result<Results> {
+    async fn say_hello(self: &Arc<Self>, params: Params) -> Result<Results> {
         // `params`' root is `SayHelloParams`, which is what the generated reader expects.
         let reader = params.reader()?;
         let mut budget = Budget::new(1 << 20);
         let root = reader.root(&mut budget)?;
-        let say_hello =
-            hello_world_capnp::hello_world::say_hello_params::Reader { reader: root };
+        let say_hello = hello_world_capnp::hello_world::say_hello_params::Reader { reader: root };
         let name = read_name(say_hello, &mut budget)?;
 
         // `SayHelloResults.reply` is a group, so the results root holds a pointer to
@@ -58,9 +54,9 @@ impl hello_world_capnp::hello_world::Server for HelloWorld {
         let mut builder = capnp::message::Builder::new_default();
         let results = builder.init_root_struct(0, 1)?;
         let reply = results.init_struct(builder.arena_mut(), 0, 0, 1)?;
-        reply.set_text(builder.arena_mut(), 0, &format!("Hello, {name}!"))?;
+        let reply = hello_world_capnp::hello_world::hello_reply::Builder { builder: reply };
+        reply.set_message(builder.arena_mut(), &format!("Hello, {name}!"))?;
         Results::new(Arc::new(builder.to_bytes()?))
-
     }
 }
 

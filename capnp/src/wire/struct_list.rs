@@ -109,9 +109,8 @@ mod tests {
             word_index: word,
             element_count: count,
             element_size: ElementSize::InlineComposite,
-            step_bits: data_bits.wrapping_add(
-                u32::try_from(pointer_count).unwrap_or(0) * BITS_PER_WORD_U32,
-            ),
+            step_bits: data_bits
+                .wrapping_add(u32::try_from(pointer_count).unwrap_or(0) * BITS_PER_WORD_U32),
             struct_data_bits: data_bits,
             struct_pointer_count: pointer_count,
         }
@@ -141,7 +140,10 @@ mod tests {
             StructList::new(body(32, 0, 1, 1), &msg).err(),
             Some(Error::NotAStruct)
         );
-        assert!(StructList::new(body(64, 0, 1, 1), &msg).is_ok(), "one word is fine");
+        assert!(
+            StructList::new(body(64, 0, 1, 1), &msg).is_ok(),
+            "one word is fine"
+        );
     }
 
     #[test]

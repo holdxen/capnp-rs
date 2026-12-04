@@ -18,6 +18,7 @@
 | 能力 | 位置 | 验证 |
 |---|---|---|
 | 读写任意字段（标量 / 文本 / data / 列表 / 嵌套 struct / union / group） | `capnp::message` | 103 个单元测试；`shapes.capnp` 覆盖每种形状的写后读 |
+| **建消息 + 序列化成 bytes 一步完成** | `MessageBuilder::build`（闭包内 `message` 直接当 `&mut Arena`） | `capnp/tests/roundtrip.rs`；`Builder: DerefMut<Arena>` 让 `root.set_x(message, …)` 直接可用 |
 | `List(Struct)` / `List(Text)` / `List(Data)` / `List(Enum)` / `List(Bool)` / `List(Interface)` / `List(List(...))` | `capnp::wire::list_types` | 每种有直接单元测试 + 生成代码端到端 |
 | 非零默认值（`value XOR default`） | `StructReader::get_*_masked` | 每种宽度 + C++ 字节对照 |
 | 多段消息与 far / double-far 指针（**读**） | `capnp::wire::resolve` | `lists.rs` / `foreign_layout.rs` |
@@ -41,6 +42,7 @@
 | **`AnyPointer` 字段**：`get_x` / `has_x` / `set_x` / `init_x_struct` / `init_x_as_struct` / `init_x_as_list` / `init_x_as_struct_list` / `get_x_as_*` | `capnpc/tests/any_pointer.rs` |
 | **指针字段的 `disown_x` / `adopt_x`** | `capnpc/tests/orphan.rs` |
 | **泛型（单态化）**：每个（泛型节点, 绑定集）生成独立模块 | `capnpc/tests/generics.rs` |
+| **根构造函数**：`X::Builder::new_root(&mut message)`，形状取自 schema，无 `init_root_struct(dw, pc)` 的两个魔法数 | `capnpc/tests/generated_code_macro.rs` |
 | `generated_code!` 宏 | 真实 crate 带 `build.rs` |
 | `capnpc-rust` 插件 | `capnp compile -orust:dir` 直接可用 |
 
@@ -231,7 +233,7 @@ struct（那是 payload 的形状），解析层把包装去掉，让 list 本�
 | 限制 | 后果 | 记录位置 |
 |---|---|---|
 | `segment_limit` 只约束新对象 | 就地扩容可能让某段超过上限；根 struct 也固定在段 0 | `Arena::allocate` |
-| 已提交的生成文件仍是旧的 primitive-list getter | 新生成的访问器返回 `capnp::wire::PrimitiveList`（携带 message，默认值才读得对），旧文件返回 `ListBody`；重新生成后签名会变 | `capnpc/src/codegen.rs::primitives_list` |
+| 已提交的生成文件仍是旧形状 | 新生成的访问器返回 `capnp::wire::PrimitiveList`，并带 `new_root`；旧文件返回 `ListBody`、也没有 `new_root`。重新生成后签名会变 | `capnpc/src/codegen.rs::primitives_list` |
 | 内层泛型引用**外层**参数时不解析 brand chain | 该字段被跳过，schema 表报 `Void` | `capnpc/src/codegen.rs::specialize_node` |
 | 动态 capability 的 interface id 由调用方提供 | `capnp::schema::Type::Interface` 不携带接口的 node id，`DynamicClient::from_results_field` 需要显式传入 | `capnp-rpc/src/lib.rs` |
 | `Orphan` 只在同一段内 adopt | 写侧单段的直接推论；跨段 orphan 返回 `OutOfBounds` | `StructBuilder::adopt` |

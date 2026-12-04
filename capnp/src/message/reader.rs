@@ -348,7 +348,11 @@ mod tests {
         let reader = Reader::new(&bytes).unwrap();
         assert_eq!(reader.word(0, 0).unwrap(), 0, "word 0 exists");
         assert_eq!(reader.word(0, 1).unwrap(), 0, "word 1 exists");
-        assert_eq!(reader.word(0, 2), Err(Error::OutOfBounds), "word 2 does not");
+        assert_eq!(
+            reader.word(0, 2),
+            Err(Error::OutOfBounds),
+            "word 2 does not"
+        );
         assert_eq!(
             reader.word(0, usize::MAX),
             Err(Error::OutOfBounds),
@@ -430,7 +434,10 @@ mod tests {
         let mut bytes = vec![0u8; 8];
         bytes[0..4].copy_from_slice(&u32::MAX.to_le_bytes()); // count-1 = 0xffffffff
         bytes[4..8].copy_from_slice(&0u32.to_le_bytes());
-        assert!(Reader::new(&bytes).is_err(), "a zero-segment header is rejected");
+        assert!(
+            Reader::new(&bytes).is_err(),
+            "a zero-segment header is rejected"
+        );
 
         // The declared count is a hint; the real bound comes from the available data.
         let mut bytes = vec![0u8; 16];

@@ -406,7 +406,10 @@ fn read_element<'a>(
             if index >= list.element_count {
                 return Err(Error::OutOfBounds);
             }
-            let word = list.word_index.checked_add(index).ok_or(Error::OutOfBounds)?;
+            let word = list
+                .word_index
+                .checked_add(index)
+                .ok_or(Error::OutOfBounds)?;
             Ok(Value::AnyPointer(crate::any::AnyPointer::new(
                 msg,
                 Some((list.segment_id, word)),
@@ -417,7 +420,10 @@ fn read_element<'a>(
             if index >= list.element_count {
                 return Err(Error::OutOfBounds);
             }
-            let word = list.word_index.checked_add(index).ok_or(Error::OutOfBounds)?;
+            let word = list
+                .word_index
+                .checked_add(index)
+                .ok_or(Error::OutOfBounds)?;
             Ok(Value::Capability(
                 crate::wire::capability_index(msg, list.segment_id, word)?.unwrap_or(0),
             ))
@@ -697,18 +703,18 @@ impl<'a> DynamicStruct<'a> {
                     self.reader.get_bool_field_mask(offset, default),
                 ))
             }
-            Type::UInt(8) => Ok(Value::UInt(u64::from(self.reader.get_u8_masked(
-                offset,
-                u8::try_from(bits.bits()).unwrap_or(u8::MAX),
-            )))),
-            Type::UInt(16) => Ok(Value::UInt(u64::from(self.reader.get_u16_masked(
-                offset,
-                u16::try_from(bits.bits()).unwrap_or(u16::MAX),
-            )))),
-            Type::UInt(32) => Ok(Value::UInt(u64::from(self.reader.get_u32_masked(
-                offset,
-                u32::try_from(bits.bits()).unwrap_or(u32::MAX),
-            )))),
+            Type::UInt(8) => Ok(Value::UInt(u64::from(
+                self.reader
+                    .get_u8_masked(offset, u8::try_from(bits.bits()).unwrap_or(u8::MAX)),
+            ))),
+            Type::UInt(16) => Ok(Value::UInt(u64::from(
+                self.reader
+                    .get_u16_masked(offset, u16::try_from(bits.bits()).unwrap_or(u16::MAX)),
+            ))),
+            Type::UInt(32) => Ok(Value::UInt(u64::from(
+                self.reader
+                    .get_u32_masked(offset, u32::try_from(bits.bits()).unwrap_or(u32::MAX)),
+            ))),
             Type::UInt(_) => Ok(Value::UInt(self.reader.get_u64_masked(offset, bits.bits()))),
             // A signed field is stored as the unsigned bit pattern of its width, so the
             // mask applies at that width and the conversion happens afterwards.
@@ -727,12 +733,18 @@ impl<'a> DynamicStruct<'a> {
                     .get_u32_masked(offset, u32::try_from(bits.bits()).unwrap_or(u32::MAX))
                     .cast_signed(),
             ))),
-            Type::Int(_) => Ok(Value::Int(self.reader.get_u64_masked(offset, bits.bits()).cast_signed())),
+            Type::Int(_) => Ok(Value::Int(
+                self.reader
+                    .get_u64_masked(offset, bits.bits())
+                    .cast_signed(),
+            )),
             Type::Float(32) => Ok(Value::Float(f64::from(
                 self.reader
                     .get_f32_masked(offset, u32::try_from(bits.bits()).unwrap_or(u32::MAX)),
             ))),
-            Type::Float(_) => Ok(Value::Float(self.reader.get_f64_masked(offset, bits.bits()))),
+            Type::Float(_) => Ok(Value::Float(
+                self.reader.get_f64_masked(offset, bits.bits()),
+            )),
             Type::Text => {
                 // An absent pointer means the declared default, not an empty string —
                 // the same rule the generated accessor follows.
@@ -848,7 +860,10 @@ impl DynamicStructBuilder {
     ///
     /// # Errors
     /// [`Error::OutOfBounds`] when the discriminant slot is outside the data section.
-    pub fn which<A: crate::message::Allocator>(&self, arena: &mut crate::message::arena::Arena<A>) -> Result<Option<u16>> {
+    pub fn which<A: crate::message::Allocator>(
+        &self,
+        arena: &mut crate::message::arena::Arena<A>,
+    ) -> Result<Option<u16>> {
         let Some(offset) = self.schema.discriminant_offset else {
             return Ok(None);
         };
@@ -884,12 +899,17 @@ impl DynamicStructBuilder {
     ///
     /// # Errors
     /// [`Error::BuildFailed`] when `value`'s variant does not match the field's type.
-    pub fn set_field<A: crate::message::Allocator>(&self, arena: &mut crate::message::arena::Arena<A>, field: &'static Field, value: &Value<'_>) -> Result<()> {
+    #[allow(clippy::too_many_lines)] // one arm per field type, like `get_field`
+    pub fn set_field<A: crate::message::Allocator>(
+        &self,
+        arena: &mut crate::message::arena::Arena<A>,
+        field: &'static Field,
+        value: &Value<'_>,
+    ) -> Result<()> {
         if let Some(discriminant) = field.discriminant {
-            let offset = self
-                .schema
-                .discriminant_offset
-                .ok_or(Error::BuildFailed("schema has a union field but no discriminant"))?;
+            let offset = self.schema.discriminant_offset.ok_or(Error::BuildFailed(
+                "schema has a union field but no discriminant",
+            ))?;
             self.builder.set_u16(arena, offset as usize, discriminant)?;
         }
 
@@ -902,22 +922,27 @@ impl DynamicStructBuilder {
                 let default = matches!(bits, FieldDefault::Bits(b) if b != 0);
                 self.builder.set_bool_field_mask(arena, offset, *v, default)
             }
-            (Type::UInt(8), Value::UInt(v)) => self.builder.set_u8_masked(arena, 
+            (Type::UInt(8), Value::UInt(v)) => self.builder.set_u8_masked(
+                arena,
                 offset,
                 u8::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit UInt8"))?,
                 u8::try_from(bits.bits()).unwrap_or(u8::MAX),
             ),
-            (Type::UInt(16), Value::UInt(v)) => self.builder.set_u16_masked(arena, 
+            (Type::UInt(16), Value::UInt(v)) => self.builder.set_u16_masked(
+                arena,
                 offset,
                 u16::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit UInt16"))?,
                 u16::try_from(bits.bits()).unwrap_or(u16::MAX),
             ),
-            (Type::UInt(32), Value::UInt(v)) => self.builder.set_u32_masked(arena, 
+            (Type::UInt(32), Value::UInt(v)) => self.builder.set_u32_masked(
+                arena,
                 offset,
                 u32::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit UInt32"))?,
                 u32::try_from(bits.bits()).unwrap_or(u32::MAX),
             ),
-            (Type::UInt(_), Value::UInt(v)) => self.builder.set_u64_masked(arena, offset, *v, bits.bits()),
+            (Type::UInt(_), Value::UInt(v)) => {
+                self.builder.set_u64_masked(arena, offset, *v, bits.bits())
+            }
             // A signed field stores its unsigned bit pattern, so the mask applies at that
             // width and the conversion happens on the way in.
             // A signed value's wire form is its two's-complement bit pattern at the
@@ -927,51 +952,60 @@ impl DynamicStructBuilder {
             (Type::Int(8), Value::Int(v)) => {
                 let narrowed =
                     i8::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit Int8"))?;
-                self.builder.set_u8_masked(arena, 
+                self.builder.set_u8_masked(
+                    arena,
                     offset,
                     narrowed.cast_unsigned(),
                     u8::try_from(bits.bits()).unwrap_or(u8::MAX),
                 )
             }
             (Type::Int(16), Value::Int(v)) => {
-                let narrowed =
-                    i16::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit Int16"))?;
-                self.builder.set_u16_masked(arena, 
+                let narrowed = i16::try_from(*v)
+                    .map_err(|_| Error::BuildFailed("value does not fit Int16"))?;
+                self.builder.set_u16_masked(
+                    arena,
                     offset,
                     narrowed.cast_unsigned(),
                     u16::try_from(bits.bits()).unwrap_or(u16::MAX),
                 )
             }
             (Type::Int(32), Value::Int(v)) => {
-                let narrowed =
-                    i32::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit Int32"))?;
-                self.builder.set_u32_masked(arena, 
+                let narrowed = i32::try_from(*v)
+                    .map_err(|_| Error::BuildFailed("value does not fit Int32"))?;
+                self.builder.set_u32_masked(
+                    arena,
                     offset,
                     narrowed.cast_unsigned(),
                     u32::try_from(bits.bits()).unwrap_or(u32::MAX),
                 )
             }
             (Type::Int(_), Value::Int(v)) => {
-                self.builder.set_u64_masked(arena, offset, (*v).cast_unsigned(), bits.bits())
+                self.builder
+                    .set_u64_masked(arena, offset, (*v).cast_unsigned(), bits.bits())
             }
             (Type::Float(32), Value::Float(v)) => {
                 // A 32-bit field takes the value narrowed; the loss is the caller's
                 // choice, the same as passing an `f64` to a generated `set_f32`.
                 #[allow(clippy::cast_possible_truncation)]
                 let narrowed = *v as f32;
-                self.builder.set_f32_masked(arena, 
+                self.builder.set_f32_masked(
+                    arena,
                     offset,
                     narrowed,
                     u32::try_from(bits.bits()).unwrap_or(u32::MAX),
                 )
             }
-            (Type::Float(_), Value::Float(v)) => self.builder.set_f64_masked(arena, offset, *v, bits.bits()),
+            (Type::Float(_), Value::Float(v)) => {
+                self.builder.set_f64_masked(arena, offset, *v, bits.bits())
+            }
             (Type::Text, Value::Text(bytes)) => {
                 // Written as an empty string when the bytes are empty: a null pointer
                 // would read back as the *default*, which is a different value.
-                self.builder.set_text(arena, 
+                self.builder.set_text(
+                    arena,
                     offset,
-                    core::str::from_utf8(bytes).map_err(|_| Error::BuildFailed("text is not UTF-8"))?,
+                    core::str::from_utf8(bytes)
+                        .map_err(|_| Error::BuildFailed("text is not UTF-8"))?,
                 )
             }
             (Type::Data, Value::Data(bytes)) => self.builder.set_data(arena, offset, bytes),
@@ -1065,8 +1099,13 @@ fn copy_list_into<A: crate::message::Allocator>(
     match element {
         // A pointer-element list has one slot per element, and each is filled afterwards.
         Type::Struct(schema) => {
-            let list =
-                parent.init_struct_list(arena, offset, count, schema.data_words, schema.pointer_count)?;
+            let list = parent.init_struct_list(
+                arena,
+                offset,
+                count,
+                schema.data_words,
+                schema.pointer_count,
+            )?;
             let target_schema = schema;
             for index in 0..count {
                 let value = source.get(index, &mut Budget::new(usize::MAX))?;

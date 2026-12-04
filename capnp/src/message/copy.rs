@@ -29,9 +29,9 @@
 
 use crate::error::{Error, Result};
 use crate::message::arena::Arena;
-use crate::message::{Allocator, Budget};
 use crate::message::reader::Reader;
 use crate::message::struct_builder::StructBuilder;
+use crate::message::{Allocator, Budget};
 use crate::wire::{self, BYTES_PER_WORD, ElementSize, Kind, Pointer, StructBody};
 
 /// Copies the root object of `src` into pointer slot `slot` of `dst`.
@@ -408,7 +408,8 @@ mod tests {
         let mut builder = Builder::new_default();
         let root = builder.init_root_struct(2, 2).unwrap();
         root.set_u32(builder.arena_mut(), 0, 0xdead_beef).unwrap();
-        root.set_u64(builder.arena_mut(), 1, 0x0102_0304_0506_0708).unwrap();
+        root.set_u64(builder.arena_mut(), 1, 0x0102_0304_0506_0708)
+            .unwrap();
         root.set_text(builder.arena_mut(), 0, "copied").unwrap();
         let child = root.init_struct(builder.arena_mut(), 1, 1, 0).unwrap();
         child.set_u64(builder.arena_mut(), 0, 0xabad_1dea).unwrap();
@@ -455,10 +456,14 @@ mod tests {
     fn copies_a_struct_list_with_inner_text() {
         let mut builder = Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
-        let list = root.init_struct_list(builder.arena_mut(), 0, 2, 1, 1).unwrap();
+        let list = root
+            .init_struct_list(builder.arena_mut(), 0, 2, 1, 1)
+            .unwrap();
         for (i, name) in ["first", "second"].iter().enumerate() {
             let element = root.get_struct_element(list, i).unwrap();
-            element.set_u32(builder.arena_mut(), 0, u32::try_from(i).unwrap() + 7).unwrap();
+            element
+                .set_u32(builder.arena_mut(), 0, u32::try_from(i).unwrap() + 7)
+                .unwrap();
             element.set_text(builder.arena_mut(), 0, name).unwrap();
         }
         let src_bytes = builder.to_bytes().unwrap();
@@ -469,7 +474,16 @@ mod tests {
         let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::default_limits();
-        copy_pointer_at(&dst_root, dst_builder.arena_mut(), 0, &src, 0, 1, &mut budget).unwrap();
+        copy_pointer_at(
+            &dst_root,
+            dst_builder.arena_mut(),
+            0,
+            &src,
+            0,
+            1,
+            &mut budget,
+        )
+        .unwrap();
         let dst_bytes = dst_builder.to_bytes().unwrap();
 
         let dst = Reader::new(&dst_bytes).unwrap();
@@ -495,7 +509,9 @@ mod tests {
     fn copies_a_list_of_text() {
         let mut builder = Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
-        let mut list = root.init_list(builder.arena_mut(), 0, ElementSize::Pointer, 2).unwrap();
+        let mut list = root
+            .init_list(builder.arena_mut(), 0, ElementSize::Pointer, 2)
+            .unwrap();
         // Write two text pointers into the list body by hand: each element is one
         // word, so the body's words are the pointer slots.
         list.element_count = 2;
@@ -507,7 +523,9 @@ mod tests {
         drop(builder);
         let mut builder = Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
-        let list = root.init_struct_list(builder.arena_mut(), 0, 2, 0, 1).unwrap();
+        let list = root
+            .init_struct_list(builder.arena_mut(), 0, 2, 0, 1)
+            .unwrap();
         let a = root.get_struct_element(list, 0).unwrap();
         a.set_text(builder.arena_mut(), 0, "alpha").unwrap();
         let b = root.get_struct_element(list, 1).unwrap();
@@ -518,7 +536,16 @@ mod tests {
         let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::default_limits();
-        copy_pointer_at(&dst_root, dst_builder.arena_mut(), 0, &src, 0, 1, &mut budget).unwrap();
+        copy_pointer_at(
+            &dst_root,
+            dst_builder.arena_mut(),
+            0,
+            &src,
+            0,
+            1,
+            &mut budget,
+        )
+        .unwrap();
         let dst_bytes = dst_builder.to_bytes().unwrap();
 
         let dst = Reader::new(&dst_bytes).unwrap();
@@ -579,7 +606,16 @@ mod tests {
         let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::default_limits();
-        copy_pointer_at(&dst_root, dst_builder.arena_mut(), 0, &src, 0, 1, &mut budget).expect("the copy succeeds");
+        copy_pointer_at(
+            &dst_root,
+            dst_builder.arena_mut(),
+            0,
+            &src,
+            0,
+            1,
+            &mut budget,
+        )
+        .expect("the copy succeeds");
         let dst_bytes = dst_builder.to_bytes().unwrap();
 
         let dst = Reader::new(&dst_bytes).unwrap();
@@ -588,7 +624,10 @@ mod tests {
         let list = root
             .get_struct_list(0, &mut budget)
             .expect("the copy is a struct list, not a struct");
-        assert_eq!(list.element_count, 2, "both elements survived the far pointer");
+        assert_eq!(
+            list.element_count, 2,
+            "both elements survived the far pointer"
+        );
         for (index, expected) in [7u32, 8].into_iter().enumerate() {
             let element = root.get_struct_from_list(list, index, &mut budget).unwrap();
             assert_eq!(element.get_u32(0), expected);
@@ -638,7 +677,16 @@ mod tests {
         let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::default_limits();
-        copy_pointer_at(&dst_root, dst_builder.arena_mut(), 0, &src, 0, 1, &mut budget).expect("the copy succeeds");
+        copy_pointer_at(
+            &dst_root,
+            dst_builder.arena_mut(),
+            0,
+            &src,
+            0,
+            1,
+            &mut budget,
+        )
+        .expect("the copy succeeds");
         let dst_bytes = dst_builder.to_bytes().unwrap();
 
         let dst = Reader::new(&dst_bytes).unwrap();
@@ -773,7 +821,8 @@ mod tests {
         let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut budget = Budget::new(16);
-        copy_root(&dst_root, dst_builder.arena_mut(), 0, &src, &mut budget).expect("the copy succeeds");
+        copy_root(&dst_root, dst_builder.arena_mut(), 0, &src, &mut budget)
+            .expect("the copy succeeds");
 
         assert_eq!(
             budget.remaining(),
@@ -824,7 +873,8 @@ mod tests {
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
 
         let mut budget = Budget::new(1024);
-        copy_root(&dst_root, dst_builder.arena_mut(), 0, &src, &mut budget).expect("a generous budget is enough");
+        copy_root(&dst_root, dst_builder.arena_mut(), 0, &src, &mut budget)
+            .expect("a generous budget is enough");
         assert!(
             budget.remaining() < 1024,
             "the copy must charge for what it copied, not just succeed"
@@ -846,7 +896,8 @@ mod tests {
         let mut dst_builder = Builder::new_default();
         let dst_root = dst_builder.init_root_struct(0, 1).unwrap();
         let mut exact = Budget::new(spent);
-        copy_root(&dst_root, dst_builder.arena_mut(), 0, &src, &mut exact).expect("the exact cost is enough");
+        copy_root(&dst_root, dst_builder.arena_mut(), 0, &src, &mut exact)
+            .expect("the exact cost is enough");
     }
 
     /// A deeply nested message is refused rather than overflowing the stack.
@@ -884,14 +935,14 @@ mod tests {
         // A budget that cannot cover the chain also fails, and with the nesting error
         // specifically — it is the one the recursion depends on.
         let mut tight = Budget::with_nesting(64, 1);
-        let error =
-            copy_root(
-                &dst.init_root_struct(0, 1).unwrap(),
-                dst.arena_mut(),
-                0,
-                &src,
-                &mut tight,
-            ).unwrap_err();
+        let error = copy_root(
+            &dst.init_root_struct(0, 1).unwrap(),
+            dst.arena_mut(),
+            0,
+            &src,
+            &mut tight,
+        )
+        .unwrap_err();
         assert!(
             matches!(error, Error::NestingLimitExceeded | Error::LimitExceeded),
             "expected a depth failure, got {error:?}"

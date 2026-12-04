@@ -93,12 +93,11 @@ capnp::generated_code!(pub mod thing_capnp);
 mod tests {
     #[test]
     fn the_generated_reader_is_usable() {
-        let mut builder = capnp::message::Builder::new_default();
-        let root = builder.init_root_struct(1, 1).unwrap();
-        let thing = super::thing_capnp::thing::Builder { builder: root };
-        thing.set_id(builder.arena_mut(), 7).unwrap();
-        thing.set_name(builder.arena_mut(), "macro").unwrap();
-        let bytes = builder.to_bytes().unwrap();
+        let mut message = capnp::message::MessageBuilder::new_default();
+        let thing = super::thing_capnp::thing::Builder::new_root(&mut message).unwrap();
+        thing.set_id(&mut message, 7).unwrap();
+        thing.set_name(&mut message, "macro").unwrap();
+        let bytes = message.to_bytes().unwrap();
 
         let reader = capnp::message::Reader::new(&bytes).unwrap();
         let mut budget = capnp::message::Budget::new(64);

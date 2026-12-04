@@ -280,7 +280,10 @@ impl<'m, 'a> StructReader<'m, 'a> {
     /// # Errors
     /// [`Error::OutOfBounds`] when the word does not exist.
     pub fn any_pointer(&self, i: usize) -> Result<crate::any::AnyPointer<'m, 'a>> {
-        Ok(crate::any::AnyPointer::new(self.msg, self.get_any_pointer(i)?))
+        Ok(crate::any::AnyPointer::new(
+            self.msg,
+            self.get_any_pointer(i)?,
+        ))
     }
 
     /// Reads pointer field `i` as a capability pointer, returning its table index.

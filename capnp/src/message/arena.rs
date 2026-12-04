@@ -232,7 +232,12 @@ impl<A: Allocator> Arena<A> {
     /// # Errors
     /// [`Error::BadSegment`], or [`Error::OutOfBounds`] when the span exceeds the
     /// segment.
-    pub fn write_bytes(&mut self, segment_id: usize, word_index: usize, bytes: &[u8]) -> Result<()> {
+    pub fn write_bytes(
+        &mut self,
+        segment_id: usize,
+        word_index: usize,
+        bytes: &[u8],
+    ) -> Result<()> {
         let needed_words = bytes.len().div_ceil(BYTES_PER_WORD);
         let end = word_index
             .checked_add(needed_words)

@@ -20,9 +20,9 @@
 use alloc::vec::Vec;
 
 use crate::error::{Error, Result};
+use crate::message::Allocator;
 use crate::message::arena::Arena;
 use crate::message::builder::Builder;
-use crate::message::Allocator;
 use crate::message::reader::Reader;
 use crate::message::struct_builder::StructBuilder;
 use crate::message::struct_reader::StructReader;
