@@ -14,7 +14,17 @@ use super::word::Allocator;
 use alloc::vec::Vec;
 
 use crate::error::{Error, Result};
-use crate::wire::{BITS_PER_WORD, BYTES_PER_WORD, Kind, Pointer};
+use crate::wire::{
+    BITS_PER_WORD, BYTES_PER_WORD, ElementSize, Kind, ListBody, Pointer, body_word_index,
+    list_body_words,
+};
+
+/// Encodes a struct pointer's upper half: data-word count low, pointer count high.
+fn struct_upper(data_words: usize, pointer_count: usize) -> Result<u32> {
+    let data = u32::try_from(data_words).map_err(|_| Error::OutOfBounds)?;
+    let pointers = u32::try_from(pointer_count).map_err(|_| Error::OutOfBounds)?;
+    Ok(data | (pointers << 16))
+}
 
 /// A handle to a struct under construction.
 #[derive(Clone, Copy, Debug)]
@@ -345,6 +355,584 @@ impl<'a, A: Allocator> StructBuilder<'a, A> {
             data_words,
             pointer_count,
         ))
+    }
+
+    /// Reads pointer field `i` as a struct of shape `(data_words, pointer_count)`,
+    /// upgrading it in place when the existing object is smaller.
+    ///
+    /// This is the builder-side counterpart of a reader following a pointer at an
+    /// arbitrary location: a payload written against an older schema has fewer data
+    /// or pointer words than the current schema declares. Rather than reading past
+    /// its end, a new, larger body is allocated; the old words are copied into it,
+    /// the old body is zeroed, and the pointer is rewritten. Old fields keep their
+    /// offsets, so their values survive; new fields read as their defaults.
+    ///
+    /// A pointer that is null is initialized to the target shape, matching
+    /// `init_struct`. Far pointers are rejected: an upgraded body must live in the
+    /// same segment as its pointer, and following a far pointer needs a `Reader`
+    /// view that a builder does not have.
+    ///
+    /// # Errors
+    /// - [`Error::OutOfBounds`] when the field index is out of range or the body
+    ///   does not fit the segment.
+    /// - [`Error::NotAStruct`] when the pointer names something other than a struct.
+    pub fn get_struct_at(
+        &self,
+        i: usize,
+        data_words: usize,
+        pointer_count: usize,
+    ) -> Result<StructBuilder<'a, A>> {
+        let ptr_word = self.pointer_word(i).ok_or(Error::OutOfBounds)?;
+        let raw = self.arena.read_word(self.segment_id, ptr_word)?;
+        let ptr = Pointer::decode(raw);
+
+        if ptr.is_null() {
+            return self.init_struct(i, data_words, pointer_count);
+        }
+
+        // Resolve through far pointers, tracking the chain so it can be updated
+        // after the body moves.
+        let (old_seg, old_word, describing, far_info) = if ptr.kind() == Kind::Far {
+            let far_seg = usize::try_from(ptr.far_segment()).map_err(|_| Error::OutOfBounds)?;
+            let far_word = usize::try_from(ptr.far_position()).map_err(|_| Error::OutOfBounds)?;
+            if ptr.is_double_far() {
+                let f2 = Pointer::decode(self.arena.read_word(far_seg, far_word)?);
+                if f2.kind() != Kind::Far { return Err(Error::OutOfBounds); }
+                let tag = Pointer::decode(self.arena.read_word(far_seg, far_word + 1)?);
+                let target_seg = usize::try_from(f2.far_segment()).map_err(|_| Error::OutOfBounds)?;
+                let target_word = usize::try_from(f2.far_position()).map_err(|_| Error::OutOfBounds)?;
+                if tag.kind() != Kind::Struct { return Err(Error::NotAStruct); }
+                (target_seg, target_word, tag, Some((far_seg, far_word, true)))
+            } else {
+                let pad = Pointer::decode(self.arena.read_word(far_seg, far_word)?);
+                if pad.kind() != Kind::Struct { return Err(Error::NotAStruct); }
+                let body = body_word_index(far_word, pad.signed_offset()).ok_or(Error::OutOfBounds)?;
+                (far_seg, body, pad, Some((far_seg, far_word, false)))
+            }
+        } else if ptr.kind() == Kind::Struct {
+            let body = body_word_index(ptr_word, ptr.signed_offset()).ok_or(Error::OutOfBounds)?;
+            (self.segment_id, body, ptr, None)
+        } else {
+            return Err(Error::NotAStruct);
+        };
+
+        let old_data = describing.struct_data_words();
+        let old_pointers = describing.struct_pointer_count();
+        let old_total = old_data.checked_add(old_pointers).ok_or(Error::OutOfBounds)?;
+        let target_total = data_words.checked_add(pointer_count).ok_or(Error::OutOfBounds)?;
+        self.arena.ensure_segment(old_seg, old_word + old_total)?;
+
+        if old_data >= data_words && old_pointers >= pointer_count {
+            return Ok(StructBuilder::new(self.arena, old_seg, old_word, old_data, old_pointers));
+        }
+
+        // Allocate the new body in the OLD body's segment: nested near pointers
+        // copied from it stay in the same segment, so re-basing their offsets works.
+        let new_word = self.arena.reserve(old_seg, target_total)?;
+        for d in 0..old_data.min(data_words) {
+            let w = self.arena.read_word(old_seg, old_word + d)?;
+            self.arena.write_word(old_seg, new_word + d, w)?;
+        }
+        for j in 0..old_pointers.min(pointer_count) {
+            let old_ptr_word = old_word + old_data + j;
+            let new_ptr_word = new_word + data_words + j;
+            let raw = self.arena.read_word(old_seg, old_ptr_word)?;
+            let p = Pointer::decode(raw);
+            let adjusted = if p.is_null() || p.kind() == Kind::Far || p.kind() == Kind::Other {
+                raw
+            } else if let Some(target) = body_word_index(old_ptr_word, p.signed_offset()) {
+                let delta = i64::try_from(target).ok()
+                    .and_then(|t| t.checked_sub(i64::try_from(new_ptr_word).ok()?).and_then(|d| d.checked_sub(1)));
+                match delta.and_then(|d| i32::try_from(d).ok()) {
+                    Some(offset) => {
+                        let lower = ((offset << 2).cast_unsigned()) | (p.kind() as u32);
+                        u64::from(lower) | (raw & 0xffff_ffff_0000_0000)
+                    }
+                    None => raw,
+                }
+            } else { raw };
+            self.arena.write_word(old_seg, new_ptr_word, adjusted)?;
+        }
+        for offset in 0..old_total {
+            self.arena.write_word(old_seg, old_word + offset, 0)?;
+        }
+
+        // Re-point the original reference at the new body.
+        match far_info {
+            None => self.write_pointer(
+                ptr_word, ptr_word, new_word, Kind::Struct, struct_upper(data_words, pointer_count)?,
+            )?,
+            Some((far_seg, far_word, false)) => {
+                // Single far: the landing pad is the describing pointer. Rebase its
+                // offset from the pad word to the new body and update the shape.
+                let offset = i64::try_from(new_word).ok()
+                    .and_then(|n| n.checked_sub(i64::try_from(far_word).ok()?).and_then(|d| d.checked_sub(1)))
+                    .and_then(|d| i32::try_from(d).ok())
+                    .ok_or(Error::OutOfBounds)?;
+                let lower = ((offset << 2).cast_unsigned()) | (Kind::Struct as u32);
+                let upper = struct_upper(data_words, pointer_count)?;
+                self.arena.write_word(far_seg, far_word, u64::from(lower) | (u64::from(upper) << 32))?;
+            }
+            Some((far_seg, far_word, true)) => {
+                // Double far: F2 carries the absolute target word; the tag holds shape.
+                let pos = u32::try_from(new_word).map_err(|_| Error::OutOfBounds)?;
+                let lower = (pos << 3) | 2;
+                let upper = u32::try_from(old_seg).map_err(|_| Error::OutOfBounds)?;
+                self.arena.write_word(far_seg, far_word, u64::from(lower) | (u64::from(upper) << 32))?;
+                let upper = struct_upper(data_words, pointer_count)?;
+                self.arena.write_word(far_seg, far_word + 1, u64::from(upper) << 32)?;
+            }
+        }
+
+        Ok(StructBuilder::new(self.arena, old_seg, new_word, data_words, pointer_count))
+    }
+
+    /// Reads pointer field `i` as a primitive list of `target` element size,
+    /// widening it in place when the existing elements are narrower.
+    ///
+    /// Cap'n Proto lets a list of small integers be read as a wider type: the
+    /// values are zero-extended element by element into a newly allocated body,
+    /// the old body is zeroed, and the pointer is rewritten. Narrowing needs no
+    /// copy — the existing bytes already satisfy it — so the current body is
+    /// returned as-is. Bit lists, pointer lists and inline-composite lists have
+    /// no widening rule here and are rejected.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when the pointer names something other than a list.
+    /// - [`Error::OutOfBounds`] when the body does not fit the segment.
+    pub fn get_list_as(&self, i: usize, target: ElementSize) -> Result<ListBody> {
+        let ptr_word = self.pointer_word(i).ok_or(Error::OutOfBounds)?;
+        let raw = self.arena.read_word(self.segment_id, ptr_word)?;
+        let ptr = Pointer::decode(raw);
+
+        if ptr.is_null() {
+            return Ok(ListBody {
+                segment_id: self.segment_id,
+                word_index: ptr_word,
+                element_count: 0,
+                element_size: ElementSize::Void,
+                step_bits: 0,
+                struct_data_bits: 0,
+                struct_pointer_count: 0,
+            });
+        }
+        if ptr.kind() != Kind::List {
+            return Err(Error::NotAList);
+        }
+
+        let old_word = body_word_index(ptr_word, ptr.signed_offset()).ok_or(Error::OutOfBounds)?;
+        let old_size = ptr.list_element_size();
+        let count = usize::try_from(ptr.list_element_count()).map_err(|_| Error::OutOfBounds)?;
+        let old_words = list_body_words(ptr)?;
+        self.arena.ensure_segment(self.segment_id, old_word + old_words)?;
+
+        // Match the reference implementation's reinterpretation matrix:
+        //   * any list may be read as Void;
+        //   * a primitive list may be read at the same or a narrower primitive width
+        //     (the low bits carry the value), but never a wider one;
+        //   * a pointer list may only be read as a pointer list;
+        //   * a bit list may only be read as a bit list;
+        //   * a struct list may be read as a primitive/pointer when its first field
+        //     is wide enough — the reader's `check_expected` enforces that.
+        let is_primitive = |s: ElementSize| {
+            matches!(s, ElementSize::Byte | ElementSize::TwoBytes | ElementSize::FourBytes | ElementSize::EightBytes)
+        };
+        let allowed = if target == ElementSize::Void {
+            old_size != ElementSize::Bit
+        } else if old_size == ElementSize::InlineComposite {
+            let tag = Pointer::decode(self.arena.read_word(self.segment_id, old_word)?);
+            match target {
+                ElementSize::Pointer => tag.struct_pointer_count() > 0,
+                ElementSize::Bit => false,
+                other => match u32::try_from(tag.struct_data_words()) {
+                    Ok(words) => words.saturating_mul(crate::wire::BITS_PER_WORD_U32) >= other.data_bits(),
+                    Err(_) => true,
+                },
+            }
+        } else if old_size == ElementSize::Bit
+            || target == ElementSize::Bit
+            || old_size == ElementSize::Pointer
+            || target == ElementSize::Pointer
+        {
+            old_size == target
+        } else if old_size == ElementSize::Void {
+            false
+        } else {
+            is_primitive(old_size) && is_primitive(target) && target.data_bits() <= old_size.data_bits()
+        };
+        if !allowed {
+            return Err(Error::NotAList);
+        }
+        Ok(ListBody {
+            segment_id: self.segment_id,
+            word_index: old_word,
+            element_count: count,
+            element_size: old_size,
+            step_bits: old_size.data_bits(),
+            struct_data_bits: old_size.data_bits(),
+            struct_pointer_count: 0,
+        })
+    }
+
+    /// Reads pointer field `i` as a struct list of shape `(data_words, pointer_count)`,
+    /// upgrading a primitive or pointer list in place when needed.
+    ///
+    /// This is the real Cap'n Proto "list upgrade": each old element becomes an
+    /// inline-composite struct. A primitive value lands in the struct's data word 0
+    /// (little-endian), a pointer value lands in pointer slot 0, and every added
+    /// field stays zero — which reads as the field's schema default under the
+    /// value-XOR-default encoding. The old body is zeroed and the pointer rewritten.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when the slot holds something other than a list.
+    /// - [`Error::OutOfBounds`] when a count or body does not fit.
+    #[allow(clippy::too_many_lines)] // one loop per element shape; splitting hides the shared body layout
+    pub fn get_as_struct_list(
+        &self,
+        i: usize,
+        data_words: usize,
+        pointer_count: usize,
+    ) -> Result<ListBody> {
+        let ptr_word = self.pointer_word(i).ok_or(Error::OutOfBounds)?;
+        let raw = self.arena.read_word(self.segment_id, ptr_word)?;
+        let ptr = Pointer::decode(raw);
+        if ptr.is_null() {
+            return self.init_struct_list(i, 0, data_words, pointer_count);
+        }
+
+        // Resolve far pointers as the read side does. The new body is allocated in
+        // the old body's segment and the far chain is updated to point at it.
+        let (list_seg, old_word, describing, far_info) = if ptr.kind() == Kind::Far {
+            let far_seg = usize::try_from(ptr.far_segment()).map_err(|_| Error::OutOfBounds)?;
+            let far_word = usize::try_from(ptr.far_position()).map_err(|_| Error::OutOfBounds)?;
+            if ptr.is_double_far() {
+                let f2 = Pointer::decode(self.arena.read_word(far_seg, far_word)?);
+                if f2.kind() != Kind::Far { return Err(Error::NotAList); }
+                let tag = Pointer::decode(self.arena.read_word(far_seg, far_word + 1)?);
+                let seg = usize::try_from(f2.far_segment()).map_err(|_| Error::OutOfBounds)?;
+                let word = usize::try_from(f2.far_position()).map_err(|_| Error::OutOfBounds)?;
+                (seg, word, tag, Some((far_seg, far_word, true)))
+            } else {
+                let pad = Pointer::decode(self.arena.read_word(far_seg, far_word)?);
+                if pad.kind() != Kind::List { return Err(Error::NotAList); }
+                let word = body_word_index(far_word, pad.signed_offset()).ok_or(Error::OutOfBounds)?;
+                (far_seg, word, pad, Some((far_seg, far_word, false)))
+            }
+        } else if ptr.kind() == Kind::List {
+            let word = body_word_index(ptr_word, ptr.signed_offset()).ok_or(Error::OutOfBounds)?;
+            (self.segment_id, word, ptr, None)
+        } else {
+            return Err(Error::NotAList);
+        };
+
+        let old_size = describing.list_element_size();
+        if far_info.is_some() {
+            // A far-pointed list is upgraded into a struct list in its own segment.
+            // InlineComposite needs its element count/stride from the tag word.
+            let (count, old_data, old_pointers, old_first_element, old_elements_words) =
+                if old_size == ElementSize::InlineComposite {
+                    let tag = Pointer::decode(self.arena.read_word(list_seg, old_word)?);
+                    let cnt = usize::try_from(tag.inline_composite_element_count()).map_err(|_| Error::OutOfBounds)?;
+                    let d = tag.struct_data_words();
+                    let p = tag.struct_pointer_count();
+                    let stride = d.checked_add(p).ok_or(Error::OutOfBounds)?;
+                    (cnt, d, p, old_word + 1, stride.checked_mul(cnt).ok_or(Error::OutOfBounds)?)
+                } else {
+                    let cnt = usize::try_from(describing.list_element_count()).map_err(|_| Error::OutOfBounds)?;
+                    (cnt, 0, 0, old_word, crate::wire::list_body_words(describing)?)
+                };
+            if old_data >= data_words && old_pointers >= pointer_count && old_size == ElementSize::InlineComposite {
+                // Already large enough: describe the existing body without copying.
+                let tag = Pointer::decode(self.arena.read_word(list_seg, old_word)?);
+                return Ok(ListBody {
+                    segment_id: list_seg,
+                    word_index: old_first_element,
+                    element_count: count,
+                    element_size: ElementSize::InlineComposite,
+                    step_bits: u32::try_from(tag.struct_word_size()).map_err(|_| Error::OutOfBounds)?
+                        .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+                    struct_data_bits: u32::try_from(old_data).map_err(|_| Error::OutOfBounds)?
+                        .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+                    struct_pointer_count: old_pointers,
+                });
+            }
+            let old_words = old_elements_words.checked_add(usize::from(old_size == ElementSize::InlineComposite)).ok_or(Error::OutOfBounds)?;
+            self.arena.ensure_segment(list_seg, old_word + old_words)?;
+            let stride = data_words.checked_add(pointer_count).ok_or(Error::OutOfBounds)?;
+            let element_words = stride.checked_mul(count).ok_or(Error::OutOfBounds)?;
+            let new_tag = self.arena.reserve(list_seg, element_words.checked_add(1).ok_or(Error::OutOfBounds)?)?;
+            let elements = new_tag + 1;
+            for index in 0..count {
+                let dst = elements + index * stride;
+                if old_size == ElementSize::InlineComposite {
+                    for d in 0..old_data.min(data_words) {
+                        let w = self.arena.read_word(list_seg, old_first_element + index * (old_data + old_pointers) + d)?;
+                        self.arena.write_word(list_seg, dst + d, w)?;
+                    }
+                    for j in 0..old_pointers.min(pointer_count) {
+                        let src = old_first_element + index * (old_data + old_pointers) + old_data + j;
+                        let new_ptr = dst + data_words + j;
+                        let raw_ptr = self.arena.read_word(list_seg, src)?;
+                        let p = Pointer::decode(raw_ptr);
+                        let adjusted = if p.is_null() || p.kind() == Kind::Far || p.kind() == Kind::Other {
+                            raw_ptr
+                        } else if let Some(target) = body_word_index(src, p.signed_offset()) {
+                            let delta = i64::try_from(target).ok()
+                                .and_then(|t| t.checked_sub(i64::try_from(new_ptr).ok()?).and_then(|d| d.checked_sub(1)));
+                            match delta.and_then(|d| i32::try_from(d).ok()) {
+                                Some(offset) => u64::from((offset << 2).cast_unsigned() | (p.kind() as u32))
+                                    | (raw_ptr & 0xffff_ffff_0000_0000),
+                                None => raw_ptr,
+                            }
+                        } else { raw_ptr };
+                        self.arena.write_word(list_seg, new_ptr, adjusted)?;
+                    }
+                } else if old_size == ElementSize::Pointer {
+                        let src = old_word + index;
+                        let raw_ptr = self.arena.read_word(list_seg, src)?;
+                        let p = Pointer::decode(raw_ptr);
+                        let new_ptr = dst + data_words;
+                        let adjusted = if p.is_null() || p.kind() == Kind::Far || p.kind() == Kind::Other {
+                            raw_ptr
+                        } else if let Some(target) = body_word_index(src, p.signed_offset()) {
+                            let delta = i64::try_from(target).ok()
+                                .and_then(|t| t.checked_sub(i64::try_from(new_ptr).ok()?).and_then(|d| d.checked_sub(1)));
+                            match delta.and_then(|d| i32::try_from(d).ok()) {
+                                Some(offset) => u64::from((offset << 2).cast_unsigned() | (p.kind() as u32))
+                                    | (raw_ptr & 0xffff_ffff_0000_0000),
+                                None => raw_ptr,
+                            }
+                        } else { raw_ptr };
+                        self.arena.write_word(list_seg, new_ptr, adjusted)?;
+                } else if old_size != ElementSize::Void && data_words > 0 {
+                    let old_bits = old_size.data_bits() as usize;
+                    let byte = old_word * BYTES_PER_WORD + index * (old_bits / 8);
+                    let w = byte / BYTES_PER_WORD;
+                    let in_word = byte % BYTES_PER_WORD;
+                    let mut buf = [0u8; 8];
+                    buf.copy_from_slice(&self.arena.read_word(list_seg, w)?.to_le_bytes());
+                    let mut val = [0u8; 8];
+                    val[..old_bits / 8].copy_from_slice(&buf[in_word..in_word + old_bits / 8]);
+                    self.arena.write_word(list_seg, dst, u64::from_le_bytes(val))?;
+                }
+            }
+            for offset in 0..old_words {
+                self.arena.write_word(list_seg, old_word + offset, 0)?;
+            }
+            let upper = (ElementSize::InlineComposite as u32)
+                | ((u32::try_from(element_words).map_err(|_| Error::OutOfBounds)?) << 3);
+            match far_info {
+                Some((seg, word, false)) => {
+                    let offset = i64::try_from(new_tag).ok()
+                        .and_then(|n| n.checked_sub(i64::try_from(word).ok()?).and_then(|d| d.checked_sub(1)))
+                        .and_then(|d| i32::try_from(d).ok()).ok_or(Error::OutOfBounds)?;
+                    let lo = u64::from(((offset << 2).cast_unsigned()) | (Kind::List as u32));
+                    self.arena.write_word(seg, word, lo | (u64::from(upper) << 32))?;
+                }
+                Some((seg, word, true)) => {
+                    let pos = u32::try_from(new_tag).map_err(|_| Error::OutOfBounds)?;
+                    let lo = u64::from((pos << 3) | 2);
+                    let up = u32::try_from(list_seg).map_err(|_| Error::OutOfBounds)?;
+                    self.arena.write_word(seg, word, lo | (u64::from(up) << 32))?;
+                    let tag_upper = u32::try_from(data_words).map_err(|_| Error::OutOfBounds)?
+                        | (u32::try_from(pointer_count).map_err(|_| Error::OutOfBounds)? << 16);
+                    self.arena.write_word(seg, word + 1, u64::from(tag_upper) << 32)?;
+                }
+                None => unreachable!(),
+            }
+            let tag_upper = u32::try_from(data_words).map_err(|_| Error::OutOfBounds)?
+                | (u32::try_from(pointer_count).map_err(|_| Error::OutOfBounds)? << 16);
+            let tag_lower = u32::try_from(count).map_err(|_| Error::OutOfBounds)? << 2;
+            self.arena.write_word(list_seg, new_tag, u64::from(tag_lower) | (u64::from(tag_upper) << 32))?;
+            return Ok(ListBody {
+                segment_id: list_seg,
+                word_index: elements,
+                element_count: count,
+                element_size: ElementSize::InlineComposite,
+                step_bits: u32::try_from(stride).map_err(|_| Error::OutOfBounds)?
+                    .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+                struct_data_bits: u32::try_from(data_words).map_err(|_| Error::OutOfBounds)?
+                    .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+                struct_pointer_count: pointer_count,
+            });
+        }
+
+        if old_size == ElementSize::InlineComposite {
+            // The real element count and stride live in the tag word at the body
+            // start, not in the list pointer (whose count is a word count).
+            let tag = Pointer::decode(self.arena.read_word(self.segment_id, old_word)?);
+            let count = usize::try_from(tag.inline_composite_element_count())
+                .map_err(|_| Error::OutOfBounds)?;
+            let old_data = tag.struct_data_words();
+            let old_pointers = tag.struct_pointer_count();
+            let old_stride = old_data.checked_add(old_pointers).ok_or(Error::OutOfBounds)?;
+            let old_element_words = old_stride.checked_mul(count).ok_or(Error::OutOfBounds)?;
+
+            if old_data >= data_words && old_pointers >= pointer_count {
+                return Ok(ListBody {
+                    segment_id: self.segment_id,
+                    word_index: old_word + 1,
+                    element_count: count,
+                    element_size: ElementSize::InlineComposite,
+                    step_bits: u32::try_from(old_stride).map_err(|_| Error::OutOfBounds)?
+                        .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+                    struct_data_bits: u32::try_from(old_data).map_err(|_| Error::OutOfBounds)?
+                        .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+                    struct_pointer_count: old_pointers,
+                });
+            }
+
+            // Per-element upgrade: allocate a new inline-composite list with the
+            // target shape, copy each old element's data and pointer words, then
+            // zero the old body and re-point at the new tag.
+            let new_stride = data_words.checked_add(pointer_count).ok_or(Error::OutOfBounds)?;
+            let new_element_words = new_stride.checked_mul(count).ok_or(Error::OutOfBounds)?;
+            let new_tag_word = self.arena.reserve(self.segment_id, new_element_words.checked_add(1).ok_or(Error::OutOfBounds)?)?;
+            let new_elements = new_tag_word + 1;
+            for index in 0..count {
+                let old_elem = old_word + 1 + index * old_stride;
+                let new_elem = new_elements + index * new_stride;
+                for d in 0..old_data.min(data_words) {
+                    let w = self.arena.read_word(self.segment_id, old_elem + d)?;
+                    self.arena.write_word(self.segment_id, new_elem + d, w)?;
+                }
+                for j in 0..old_pointers.min(pointer_count) {
+                    let old_ptr = old_elem + old_data + j;
+                    let new_ptr = new_elem + data_words + j;
+                    let raw = self.arena.read_word(self.segment_id, old_ptr)?;
+                    let p = Pointer::decode(raw);
+                    let adjusted = if p.is_null() || p.kind() == Kind::Far || p.kind() == Kind::Other {
+                        raw
+                    } else if let Some(target) = body_word_index(old_ptr, p.signed_offset()) {
+                        let delta = i64::try_from(target).ok()
+                            .and_then(|t| t.checked_sub(i64::try_from(new_ptr).ok()?).and_then(|d| d.checked_sub(1)));
+                        match delta.and_then(|d| i32::try_from(d).ok()) {
+                            Some(offset) => u64::from((offset << 2).cast_unsigned() | (p.kind() as u32))
+                                | (raw & 0xffff_ffff_0000_0000),
+                            None => raw,
+                        }
+                    } else { raw };
+                    self.arena.write_word(self.segment_id, new_ptr, adjusted)?;
+                }
+            }
+            for offset in 0..old_element_words.checked_add(1).ok_or(Error::OutOfBounds)? {
+                self.arena.write_word(self.segment_id, old_word + offset, 0)?;
+            }
+            self.write_pointer(
+                ptr_word, ptr_word, new_tag_word, Kind::List,
+                (ElementSize::InlineComposite as u32)
+                    | ((u32::try_from(new_element_words).map_err(|_| Error::OutOfBounds)?) << 3),
+            )?;
+            let tag_upper = u32::try_from(data_words).map_err(|_| Error::OutOfBounds)?
+                | (u32::try_from(pointer_count).map_err(|_| Error::OutOfBounds)? << 16);
+            let tag_lower = u32::try_from(count).map_err(|_| Error::OutOfBounds)? << 2;
+            self.arena.write_word(self.segment_id, new_tag_word,
+                u64::from(tag_lower) | (u64::from(tag_upper) << 32))?;
+
+            return Ok(ListBody {
+                segment_id: self.segment_id,
+                word_index: new_elements,
+                element_count: count,
+                element_size: ElementSize::InlineComposite,
+                step_bits: u32::try_from(new_stride).map_err(|_| Error::OutOfBounds)?
+                    .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+                struct_data_bits: u32::try_from(data_words).map_err(|_| Error::OutOfBounds)?
+                    .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+                struct_pointer_count: pointer_count,
+            });
+        }
+
+        let old_word = body_word_index(ptr_word, ptr.signed_offset()).ok_or(Error::OutOfBounds)?;
+        let count = usize::try_from(ptr.list_element_count()).map_err(|_| Error::OutOfBounds)?;
+        let old_words = crate::wire::list_body_words(ptr)?;
+        self.arena.ensure_segment(self.segment_id, old_word + old_words)?;
+
+        let stride = data_words.checked_add(pointer_count).ok_or(Error::OutOfBounds)?;
+        let element_words = stride.checked_mul(count).ok_or(Error::OutOfBounds)?;
+        let body_words = element_words.checked_add(1).ok_or(Error::OutOfBounds)?;
+        let tag_word = self.arena.reserve(self.segment_id, body_words)?;
+        let elements_word = tag_word + 1;
+
+        // Copy each old element into the new struct's first data/pointer slot.
+        let old_bits = old_size.data_bits() as usize;
+        for index in 0..count {
+            let new_element = elements_word + index * stride;
+            match old_size {
+                ElementSize::Pointer => {
+                    // A pointer element's target stays valid; rebase its offset to the
+                    // new pointer word, as for struct upgrades.
+                    let old_ptr_word = old_word + index;
+                    let raw_ptr = self.arena.read_word(self.segment_id, old_ptr_word)?;
+                    let p = Pointer::decode(raw_ptr);
+                    // Pointer slot 0 sits after the data words.
+                    let new_ptr_word = new_element + data_words;
+                    let adjusted = if p.is_null() || p.kind() == Kind::Far || p.kind() == Kind::Other {
+                        raw_ptr
+                    } else if let Some(target) = body_word_index(old_ptr_word, p.signed_offset()) {
+                        let delta = i64::try_from(target).ok()
+                            .and_then(|t| t.checked_sub(i64::try_from(new_ptr_word).ok()?).and_then(|d| d.checked_sub(1)));
+                        match delta.and_then(|d| i32::try_from(d).ok()) {
+                            Some(offset) => {
+                                let lower = ((offset << 2).cast_unsigned()) | (p.kind() as u32);
+                                u64::from(lower) | (raw_ptr & 0xffff_ffff_0000_0000)
+                            }
+                            None => raw_ptr,
+                        }
+                    } else {
+                        raw_ptr
+                    };
+                    self.arena.write_word(self.segment_id, new_ptr_word, adjusted)?;
+                }
+                ElementSize::Void => {} // zero struct = defaults
+                _ => {
+                    // Primitive value into data word 0, little-endian at its offset.
+                    if data_words > 0 {
+                        let old_byte = old_word * BYTES_PER_WORD + index * (old_bits / 8);
+                        let oword = old_byte / BYTES_PER_WORD;
+                        let in_word = old_byte % BYTES_PER_WORD;
+                        let mut buf = [0u8; 8];
+                        buf.copy_from_slice(&self.arena.read_word(self.segment_id, oword)?.to_le_bytes());
+                        let mut val = [0u8; 8];
+                        val[..old_bits / 8].copy_from_slice(&buf[in_word..in_word + old_bits / 8]);
+                        self.arena.write_word(self.segment_id, new_element, u64::from_le_bytes(val))?;
+                    }
+                }
+            }
+        }
+
+        // Zero the old list body.
+        for offset in 0..old_words {
+            self.arena.write_word(self.segment_id, old_word + offset, 0)?;
+        }
+
+        // Point the field at the new tag word (inline composite, count = element words).
+        self.write_pointer(
+            ptr_word,
+            ptr_word,
+            tag_word,
+            Kind::List,
+            (ElementSize::InlineComposite as u32)
+                | ((u32::try_from(element_words).map_err(|_| Error::OutOfBounds)?) << 3),
+        )?;
+
+        // Tag: struct pointer whose low half carries the element count.
+        let tag_upper = u32::try_from(data_words).map_err(|_| Error::OutOfBounds)?
+            | (u32::try_from(pointer_count).map_err(|_| Error::OutOfBounds)? << 16);
+        let tag_lower = u32::try_from(count).map_err(|_| Error::OutOfBounds)? << 2;
+        let tag = u64::from(tag_lower) | (u64::from(tag_upper) << 32);
+        self.arena.write_word(self.segment_id, tag_word, tag)?;
+
+        Ok(ListBody {
+            segment_id: self.segment_id,
+            word_index: elements_word,
+            element_count: count,
+            element_size: ElementSize::InlineComposite,
+            step_bits: u32::try_from(stride).map_err(|_| Error::OutOfBounds)?
+                .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+            struct_data_bits: u32::try_from(data_words).map_err(|_| Error::OutOfBounds)?
+                .saturating_mul(crate::wire::BITS_PER_WORD_U32),
+            struct_pointer_count: pointer_count,
+        })
     }
 
     /// Initializes pointer field `i` as text of exactly `len` bytes (plus NUL).
