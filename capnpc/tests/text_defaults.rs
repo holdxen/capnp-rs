@@ -71,13 +71,13 @@ fn text_and_data_defaults_are_read_as_bytes() {
     );
 }
 
-/// A default this generator cannot express is reported as such, not silently zeroed.
+/// A `List` default is carried as an object, not flattened to a scalar.
 ///
-/// A `List` default needs the element values carried into generated code. Writing an
-/// empty list would contradict the schema while looking like a successful generation,
-/// so the reader marks it and the emitter refuses.
+/// The bytes are the default's own single-segment message; the root pointer is the list
+/// itself (the wrapper `copy_object_as_root` adds for a list is removed), so a generated
+/// accessor can hand the list out without copying it into the message being read.
 #[test]
-fn a_list_default_is_reported_as_unrepresentable() {
+fn a_list_default_is_carried_as_an_object() {
     if !capnpc::command::capnp_available() {
         eprintln!("skipping: the `capnp` executable is not available");
         return;
@@ -113,9 +113,11 @@ struct L {
         .iter()
         .find(|f| f.name == "items")
         .expect("the field is present");
-    assert_eq!(
-        items.default,
-        Default::Unsupported,
-        "a list default is outside what this generator encodes"
-    );
+    let Default::Object(bytes) = &items.default else {
+        panic!("a list default should be an object, got {:?}", items.default);
+    };
+    assert!(!bytes.is_empty(), "the list default has a message");
+    let root = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+    assert_eq!(root & 3, 1, "the root pointer is a list: {bytes:?}");
+    assert_eq!((root >> 32) >> 3, 3, "the list has three elements");
 }

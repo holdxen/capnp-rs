@@ -20,16 +20,34 @@ use super::struct_reader::StructReader;
 /// The segment table a [`Reader`] uses.
 ///
 /// The two shapes exist because the reader must stay heap-free when the caller cannot
-/// allocate, while the common case should parse the table itself. Choosing by `cfg`
-/// rather than by a type parameter keeps `Reader<'a>` non-generic: a `S` parameter
-/// would have to appear on every handle, list view and generated reader, which is the
-/// cost that made the earlier attempt expensive.
-#[cfg(feature = "alloc")]
-type SegmentTable<'a> = alloc::vec::Vec<&'a [u8]>;
+/// allocate, while the common case should parse the table itself. Choosing a variant
+/// rather than a type parameter keeps `Reader<'a>` non-generic: a `S` parameter would
+/// have to appear on every handle, list view and generated reader, which is the cost
+/// that made the earlier attempt expensive.
+///
+/// [`Self::Borrowed`] is what makes a *constant* reader possible: a generated pointer
+/// default embeds its message as `static` bytes, so its reader has to be built by a
+/// `const fn` — and a `Vec` cannot be. Both variants dereference to the same slice, so
+/// the rest of this file is written against one shape.
+enum SegmentTable<'a> {
+    /// A table parsed by [`Reader::new`], owned by this reader.
+    #[cfg(feature = "alloc")]
+    Owned(alloc::vec::Vec<&'a [u8]>),
+    /// A table the caller already sliced, or the single `static` segment of a default.
+    Borrowed(&'a [&'a [u8]]),
+}
 
-/// The segment table a [`Reader`] uses: a caller-provided slice when there is no heap.
-#[cfg(not(feature = "alloc"))]
-type SegmentTable<'a> = &'a [&'a [u8]];
+impl<'a> core::ops::Deref for SegmentTable<'a> {
+    type Target = [&'a [u8]];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            #[cfg(feature = "alloc")]
+            Self::Owned(segments) => segments,
+            Self::Borrowed(segments) => segments,
+        }
+    }
+}
 
 /// A parsed message: borrowed segment bytes plus the segment table.
 ///
@@ -143,7 +161,7 @@ impl<'a> Reader<'a> {
         }
 
         Ok(Self {
-            segments,
+            segments: SegmentTable::Owned(segments),
             table_bytes,
             root_location: Some((0, 0)),
         })
@@ -181,11 +199,14 @@ impl<'a> Reader<'a> {
     /// builds a `Vec`, which a caller without an allocator cannot do. Such a caller
     /// slices the segments itself — the table encoding is published — and hands them
     /// over.
-    #[cfg(not(feature = "alloc"))]
+    ///
+    /// It is also the constructor for `static` data: a `const fn` can build it, which
+    /// is what a generated pointer default needs (its message is a `static` byte array).
+    /// Such a reader is built from the segment bodies alone, with `table_bytes` zero.
     #[must_use]
-    pub fn from_segments(segments: &'a [&'a [u8]], table_bytes: usize) -> Self {
+    pub const fn from_segments(segments: &'a [&'a [u8]], table_bytes: usize) -> Self {
         Self {
-            segments,
+            segments: SegmentTable::Borrowed(segments),
             table_bytes,
             root_location: Some((0, 0)),
         }
@@ -286,6 +307,18 @@ impl<'a> Reader<'a> {
     pub fn root_any_pointer(&self) -> crate::any::AnyPointer<'_, 'a> {
         crate::any::AnyPointer::new(self, self.root_location)
     }
+
+    /// The root as an untyped list.
+    ///
+    /// Used by a generated accessor whose field declares a pointer default: the default
+    /// object's message is `static`, and the accessor needs the same `ListBody` a
+    /// written field would have produced, together with the message the body lives in.
+    ///
+    /// # Errors
+    /// [`Error::NotAList`] when the root is a struct, plus resolution and limit errors.
+    pub fn root_list(&self, budget: &mut Budget) -> Result<crate::any::AnyList<'_, 'a>> {
+        self.root_any_pointer().as_list(budget)
+    }
 }
 
 #[cfg(test)]
@@ -368,6 +401,27 @@ mod tests {
             Err(Error::BadSegment(u32::MAX)),
             "an unrepresentable id reports the saturation"
         );
+    }
+
+    /// A `static` reader is what a generated pointer default is made of: the object's
+    /// message is a `const` segment, and the reader built from it must resolve without
+    /// allocating. This pins both halves — that a `const fn` constructor composes in a
+    /// `static` initializer, and that the root pointer is followed as usual.
+    #[test]
+    fn a_static_reader_over_a_const_segment_resolves_its_root() {
+        // Word 0: struct pointer, offset 0, one data word, no pointers.
+        // Word 1: the data word, 42.
+        const SEGMENT: [u8; 16] = [
+            0, 0, 0, 0, 1, 0, 0, 0, // pointer word: upper half = data_words 1
+            42, 0, 0, 0, 0, 0, 0, 0, // the data word
+        ];
+        const SEGMENTS: [&[u8]; 1] = [&SEGMENT];
+        static READER: Reader<'static> = Reader::from_segments(&SEGMENTS, 0);
+
+        let mut budget = Budget::new(usize::MAX);
+        let root = READER.root(&mut budget).unwrap();
+        assert_eq!(root.get_u64(0), 42);
+        assert_eq!(READER.segment_count(), 1);
     }
 
     #[test]

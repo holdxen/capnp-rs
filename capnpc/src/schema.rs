@@ -354,8 +354,15 @@ pub enum Default {
     Text(Vec<u8>),
     /// A data default, carried as raw bytes.
     Data(Vec<u8>),
-    /// A default this crate does not encode yet: a non-empty list, struct, enum or
-    /// interface. Writing zero for one of those would contradict the schema.
+    /// A struct, list or `AnyPointer` default: the default object itself, as the
+    /// bytes of a single-segment message with its root pointer at word 0.
+    ///
+    /// The generator embeds these bytes in the output and builds a `static` reader over
+    /// them, so the accessor can hand out the object without copying it into the
+    /// message being read.
+    Object(Vec<u8>),
+    /// A default this crate does not encode: an interface. A capability cannot be
+    /// written as a schema literal, so this is what a malformed or future schema gets.
     Unsupported,
 }
 
@@ -766,11 +773,118 @@ fn read_default(
         // these bytes can express, and writing zero would contradict the schema.
         12 => Default::Text(value.get_text(0, budget)?.to_vec()),
         13 => Default::Data(value.get_data(0, budget)?.to_vec()),
+        // A pointer default carries the object itself in pointer slot 0. It is copied
+        // into a fresh single-segment message so the generator can embed the bytes: the
+        // source is the request, whose lifetime the generated code cannot borrow.
+        //
+        // A list is copied inside a one-slot root struct (the payload shape
+        // `copy_object_as_root` produces), so its wrapper is removed here to make the
+        // list itself the root. A struct is already its own root.
+        14 => object_default(read_default_object(&value, budget, true)?),
+        16 => object_default(read_default_object(&value, budget, false)?),
+        // `anyPointer` has no literal syntax, so a default here cannot be non-null; a
+        // null one is handled by the missing-default check below.
         // `Value.enum` is a u16 in the same data slot as every other scalar default;
         // the ordinal is the enumerant's position, which is what the wire carries.
         15 => Default::Enum(value.get_u16(1)),
         _ => Default::Unsupported,
     })
+}
+
+/// A non-empty default object, or `Zero` when the object was null.
+///
+/// An explicitly empty struct or list stores a null pointer, and a null pointer already
+/// reads as the empty value — so there is nothing to embed and no difference to model.
+fn object_default(bytes: Vec<u8>) -> Default {
+    if bytes.is_empty() {
+        Default::Zero
+    } else {
+        Default::Object(bytes)
+    }
+}
+
+/// Copies a pointer default into a standalone message and returns its segment-0 words.
+///
+/// A null pointer is an empty result: the field has no object to return, which is the
+/// same as no default.
+///
+/// # Errors
+/// Propagates copy and allocation errors, and refuses a default that spans segments —
+/// the generated reader addresses one `static` segment only.
+fn read_default_object(
+    value: &capnp::message::StructReader<'_, '_>,
+    budget: &mut Budget,
+    unwrap_list: bool,
+) -> Result<Vec<u8>> {
+    let any = value.any_pointer(0)?;
+    let Some((segment_id, word_index)) = any.words() else {
+        return Ok(Vec::new());
+    };
+    let builder = capnp::message::Builder::new_default();
+    capnp::message::copy::copy_object_as_root(
+        &builder,
+        value.message(),
+        segment_id,
+        word_index,
+        budget,
+    )?;
+    let bytes = builder.to_bytes()?;
+    let count = bytes
+        .get(0..4)
+        .and_then(|raw| <[u8; 4]>::try_from(raw).ok())
+        .ok_or(Error::Truncated)?;
+    if u32::from_le_bytes(count) != 0 {
+        return Err(Error::BuildFailed(
+            "a default value spans more than one segment",
+        ));
+    }
+    // One segment: the table is the single count/size word.
+    let mut segment = bytes.get(8..).ok_or(Error::Truncated)?.to_vec();
+    if unwrap_list {
+        promote_wrapped_list_root(&mut segment)?;
+    }
+    Ok(segment)
+}
+
+/// Turns `struct { list }` into `list` as the message root.
+///
+/// [`capnp::message::copy::copy_object_as_root`] describes a root list by putting it in
+/// the single pointer slot of an otherwise empty root struct — a payload's root is always
+/// a struct. A schema default needs the list itself at the root, so the root pointer is
+/// rewritten to address the list body that already follows it.
+fn promote_wrapped_list_root(segment: &mut [u8]) -> Result<()> {
+    let word0 = u64::from_le_bytes(
+        segment
+            .get(0..8)
+            .and_then(|raw| <[u8; 8]>::try_from(raw).ok())
+            .ok_or(Error::Truncated)?,
+    );
+    let word1 = u64::from_le_bytes(
+        segment
+            .get(8..16)
+            .and_then(|raw| <[u8; 8]>::try_from(raw).ok())
+            .ok_or(Error::Truncated)?,
+    );
+    // The wrapper is a struct pointer at offset 0 holding no data words.
+    if word0 & 3 != 0 || (word0 >> 32) & 0xffff != 0 {
+        return Err(Error::BuildFailed("a list default was not wrapped as expected"));
+    }
+    if word1 & 3 != 1 {
+        return Err(Error::BuildFailed("a list default's object is not a list"));
+    }
+    // The pointer moves from word 1 to word 0, so its offset grows by one; the target
+    // word is unchanged.
+    let lower = u32::try_from(word1 & 0xffff_ffff)
+        .map_err(|_| Error::BuildFailed("a list default's pointer word is malformed"))?;
+    let offset = i32::from_le_bytes(lower.to_le_bytes()) >> 2;
+    let offset = offset
+        .checked_add(1)
+        .ok_or(Error::BuildFailed("a list default's offset overflows"))?;
+    let lower = (offset << 2).cast_unsigned() | 1;
+    let upper = (word1 >> 32) as u32;
+    let root = u64::from(lower) | (u64::from(upper) << 32);
+    segment[0..8].copy_from_slice(&root.to_le_bytes());
+    Ok(())
 }
 
 /// Reads a `Value` union as a constant.

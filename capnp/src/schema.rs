@@ -142,10 +142,11 @@ impl Type {
 /// (`get_u16_masked`, `set_u16_masked`, ...) take the mask as an integer. The bits are
 /// therefore kept as a `u64` and narrowed at the call site.
 ///
-/// Only data fields have one. A pointer field's default is an object in another message
-/// — text and data literals are handled separately by the generated accessors, and a
-/// struct or list default is not expressible here at all.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A data field's default travels as bits, so it needs no message. A pointer field's
+/// default *is* an object in another message: text and data literals ride as bytes, and
+/// a struct or list default rides as a reader over the object's `static` segment (see
+/// [`Self::Pointer`]).
+#[derive(Clone, Copy, Debug)]
 pub enum FieldDefault {
     /// No declared default, or a default whose bits are all zero: no mask is needed.
     Zero,
@@ -153,12 +154,33 @@ pub enum FieldDefault {
     Bits(u64),
     /// A text or data default, as the bytes the schema declared.
     ///
-    /// A pointer field's default is an object in another message, so it cannot ride in
-    /// the schema table as a pointer — the table is `'static` data, not a message. The
-    /// bytes are therefore embedded directly, which is what the generated accessors do
-    /// with a byte literal.
+    /// The bytes are embedded directly, which is what the generated accessors do with a
+    /// byte literal.
     Bytes(&'static [u8]),
+    /// A struct, list or `AnyPointer` default: the object, read from the message the
+    /// generator emitted as `static` bytes.
+    ///
+    /// The reader owns nothing; it borrows one `static` segment, so the same value can
+    /// be handed out by a generated accessor and by a dynamic read without allocating.
+    Pointer(&'static Reader<'static>),
 }
+
+/// Equality for the defaults a test or a caller can compare. A pointer default is
+/// compared by identity: the reader it names is a `static`, so two equal defaults are
+/// the same object, and structural comparison would have to walk the message.
+impl PartialEq for FieldDefault {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Zero, Self::Zero) => true,
+            (Self::Bits(left), Self::Bits(right)) => left == right,
+            (Self::Bytes(left), Self::Bytes(right)) => left == right,
+            (Self::Pointer(left), Self::Pointer(right)) => core::ptr::eq(*left, *right),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for FieldDefault {}
 
 impl FieldDefault {
     /// The bits, or `0` when there is no data default.
@@ -168,7 +190,7 @@ impl FieldDefault {
     #[must_use]
     pub const fn bits(self) -> u64 {
         match self {
-            Self::Zero | Self::Bytes(_) => 0,
+            Self::Zero | Self::Bytes(_) | Self::Pointer(_) => 0,
             Self::Bits(bits) => bits,
         }
     }
@@ -176,7 +198,7 @@ impl FieldDefault {
     /// Whether the default contributes no mask.
     #[must_use]
     pub const fn is_zero(self) -> bool {
-        matches!(self, Self::Zero | Self::Bytes(_))
+        matches!(self, Self::Zero | Self::Bytes(_) | Self::Pointer(_))
     }
 
     /// The default text or data bytes, for a pointer field that declares one.
@@ -184,6 +206,15 @@ impl FieldDefault {
     pub const fn bytes(self) -> Option<&'static [u8]> {
         match self {
             Self::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    /// The default object's reader, for a pointer field that declares one.
+    #[must_use]
+    pub const fn pointer(self) -> Option<&'static Reader<'static>> {
+        match self {
+            Self::Pointer(reader) => Some(reader),
             _ => None,
         }
     }
@@ -634,6 +665,7 @@ impl<'a> DynamicStruct<'a> {
     /// # Errors
     /// - [`Error::BuildFailed`] when `field` is a union member that is not selected.
     /// - [`Error::OutOfBounds`] when a data slot or pointer slot is missing.
+    #[allow(clippy::too_many_lines)] // one arm per field type; splitting hides the parallel structure
     pub fn get_field(&self, field: &'static Field) -> Result<Value<'a>> {
         if let Some(expected) = field.discriminant {
             let actual = self.which()?;
@@ -651,7 +683,14 @@ impl<'a> DynamicStruct<'a> {
         match field.ty {
             Type::Void => Ok(Value::Void),
             Type::Interface => Ok(Value::Capability(self.reader.get_capability(offset)?)),
-            Type::AnyPointer => Ok(Value::AnyPointer(self.reader.any_pointer(offset)?)),
+            Type::AnyPointer => {
+                if !self.reader.is_pointer_non_null(offset) {
+                    if let Some(default) = bits.pointer() {
+                        return Ok(Value::AnyPointer(default.root_any_pointer()));
+                    }
+                }
+                Ok(Value::AnyPointer(self.reader.any_pointer(offset)?))
+            }
             Type::Bool => {
                 let default = matches!(bits, FieldDefault::Bits(b) if b != 0);
                 Ok(Value::Bool(
@@ -718,6 +757,15 @@ impl<'a> DynamicStruct<'a> {
                 Ok(Value::Data(self.reader.get_data(offset, &mut budget)?))
             }
             Type::Struct(schema) => {
+                // An absent pointer is the declared default: read the object out of its
+                // `static` message instead of reporting an empty struct.
+                if !self.reader.is_pointer_non_null(offset) {
+                    if let Some(default) = bits.pointer() {
+                        let mut budget = Budget::new(usize::MAX);
+                        let inner = default.root(&mut budget)?;
+                        return Ok(Value::Struct(DynamicStruct::new(inner, schema)));
+                    }
+                }
                 let mut budget = Budget::new(usize::MAX);
                 let inner = self.reader.get_struct(offset, &mut budget)?;
                 Ok(Value::Struct(DynamicStruct::new(inner, schema)))
@@ -729,6 +777,18 @@ impl<'a> DynamicStruct<'a> {
             }
             Type::List(element) => {
                 let mut budget = Budget::new(usize::MAX);
+                // A default list lives in its own message, so both the body and the
+                // message handed to `ListValue` come from the default.
+                if !self.reader.is_pointer_non_null(offset) {
+                    if let Some(default) = bits.pointer() {
+                        let list = default.root_list(&mut budget)?;
+                        return Ok(Value::List(ListValue {
+                            list: list.list_body(),
+                            msg: list.message(),
+                            element,
+                        }));
+                    }
+                }
                 let list = self.reader.get_primitive_list(offset, &mut budget)?;
                 Ok(Value::List(ListValue {
                     list,

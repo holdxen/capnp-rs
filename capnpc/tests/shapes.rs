@@ -306,9 +306,9 @@ mod tests {
         );
 
         let counts = shapes.get_counts(&mut budget).unwrap();
-        assert_eq!(counts.element_count, 3, "three counts");
+        assert_eq!(counts.len(), 3, "three counts");
         for (index, want) in [7u32, 8, 9].into_iter().enumerate() {
-            let got = ::capnp::wire::list::element_bytes(counts, index, &reader).unwrap();
+            let got = counts.element_bytes(index).unwrap();
             assert_eq!(
                 u32::from_le_bytes(got.try_into().expect("4 bytes")),
                 want,
@@ -639,8 +639,9 @@ mod tests {
         let choice = shapes.get_list_choice();
         assert_eq!(choice.which(), Some(ListChoiceWhich::ListCounts));
         let counts = choice.get_list_counts(&mut budget).unwrap();
-        assert_eq!(counts.element_count, 2);
-        let primitive = ::capnp::wire::PrimitiveListReader::<u32>::new(counts, &reader).unwrap();
+        assert_eq!(counts.len(), 2);
+        let primitive =
+            ::capnp::wire::PrimitiveListReader::<u32>::new(counts.body(), &reader).unwrap();
         assert_eq!(primitive.get(0), 1u32);
         assert_eq!(primitive.get(1), 2u32);
     }

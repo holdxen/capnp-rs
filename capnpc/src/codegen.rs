@@ -1232,6 +1232,52 @@ fn schema_static_name(name: &str) -> String {
 ///
 /// ## The one shape that cannot be a pointer
 ///
+/// The name of the `static` reader emitted for a field's pointer default.
+///
+/// The offset is part of the name so two fields that differ only in case cannot collide,
+/// which the schema language permits even though the style guide does not.
+fn default_reader_name(field: &Field) -> String {
+    format!(
+        "DEFAULT_{}_{}",
+        to_snake_case(&field.name).to_uppercase(),
+        field.offset
+    )
+}
+
+/// Emits the `static` segment and reader holding one pointer default.
+///
+/// The bytes are the default object's own message (segment 0, root pointer at word 0).
+/// Keeping them as a `const` byte array and building the reader with a `const fn` is
+/// what lets an accessor return the object without allocating or copying it into the
+/// message being read.
+fn write_default_reader(out: &mut String, name: &str, bytes: &[u8]) {
+    let _ = writeln!(
+        out,
+        "    /// The declared default for a pointer field, as one static message segment."
+    );
+    let _ = writeln!(out, "    const {name}_BYTES: [u8; {}] = [", bytes.len());
+    for chunk in bytes.chunks(16) {
+        let _ = write!(out, "        ");
+        for byte in chunk {
+            let _ = write!(out, "{byte}, ");
+        }
+        let _ = writeln!(out);
+    }
+    let _ = writeln!(out, "    ];");
+    let _ = writeln!(
+        out,
+        "    static {name}_SEGMENTS: [&[u8]; 1] = [&{name}_BYTES];"
+    );
+    let _ = writeln!(
+        out,
+        "    static {name}: ::capnp::message::Reader<'static> ="
+    );
+    let _ = writeln!(
+        out,
+        "        ::capnp::message::Reader::from_segments(&{name}_SEGMENTS, 0);"
+    );
+}
+
 /// A group shares its parent's storage, so its field is `Type::Group` rather than
 /// `Type::Struct`: dynamic access reuses the parent handle instead of following a
 /// pointer that was never written.
@@ -1264,6 +1310,15 @@ fn write_schema_table(out: &mut String, node: &Node, path: &[String], modules: &
     let _ = writeln!(out, "        fields: &{name}_FIELDS,");
     let _ = writeln!(out, "    }};\n");
 
+    // A pointer default's object has to exist before the table that points at it.
+    for field in sorted_fields(node) {
+        if let crate::schema::Default::Object(bytes) = &field.default {
+            if !bytes.is_empty() {
+                write_default_reader(out, &default_reader_name(field), bytes);
+            }
+        }
+    }
+
     let _ = writeln!(
         out,
         "    static {name}_FIELDS: &[::capnp::schema::Field] = &["
@@ -1286,9 +1341,16 @@ fn write_schema_table(out: &mut String, node: &Node, path: &[String], modules: &
         let _ = writeln!(out, "            discriminant: {discriminant},");
         // The default is data, not code: a dynamic reader applies it at run time with
         // the same `value XOR default` rule the generated accessors bake into their
-        // bodies. Pointer defaults (text, data) are not representable here and report
-        // `Zero`; the generated accessor handles them with a literal.
-        let default = default_expr(&field.default);
+        // bodies. A text or data default rides as its bytes; a struct or list default
+        // names the `static` reader emitted above, so dynamic and generated reads share
+        // one copy of the object.
+        let default = match &field.default {
+            crate::schema::Default::Object(bytes) if !bytes.is_empty() => format!(
+                "::capnp::schema::FieldDefault::Pointer(&{})",
+                default_reader_name(field)
+            ),
+            other => default_expr(other),
+        };
         let _ = writeln!(out, "            default: {default},");
         let _ = writeln!(out, "        }},");
     }
@@ -2187,6 +2249,7 @@ fn write_union_support(out: &mut String, node: &Node) {
 /// | a list            | `wire::ListList`                   |
 /// | an enum           | `wire::EnumList`                   |
 /// | other primitives  | `wire::ListBody` + `PrimitiveListReader` |
+#[allow(clippy::too_many_lines)] // one arm per element type, kept parallel to `write_accessors`
 fn write_list_accessor(
     out: &mut String,
     name: &str,
@@ -2194,6 +2257,7 @@ fn write_list_accessor(
     element: &Type,
     modules: &[(u64, String)],
     self_path: &[String],
+    default: Option<&str>,
 ) {
     let method = escape_keyword(&format!("get_{name}"));
     match element {
@@ -2203,6 +2267,7 @@ fn write_list_accessor(
             offset,
             "get_text_list",
             "::capnp::wire::TextList",
+            default,
         ),
         Type::Data => typed_list(
             out,
@@ -2210,6 +2275,7 @@ fn write_list_accessor(
             offset,
             "get_data_list",
             "::capnp::wire::DataList",
+            default,
         ),
         Type::List(_) => typed_list(
             out,
@@ -2217,6 +2283,7 @@ fn write_list_accessor(
             offset,
             "get_list_list",
             "::capnp::wire::ListList",
+            default,
         ),
         Type::Struct(id) => {
             // A struct element gets a typed list view backed by the module generated
@@ -2237,6 +2304,26 @@ fn write_list_accessor(
                             "        pub fn {method}(self, budget: &mut ::capnp::message::Budget) \
                          -> ::capnp::error::Result<{list_path}::Reader<'a>> {{"
                         );
+                        if let Some(default) = default {
+                            let _ = writeln!(
+                                out,
+                                "            if !self.reader.is_pointer_non_null({offset}) {{"
+                            );
+                            let _ = writeln!(
+                                out,
+                                "                let list = {default}.root_list(budget)?;"
+                            );
+                            let _ = writeln!(
+                                out,
+                                "                let inner = ::capnp::wire::StructList::new(\
+                             list.list_body(), list.message())?;"
+                            );
+                            let _ = writeln!(
+                                out,
+                                "                return Ok({list_path}::Reader {{ inner }});"
+                            );
+                            let _ = writeln!(out, "            }}");
+                        }
                         let _ = writeln!(
                             out,
                             "            let body = self.reader.get_struct_list({offset}, budget)?;"
@@ -2265,6 +2352,7 @@ fn write_list_accessor(
                             offset,
                             "get_struct_list",
                             "::capnp::wire::StructList",
+                            default,
                         );
                     }
                 }
@@ -2277,6 +2365,7 @@ fn write_list_accessor(
                     offset,
                     "get_struct_list",
                     "::capnp::wire::StructList",
+                    default,
                 ),
             }
         }
@@ -2286,6 +2375,7 @@ fn write_list_accessor(
             offset,
             "get_enum_list",
             "::capnp::wire::EnumList",
+            default,
         ),
         // A `Bit` element is not addressable as bytes: eight of them share one byte, so
         // the raw `ListBody` a primitive list returns cannot read an element.
@@ -2295,6 +2385,7 @@ fn write_list_accessor(
             offset,
             "get_bool_list",
             "::capnp::wire::BoolList",
+            default,
         ),
         // A capability element is a table index, not an object to follow: the view
         // hands back indices and the RPC layer resolves them, which is the same
@@ -2305,10 +2396,11 @@ fn write_list_accessor(
             offset,
             "get_capability_list",
             "::capnp::wire::CapabilityList",
+            default,
         ),
         // A primitive element has no typed view over the raw body, and `ListBody` is
         // not a generic wrapper.
-        _ => primitives_list(out, &method, offset),
+        _ => primitives_list(out, &method, offset, default),
     }
 }
 
@@ -2499,15 +2591,35 @@ fn byte_string_literal(bytes: &[u8]) -> String {
 /// primitive elements through `typed_list` produced `wire::ListBody<'a, 'a>` and a
 /// `ListBody::new` that does not exist, which only a schema with a primitive list
 /// field exposed.
-fn primitives_list(out: &mut String, method: &str, offset: u32) {
+fn primitives_list(out: &mut String, method: &str, offset: u32, default: Option<&str>) {
+    // The view carries its message. A bare `ListBody` cannot: a default list lives in
+    // the generator's `static` segment, and reading its elements with the *reader under
+    // test* would read the wrong segment's words.
     let _ = writeln!(
         out,
         "        pub fn {method}(self, budget: &mut ::capnp::message::Budget) \
-         -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+         -> ::capnp::error::Result<::capnp::wire::PrimitiveList<'a>> {{"
+    );
+    if let Some(default) = default {
+        let _ = writeln!(
+            out,
+            "            if !self.reader.is_pointer_non_null({offset}) {{"
+        );
+        let _ = writeln!(out, "                let list = {default}.root_list(budget)?;");
+        let _ = writeln!(
+            out,
+            "                return Ok(::capnp::wire::PrimitiveList::new(\
+             list.list_body(), list.message()));"
+        );
+        let _ = writeln!(out, "            }}");
+    }
+    let _ = writeln!(
+        out,
+        "            let body = self.reader.get_primitive_list({offset}, budget)?;"
     );
     let _ = writeln!(
         out,
-        "            self.reader.get_primitive_list({offset}, budget)"
+        "            Ok(::capnp::wire::PrimitiveList::new(body, self.reader.message()))"
     );
     let _ = writeln!(out, "        }}");
     let presence = format!("has_{}", method.trim_start_matches("get_"));
@@ -2518,7 +2630,14 @@ fn primitives_list(out: &mut String, method: &str, offset: u32) {
 }
 
 /// Emits a getter that returns one of the runtime's list views.
-fn typed_list(out: &mut String, method: &str, offset: u32, getter: &str, ty: &str) {
+fn typed_list(
+    out: &mut String,
+    method: &str,
+    offset: u32,
+    getter: &str,
+    ty: &str,
+    default: Option<&str>,
+) {
     // The runtime's `get_*_list` accessors already return the typed view, so the
     // generated getter forwards their result. Calling the view's `new` again would pass
     // a view where a raw body is expected — which type-checks as a *different* call and
@@ -2528,6 +2647,21 @@ fn typed_list(out: &mut String, method: &str, offset: u32, getter: &str, ty: &st
         "        pub fn {method}(self, budget: &mut ::capnp::message::Budget) \
          -> ::capnp::error::Result<{ty}<'a, 'a>> {{"
     );
+    if let Some(default) = default {
+        // A default list lives in its own `static` segment, so the view must be built
+        // from that message, not from this one. `new` validates the element shape the
+        // same way the accessor would have.
+        let _ = writeln!(
+            out,
+            "            if !self.reader.is_pointer_non_null({offset}) {{"
+        );
+        let _ = writeln!(out, "                let list = {default}.root_list(budget)?;");
+        let _ = writeln!(
+            out,
+            "                return {ty}::new(list.list_body(), list.message());"
+        );
+        let _ = writeln!(out, "            }}");
+    }
     let _ = writeln!(out, "            self.reader.{getter}({offset}, budget)");
     let _ = writeln!(out, "        }}");
     // A list field needs a presence check just like a text or struct field: a null
@@ -2552,6 +2686,11 @@ fn write_accessors(
 ) -> Result<(), Error> {
     let raw_name = to_snake_case(&field.name);
     let name = &raw_name;
+    // A pointer default is a `static` reader emitted next to the schema table, so the
+    // getter only needs its name: the object itself is shared by every read.
+    let pointer_default =
+        matches!(&field.default, crate::schema::Default::Object(bytes) if !bytes.is_empty())
+            .then(|| default_reader_name(field));
     // `get_struct` is not a keyword, so the getter needs no escaping even when the
     // field itself is named `struct`. Escaping the joined form would emit
     // `get_r#struct`, which is not a token: `r#` may only lead an identifier.
@@ -2569,6 +2708,17 @@ fn write_accessors(
                 out,
                 "        pub fn {getter}(self) -> ::capnp::error::Result<::capnp::any::AnyPointer<'a, 'a>> {{"
             );
+            if let Some(default) = &pointer_default {
+                let _ = writeln!(
+                    out,
+                    "            if !self.reader.is_pointer_non_null({offset}) {{"
+                );
+                let _ = writeln!(
+                    out,
+                    "                return Ok({default}.root_any_pointer());"
+                );
+                let _ = writeln!(out, "            }}");
+            }
             let _ = writeln!(out, "            self.reader.any_pointer({offset})");
             let _ = writeln!(out, "        }}");
             let _ = writeln!(out, "        #[must_use]");
@@ -2721,6 +2871,20 @@ fn write_accessors(
                 "        pub fn {getter}(self, budget: &mut ::capnp::message::Budget) \
                  -> ::capnp::error::Result<{target}::Reader<'a>> {{"
             );
+            if let Some(default) = &pointer_default {
+                // An absent pointer is the declared default, not an empty struct: read
+                // it from the `static` message rather than allocating a copy.
+                let _ = writeln!(
+                    out,
+                    "            if !self.reader.is_pointer_non_null({offset}) {{"
+                );
+                let _ = writeln!(out, "                let inner = {default}.root(budget)?;");
+                let _ = writeln!(
+                    out,
+                    "                return Ok({target}::Reader {{ reader: inner }});"
+                );
+                let _ = writeln!(out, "            }}");
+            }
             let _ = writeln!(
                 out,
                 "            let inner = self.reader.get_struct({offset}, budget)?;"
@@ -2825,7 +2989,15 @@ fn write_accessors(
             let _ = writeln!(out, "        }}");
         }
         Type::List(element) => {
-            write_list_accessor(out, name, offset, element, modules, self_path);
+            write_list_accessor(
+                out,
+                name,
+                offset,
+                element,
+                modules,
+                self_path,
+                pointer_default.as_deref(),
+            );
         }
         Type::Float(width) => {
             let (rust, accessor) = match width {

@@ -104,6 +104,21 @@ pub struct AnyList<'m, 'a> {
 }
 
 impl<'m, 'a> AnyList<'m, 'a> {
+    /// The resolved list body, for a typed view that needs the raw shape.
+    #[must_use]
+    pub const fn list_body(&self) -> ListBody {
+        self.list
+    }
+
+    /// The message the elements live in.
+    ///
+    /// A typed view built from this list must be given *this* message, not the message
+    /// that held the pointer: a default object lives in its own `static` segment.
+    #[must_use]
+    pub const fn message(&self) -> &'m Reader<'a> {
+        self.msg
+    }
+
     /// Number of elements.
     #[must_use]
     pub const fn len(&self) -> usize {

@@ -15,6 +15,64 @@ use super::primitive::Primitive;
 use crate::error::{Error, Result};
 use crate::message::Reader as MessageReader;
 
+/// A primitive list whose elements are read as raw bytes.
+///
+/// This is the untyped counterpart of [`Reader`]: the caller decodes each element at the
+/// width the schema declared, which is what lets one type cover integers, floats and
+/// `Void`. It carries the message the body lies in, so a list that came from a generated
+/// *default* can be read without knowing which message it belongs to.
+#[derive(Clone, Copy, Debug)]
+pub struct PrimitiveList<'a> {
+    body: ListBody,
+    msg: &'a MessageReader<'a>,
+}
+
+impl<'a> PrimitiveList<'a> {
+    /// Wraps a resolved body and the message it lives in.
+    #[must_use]
+    pub const fn new(body: ListBody, msg: &'a MessageReader<'a>) -> Self {
+        Self { body, msg }
+    }
+
+    /// The resolved body, for a caller that needs the wire shape.
+    #[must_use]
+    pub const fn body(&self) -> ListBody {
+        self.body
+    }
+
+    /// The message the elements live in.
+    #[must_use]
+    pub const fn message(&self) -> &'a MessageReader<'a> {
+        self.msg
+    }
+
+    /// Number of elements.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.body.element_count
+    }
+
+    /// Whether the list is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.body.element_count == 0
+    }
+
+    /// The element size code, as the wire declared it.
+    #[must_use]
+    pub const fn element_size(&self) -> ElementSize {
+        self.body.element_size
+    }
+
+    /// Raw little-endian bytes of element `index`.
+    ///
+    /// # Errors
+    /// [`Error::OutOfBounds`] when the index is out of range or the body was malformed.
+    pub fn element_bytes(&self, index: usize) -> Result<&'a [u8]> {
+        super::list::element_bytes(self.body, index, self.msg)
+    }
+}
+
 /// A validated view of a primitive list.
 #[derive(Clone, Copy, Debug)]
 pub struct Reader<'l, 'a, T: Primitive> {

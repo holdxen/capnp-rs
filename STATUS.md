@@ -17,7 +17,7 @@
 
 | 能力 | 位置 | 验证 |
 |---|---|---|
-| 读写任意字段（标量 / 文本 / data / 列表 / 嵌套 struct / union / group） | `capnp::message` | 102 个单元测试；`shapes.capnp` 覆盖每种形状的写后读 |
+| 读写任意字段（标量 / 文本 / data / 列表 / 嵌套 struct / union / group） | `capnp::message` | 103 个单元测试；`shapes.capnp` 覆盖每种形状的写后读 |
 | `List(Struct)` / `List(Text)` / `List(Data)` / `List(Enum)` / `List(Bool)` / `List(Interface)` / `List(List(...))` | `capnp::wire::list_types` | 每种有直接单元测试 + 生成代码端到端 |
 | 非零默认值（`value XOR default`） | `StructReader::get_*_masked` | 每种宽度 + C++ 字节对照 |
 | 多段消息与 far / double-far 指针（**读**） | `capnp::wire::resolve` | `lists.rs` / `foreign_layout.rs` |
@@ -26,6 +26,7 @@
 | **`AnyPointer`（读写）** | `capnp::any` | `AnyPointer::{as_struct, as_list}`、`AnyList::{get_struct, get_pointer, get_data_element}`；写走 `StructBuilder::{set_any_pointer, init_any_pointer_as_struct, set_pointer_list_any_pointer}`，`copy` 层按目标 arena 泛型化。`capnp/tests/any_pointer.rs` |
 | **`Orphan` / `Orphanage`（免拷贝搬运）** | `StructBuilder::{disown, adopt}`、`Orphanage::{new_orphan_struct, new_orphan_list}` | 只改指针字、对象不动；orphan 是 move-only，未 adopt 就 drop 会清零。`capnpc/tests/orphan.rs` + 单元测试 |
 | 规范化检查 | `capnp::wire::canonical` | 6 条规则各一测试 |
+| **非零的 struct / list 默认值** | `FieldDefault::Pointer` + 生成的 `static` reader | 默认对象作为单段 `static` 消息嵌进生成码，空指针时由 `Reader::from_segments`（`const fn`）读回，不分配也不拷进被读消息。`capnpc/tests/defaults.rs` 编译并运行生成码 |
 | 反射：按字段名/索引**动态读写** | `capnp::schema` | 读：动态与静态每类字段一致；写：字节与生成 setter 相同。`Type::{Interface, AnyPointer}` 各有对应的 `Value` 变体 |
 
 ### 代码生成
@@ -102,12 +103,22 @@ SturdyRef, ProvisionId, RecipientId, ThirdPartyCapId, JoinResult
 这是**未实现**而非缺陷：没有场景要求它，且 C++ 也会在容量不足时新建段——将来要做，是独立
 的一块工作（far pointer 的分配与 rebase）。
 
-### 非零的 struct / list / interface 默认值
+### interface 默认值
 
-文本与 data 的默认值**已支持**（`FieldDefault::Bytes`）。其余指针类型的默认值：解析层把
-`Value` 的 list/struct/interface 分支标成 `Default::Unsupported`，生成器再把它落到
-`FieldDefault::Zero`——静态访问器不加 mask、动态读也按零。**两端一致，但都不等于 schema
-声明的默认值。** 记在 §3。
+schema 语言里写不出 capability 字面量，所以 interface 字段的默认值只能是 null；解析层把它
+标成 `Default::Unsupported`，与「没有默认」等价。
+
+### 显式空的 struct / list 默认值（`= ()` / `= []`）
+
+`capnp` 在 request 里用 null 指针表示它们，生成器因此按「无默认」处理。语义相同：null 读出来
+就是空 struct / 空 list，而空 struct 的字段再各自套用**自己**的默认值。测试覆盖了这一条
+（`e = ()` 读回 `Inner.a = 7`）。
+
+### 非零 struct / list 默认值的表示
+
+默认对象以**它自己的单段消息**嵌进生成码（`const [u8; N]` + `static Reader`），生成访问器与
+动态读共用同一份。list 的默认对象在 request 里被 `copy_object_as_root` 包进一个单槽 root
+struct（那是 payload 的形状），解析层把包装去掉，让 list 本身成为 root。
 
 ### 反射的动态 `init` / `adopt` / `disown`
 
@@ -212,7 +223,7 @@ SturdyRef, ProvisionId, RecipientId, ThirdPartyCapId, JoinResult
 
 | 限制 | 后果 | 记录位置 |
 |---|---|---|
-| 非零的 struct / list / interface 默认值被当作零 | 静态与动态读都忽略 schema 声明的默认值；两端一致，但与 C++ 不同 | `capnpc/src/codegen.rs::default_expr` |
+| 已提交的生成文件仍是旧的 primitive-list getter | 新生成的访问器返回 `capnp::wire::PrimitiveList`（携带 message，默认值才读得对），旧文件返回 `ListBody`；重新生成后签名会变 | `capnpc/src/codegen.rs::primitives_list` |
 | 内层泛型引用**外层**参数时不解析 brand chain | 该字段被跳过，schema 表报 `Void` | `capnpc/src/codegen.rs::specialize_node` |
 | 动态 capability 的 interface id 由调用方提供 | `capnp::schema::Type::Interface` 不携带接口的 node id，`DynamicClient::from_results_field` 需要显式传入 | `capnp-rpc/src/lib.rs` |
 | `Orphan` 只在同一段内 adopt | 写侧单段的直接推论；跨段 orphan 返回 `OutOfBounds` | `StructBuilder::adopt` |
@@ -226,9 +237,9 @@ SturdyRef, ProvisionId, RecipientId, ThirdPartyCapId, JoinResult
 ## 4. 怎么验证
 
 ```bash
-cargo test --workspace                    # 487 个（含 no_std 的 3 个）
+cargo test --workspace                    # 489 个（含 no_std 的 3 个）
 cargo clippy --workspace --all-targets -- -D warnings
-cargo miri test -p capnp --lib            # 102 个单元测试（RPC 的 tokio 测试不在其中）
+cargo miri test -p capnp --lib            # 103 个单元测试（RPC 的 tokio 测试不在其中）
 cargo test --doc --workspace              # 4 个可执行文档示例
 ```
 
@@ -293,6 +304,16 @@ capnproto-rust 仓库的版本——后者有 `thirdPartyAnswer @14`（level 3�
 「支持多段写」，而实际写路径从不调用它、也不生成 far pointer。
 
 规则：功能落地的同一个提交里更新本文件；结论以调用方和测试为准，不以「有这个 API」为准。
+
+### 句柄不携带消息，默认值就读到别的段
+
+primitive list 的 getter 以前返回裸 `ListBody`（`segment_id` + `word_index`），读元素时再由
+调用方补一个 `&Reader`。这对「写进本消息再读」是自洽的，但默认值住在生成码的 `static` 段里：
+两个消息的 segment 0 互相顶替，元素读出来是另一个消息的字。现在返回
+`capnp::wire::PrimitiveList`，把消息和 body 绑在一起。
+
+规则：**任何指向另一个消息的句柄都必须自带那个消息**，否则默认值、`AnyPointer` 解引用和
+跨消息视图都会静默读错，而「同一条消息」的测试永远抓不到。
 
 ### 互斥的 cfg 不报错，只让代码消失
 
