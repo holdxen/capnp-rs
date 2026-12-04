@@ -605,6 +605,91 @@ impl Client {
     }
 }
 
+/// A capability whose interface id is known at runtime, so it can be called
+/// without generated client bindings.
+///
+/// C++ exposes this through `DynamicCapability`. Here the dynamic value layer
+/// (`capnp::schema::Value::Capability`) carries only a table index; the RPC layer
+/// resolves that index to an `Arc<dyn Capability>` and wraps it here. Calling a
+/// method then goes through the same `Capability::call` as a generated client —
+/// no unsafe and no downcast to a concrete generated type.
+pub struct DynamicClient {
+    capability: Arc<dyn Capability>,
+    interface_id: u64,
+}
+
+impl core::fmt::Debug for DynamicClient {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DynamicClient")
+            .field("interface_id", &self.interface_id)
+            .field("capability_id", &self.capability.id())
+            .finish()
+    }
+}
+
+impl DynamicClient {
+    /// Wraps a capability together with the interface id its methods belong to.
+    pub fn new(capability: Arc<dyn Capability>, interface_id: u64) -> Self {
+        Self { capability, interface_id }
+    }
+
+    /// The interface id used for every call through this client.
+    #[must_use]
+    pub fn interface_id(&self) -> u64 {
+        self.interface_id
+    }
+
+    /// Calls method `method` with `params_bytes`, returning the results payload.
+    ///
+    /// # Errors
+    /// Propagates parameter parse errors and the capability's own errors.
+    pub async fn call(&self, method: u16, params_bytes: Vec<u8>) -> Result<Results> {
+        let params = Params::new(Arc::new(params_bytes))?;
+        Capability::call(self.capability.clone(), self.interface_id, method, params).await
+    }
+
+    /// Recovers a dynamic client from a capability table index, as carried by
+    /// `capnp::schema::Value::Capability`.
+    ///
+    /// Returns `None` when the index is out of range for `table`.
+    #[must_use]
+    pub fn from_cap_table(table: &CapTable, index: u32, interface_id: u64) -> Option<Self> {
+        let capability = table.get(index)?;
+        Some(Self::new(capability, interface_id))
+    }
+
+    /// Reads an interface field from a results payload through the dynamic value
+    /// layer and returns it as a callable client.
+    ///
+    /// `schema` describes the results root; `field_name` names the interface field.
+    /// The returned client uses `interface_id` for every call — the runtime schema
+    /// does not carry the interface's node id, so the caller supplies it.
+    ///
+    /// Returns `Ok(None)` when the field is null (no capability at that index).
+    ///
+    /// # Errors
+    /// Propagates parse errors when the payload or field is malformed.
+    pub fn from_results_field(
+        results: &Results,
+        schema: &'static capnp::schema::StructSchema,
+        field_name: &str,
+        interface_id: u64,
+    ) -> Result<Option<Self>> {
+        let reader = results.reader()?;
+        let mut budget = capnp::message::Budget::new(1 << 20);
+        let root = reader.root(&mut budget)?;
+        let dynamic = capnp::schema::DynamicStruct::new(root, schema);
+        let value = dynamic.get(field_name)?;
+        match value {
+            capnp::schema::Value::Capability(index) => {
+                Ok(Self::from_cap_table(results.cap_table(), index, interface_id))
+            }
+            capnp::schema::Value::Void => Ok(None), // null interface field
+            _ => Err(Error::BuildFailed("field is not an interface")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -795,5 +880,98 @@ mod tests {
     fn broken_capability_ids_follow_the_reason() {
         assert_eq!(BrokenCap::new("same").id(), BrokenCap::new("same").id());
         assert_ne!(BrokenCap::new("one").id(), BrokenCap::new("two").id());
+    }
+
+    /// A local capability that echoes the method number in its results data word.
+    struct MethodEcho {
+        id: u64,
+    }
+
+    #[async_trait::async_trait]
+    impl Capability for MethodEcho {
+        fn id(&self) -> u64 {
+            self.id
+        }
+
+        async fn call(
+            self: Arc<Self>,
+            _interface_id: u64,
+            method: u16,
+            _params: Params,
+        ) -> Result<Results> {
+            let b = capnp::message::Builder::new_default();
+            let root = b.init_root_struct(1, 0)?;
+            root.set_u64(0, u64::from(method))?;
+            Results::new(Arc::new(b.to_bytes()?))
+        }
+    }
+
+    #[test]
+    fn dynamic_client_calls_without_generated_bindings() {
+        let cap: Arc<dyn Capability> = Arc::new(MethodEcho { id: 42 });
+        let table = CapTable::from_capabilities(vec![cap.clone()]);
+
+        // Recover a dynamic client from a capability-table index, as the dynamic
+        // value layer (`Value::Capability(index)`) would provide.
+        let client = DynamicClient::from_cap_table(&table, 0, 0x1234).expect("index 0");
+        assert_eq!(client.interface_id(), 0x1234);
+
+        let params = {
+            let b = capnp::message::Builder::new_default();
+            b.init_root_struct(0, 0).unwrap();
+            b.to_bytes().unwrap()
+        };
+        let results = block_on(client.call(7, params)).expect("dynamic call succeeds");
+        let reader = results.reader().expect("results parse");
+        let mut budget = capnp::message::Budget::new(1 << 20);
+        let root = reader.root(&mut budget).expect("root");
+        // The capability wrote the method number into data word 0.
+        assert_eq!(root.get_u64(0), 7);
+    }
+
+    /// Hand-written schema for a results struct with one interface field.
+    static CAP_FIELD_SCHEMA: capnp::schema::StructSchema = capnp::schema::StructSchema {
+        name: "CapField",
+        data_words: 0,
+        pointer_count: 1,
+        discriminant_offset: None,
+        fields: &[capnp::schema::Field {
+            name: "cap",
+            offset: 0,
+            ty: capnp::schema::Type::Interface,
+            discriminant: None,
+            default: capnp::schema::FieldDefault::Zero,
+        }],
+    };
+
+    #[test]
+    fn dynamic_client_from_results_field() {
+        let cap: Arc<dyn Capability> = Arc::new(MethodEcho { id: 9 });
+
+        // A results payload whose single pointer slot is a capability index (0).
+        let bytes = {
+            let b = capnp::message::Builder::new_default();
+            let root = b.init_root_struct(0, 1).unwrap();
+            root.set_capability(0, 0).unwrap();
+            b.to_bytes().unwrap()
+        };
+        let results = Results::with_cap_table(Arc::new(bytes), CapTable::from_capabilities(vec![cap]))
+            .expect("valid results");
+
+        let client = DynamicClient::from_results_field(&results, &CAP_FIELD_SCHEMA, "cap", 0x55)
+            .expect("field parses")
+            .expect("interface field present");
+        assert_eq!(client.interface_id(), 0x55);
+
+        let params = {
+            let b = capnp::message::Builder::new_default();
+            b.init_root_struct(0, 0).unwrap();
+            b.to_bytes().unwrap()
+        };
+        let out = block_on(client.call(3, params)).expect("dynamic call");
+        let reader = out.reader().expect("results parse");
+        let mut budget = capnp::message::Budget::new(1 << 20);
+        let root = reader.root(&mut budget).expect("root");
+        assert_eq!(root.get_u64(0), 3);
     }
 }
