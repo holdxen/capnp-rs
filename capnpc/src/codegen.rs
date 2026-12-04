@@ -1312,6 +1312,7 @@ fn write_builder(
 /// Emits setters and initializers for one field.
 #[allow(clippy::too_many_lines)] // one arm per field type
 #[allow(clippy::unnecessary_wraps)] // one arm may fail; keeping the shape uniform pays for it
+#[allow(clippy::match_same_arms)] // Void and Unsupported share an empty arm
 fn write_mutators(
     out: &mut String,
     field: &Field,
@@ -1436,9 +1437,10 @@ fn write_mutators(
             let _ = writeln!(out, "        }}");
         }
         // A `Void` field occupies no space — selecting it in the union is the whole
-        // write — and an unsupported field type has no representation to write. Both
-        // keep only their read-only accessor.
-        Type::Void | Type::Unsupported(_) => {}
+        // write. `Unsupported(18)` is AnyPointer, which has its own mutators below;
+        // other unsupported types keep only their read-only accessor.
+        Type::Void => {}
+        Type::Unsupported(_) if !matches!(field.ty, Type::Unsupported(18)) => {}
         Type::Text => {
             let _ = writeln!(out, "        /// Sets `{}` from UTF-8 text.", field.name);
             let _ = writeln!(out, "        ///");
@@ -1577,6 +1579,35 @@ fn write_mutators(
                 "            Ok({target}::Builder {{ builder: inner }})"
             );
             let _ = writeln!(out, "        }}");
+
+            // A mutable view of an existing struct field. `get_struct_at` upgrades
+            // the field in place when it was written with an older, smaller shape,
+            // which is what schema evolution on the builder side requires.
+            let get_struct = format!("get_{name}");
+            let _ = writeln!(
+                out,
+                "        /// Returns a mutable view of `{}`, upgrading it in place when it was written with an older, smaller schema.",
+                field.name
+            );
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::NotAStruct`] when the field holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit."
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {get_struct}(&self) -> ::capnp::error::Result<{target}::Builder<'a>> {{"
+            );
+            let _ = writeln!(
+                out,
+                "            let inner = self.builder.get_struct_at({offset}, {data_words}, {pointer_count})?;"
+            );
+            let _ = writeln!(
+                out,
+                "            Ok({target}::Builder {{ builder: inner }})"
+            );
+            let _ = writeln!(out, "        }}");
         }
         Type::List(element) => {
             // The selection has to reach this arm too: a union member that is a list
@@ -1584,6 +1615,104 @@ fn write_mutators(
             // reader never looks at because `which()` still reports the old member.
             write_list_mutator(out, name, offset, element, modules, self_path, all, select);
         }
+        Type::Unsupported(18) => {
+            // An `AnyPointer` slot has no declared shape, so the caller supplies the
+            // target struct's `(data_words, pointer_count)`. `get_*` follows and
+            // upgrades in place (schema evolution); `init_*` overwrites, like every
+            // other initializer.
+            let get = format!("get_{name}_as_struct");
+            let init = format!("init_{name}_as_struct");
+            let _ = writeln!(
+                out,
+                "        /// Reads `{}` as a struct of the given shape, upgrading it in place when the existing object is smaller.",
+                field.name
+            );
+            let _ = writeln!(out, "        ///");
+            let _ = writeln!(out, "        /// # Errors");
+            let _ = writeln!(
+                out,
+                "        /// [`::capnp::error::Error::NotAStruct`] when the slot holds another kind, or [`::capnp::error::Error::OutOfBounds`] when the body does not fit."
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {get}(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder<'a>> {{"
+            );
+            let _ = writeln!(out, "{select}");
+            let _ = writeln!(
+                out,
+                "            self.builder.get_struct_at({offset}, data_words, pointer_count)"
+            );
+            let _ = writeln!(out, "        }}");
+            let _ = writeln!(
+                out,
+                "        /// Initializes `{}` as a struct of the given shape, overwriting any previous value.",
+                field.name
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {init}(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::message::StructBuilder<'a>> {{"
+            );
+            let _ = writeln!(out, "{select}");
+            let _ = writeln!(
+                out,
+                "            self.builder.init_struct({offset}, data_words, pointer_count)"
+            );
+            let _ = writeln!(out, "        }}");
+
+            // List views on an AnyPointer slot. `get_*` widens primitive elements in
+            // place when the target is wider; `init_*` allocates a fresh list.
+            let get_list = format!("get_{name}_as_list");
+            let init_list = format!("init_{name}_as_list");
+            let _ = writeln!(
+                out,
+                "        /// Reads `{}` as a primitive list, widening elements in place when the target is wider.",
+                field.name
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {get_list}(&self, element_size: ::capnp::wire::ElementSize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+            );
+            let _ = writeln!(out, "{select}");
+            let _ = writeln!(
+                out,
+                "            self.builder.get_list_as({offset}, element_size)"
+            );
+            let _ = writeln!(out, "        }}");
+            let _ = writeln!(
+                out,
+                "        /// Initializes `{}` as a primitive list of `count` elements.",
+                field.name
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {init_list}(&self, element_size: ::capnp::wire::ElementSize, count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+            );
+            let _ = writeln!(out, "{select}");
+            let _ = writeln!(
+                out,
+                "            self.builder.init_list({offset}, element_size, count)"
+            );
+            let _ = writeln!(out, "        }}");
+
+            // Upgrade a primitive/pointer list to a struct list in place.
+            let get_struct_list = format!("get_{name}_as_struct_list");
+            let _ = writeln!(
+                out,
+                "        /// Reads `{}` as a struct list, upgrading a primitive or pointer list in place.",
+                field.name
+            );
+            let _ = writeln!(
+                out,
+                "        pub fn {get_struct_list}(&self, data_words: usize, pointer_count: usize) -> ::capnp::error::Result<::capnp::wire::ListBody> {{"
+            );
+            let _ = writeln!(out, "{select}");
+            let _ = writeln!(
+                out,
+                "            self.builder.get_as_struct_list({offset}, data_words, pointer_count)"
+            );
+            let _ = writeln!(out, "        }}");
+        }
+        Type::Unsupported(_) => {}
     }
     Ok(())
 }
