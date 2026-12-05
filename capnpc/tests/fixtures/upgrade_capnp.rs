@@ -70,6 +70,7 @@ pub mod test_any_pointer {
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
 }
@@ -200,6 +201,7 @@ pub mod test_old_version {
             ty: ::capnp::schema::Type::Int(64),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "old2",
@@ -207,6 +209,7 @@ pub mod test_old_version {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "old3",
@@ -214,6 +217,7 @@ pub mod test_old_version {
             ty: ::capnp::schema::Type::Struct(&self::TEST_OLD_VERSION_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
 }
@@ -379,6 +383,7 @@ pub mod test_new_version {
             ty: ::capnp::schema::Type::Int(64),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "old2",
@@ -386,6 +391,7 @@ pub mod test_new_version {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "old3",
@@ -393,6 +399,7 @@ pub mod test_new_version {
             ty: ::capnp::schema::Type::Struct(&self::TEST_NEW_VERSION_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "new1",
@@ -400,6 +407,7 @@ pub mod test_new_version {
             ty: ::capnp::schema::Type::Int(64),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bits(987),
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "new2",
@@ -407,6 +415,7 @@ pub mod test_new_version {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b"baz"),
+            annotations: &[],
         },
     ];
 }

@@ -1005,6 +1005,7 @@ mod tests {
             ty: capnp::schema::Type::Interface,
             discriminant: None,
             default: capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         }],
     };
 

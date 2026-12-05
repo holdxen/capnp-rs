@@ -449,6 +449,7 @@ pub mod greeter {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "replyTo",
@@ -456,6 +457,7 @@ pub mod greeter {
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -543,6 +545,7 @@ pub mod greeter {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }

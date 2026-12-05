@@ -154,6 +154,25 @@ mod field_field {
     pub const GROUP_TYPE_ID: usize = 2;
 }
 
+/// Data- and pointer-section slots of `Annotation`.
+mod annotation_field {
+    /// Data slot 0 (full word): the annotation node's id.
+    pub const ID: usize = 0;
+    /// Pointer slot 0: `value`.
+    ///
+    /// `Annotation` declares `id @0`, `value @1`, `brand @2`, and pointer slots follow
+    /// *declaration* order: `value` takes slot 0 and `brand` slot 1. Reading slot 1
+    /// therefore returns the brand — usually null — and every annotation looked like a
+    /// zero value.
+    pub const VALUE: usize = 0;
+    /// Pointer slot 1: `brand`.
+    ///
+    /// Not read: a brand on an annotation *use* is only meaningful for a schema that
+    /// parameterizes the annotated scope, which no schema this generator accepts does.
+    #[allow(dead_code)]
+    pub const BRAND: usize = 1;
+}
+
 /// Data- and pointer-section slots of `Enumerant`.
 #[allow(dead_code)] // documents the full wire layout; not every slot is read yet
 mod enumerant_field {
@@ -416,6 +435,24 @@ pub struct Field {
     pub bindings: Vec<Type>,
     /// Union discriminant value, or `u16::MAX` when not in a union.
     pub discriminant_value: u16,
+    /// Annotations applied to this field, in declaration order.
+    ///
+    /// An annotation is schema-level metadata; the compiler does not interpret it, but
+    /// a generated schema table exposes it so a tool can. `fill.capnp` uses these to
+    /// bound a numeric range and to name a list of choices.
+    pub annotations: Vec<AnnotationValue>,
+}
+
+/// One annotation use: the annotation node's id and its value.
+///
+/// The value reuses [`Default`](enum@Default): a `schema.capnp` `Value` is the same union in both
+/// places, so the reader that decodes a field default decodes an annotation too.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnnotationValue {
+    /// The annotation node's id.
+    pub id: u64,
+    /// The value written at the use site.
+    pub value: Default,
 }
 
 /// A reference to a type parameter, identified by its declaring scope and index.
@@ -631,7 +668,8 @@ fn read_node(node: capnp::message::StructReader<'_, '_>, budget: &mut Budget) ->
     // A const node's type and value live in pointer slots 3 and 4 of the shared
     // kind-specific union. The value is a `Value` struct whose layout matches a
     // field default, so the same slot offsets apply.
-    let const_value = if kind == NodeKind::Const && node.is_pointer_non_null(node_field::CONST_TYPE) {
+    let const_value = if kind == NodeKind::Const && node.is_pointer_non_null(node_field::CONST_TYPE)
+    {
         let ty = read_type_at(&node, node_field::CONST_TYPE, budget)?;
         let value = if node.is_pointer_non_null(node_field::CONST_VALUE) {
             let v = node.get_struct(node_field::CONST_VALUE, budget)?;
@@ -709,6 +747,7 @@ fn read_field(f: capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> R
     };
 
     let default = read_default(&f, budget)?;
+    let annotations = read_annotations(&f, field_field::ANNOTATIONS, budget)?;
 
     Ok(Field {
         name,
@@ -719,7 +758,40 @@ fn read_field(f: capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> R
         ty,
         bindings,
         discriminant_value,
+        annotations,
     })
+}
+
+/// Reads a list of `Annotation`s from pointer slot `slot`.
+///
+/// The compiler omits the list entirely when a declaration carries none, so an absent
+/// pointer is an empty list rather than a malformed message.
+///
+/// # Errors
+/// Propagates traversal errors.
+fn read_annotations(
+    owner: &capnp::message::StructReader<'_, '_>,
+    slot: usize,
+    budget: &mut Budget,
+) -> Result<Vec<AnnotationValue>> {
+    let list = struct_list_or_empty(owner, slot, budget)?;
+    let mut out = Vec::with_capacity(list.element_count);
+    for i in 0..list.element_count {
+        let a = owner.get_struct_from_list(list, i, budget)?;
+        // `Annotation` is `{ id @0 :Id; value @1 :Value; brand @2 :Brand }`: the id is
+        // data slot 0, `value` pointer slot 0 and `brand` pointer slot 1. Reading the
+        // value through the shared `Value` decoder keeps one implementation for
+        // defaults and annotations.
+        let id = a.get_u64(annotation_field::ID);
+        let value = if a.is_pointer_non_null(annotation_field::VALUE) {
+            let v = a.get_struct(annotation_field::VALUE, budget)?;
+            read_value(&v, budget)?
+        } else {
+            Default::Zero
+        };
+        out.push(AnnotationValue { id, value });
+    }
+    Ok(out)
 }
 
 /// Reads one `Enumerant`.
@@ -748,6 +820,18 @@ fn read_default(
         return Ok(Default::Zero);
     }
     let value = field.get_struct(field_field::DEFAULT_VALUE, budget)?;
+    read_value(&value, budget)
+}
+
+/// Decodes a `schema.capnp` `Value`, which is the shape both a field default and an
+/// annotation value use.
+///
+/// # Errors
+/// Propagates traversal errors and refuses a default this crate cannot embed.
+fn read_value(
+    value: &capnp::message::StructReader<'_, '_>,
+    budget: &mut Budget,
+) -> Result<Default> {
     Ok(match value.get_u16(0) {
         0 => Default::Zero, // void
         // The bool value starts where the other 8-bit defaults do: byte 2. Reading it
@@ -783,8 +867,8 @@ fn read_default(
         // A list is copied inside a one-slot root struct (the payload shape
         // `copy_object_as_root` produces), so its wrapper is removed here to make the
         // list itself the root. A struct is already its own root.
-        14 => object_default(read_default_object(&value, budget, true)?),
-        16 => object_default(read_default_object(&value, budget, false)?),
+        14 => object_default(read_default_object(value, budget, true)?),
+        16 => object_default(read_default_object(value, budget, false)?),
         // `anyPointer` has no literal syntax, so a default here cannot be non-null; a
         // null one is handled by the missing-default check below.
         // `Value.enum` is a u16 in the same data slot as every other scalar default;
@@ -870,7 +954,9 @@ fn promote_wrapped_list_root(segment: &mut [u8]) -> Result<()> {
     );
     // The wrapper is a struct pointer at offset 0 holding no data words.
     if word0 & 3 != 0 || (word0 >> 32) & 0xffff != 0 {
-        return Err(Error::BuildFailed("a list default was not wrapped as expected"));
+        return Err(Error::BuildFailed(
+            "a list default was not wrapped as expected",
+        ));
     }
     if word1 & 3 != 1 {
         return Err(Error::BuildFailed("a list default's object is not a list"));
@@ -987,7 +1073,9 @@ fn read_brand_at(
         for j in 0..bindings.element_count {
             let binding = scope.get_struct_from_list(bindings, j, budget)?;
             // Brand.Binding's union discriminant is in data slot 0; `type` is 1.
-            let b = if binding.get_u16(0) == 1 && binding.is_pointer_non_null(brand_field::BINDING_TYPE) {
+            let b = if binding.get_u16(0) == 1
+                && binding.is_pointer_non_null(brand_field::BINDING_TYPE)
+            {
                 let inner = binding.get_struct(brand_field::BINDING_TYPE, budget)?;
                 read_type_struct(&inner, budget)?
             } else {
@@ -1001,7 +1089,10 @@ fn read_brand_at(
 }
 
 /// Reads a `Type` directly from a `StructReader` that is already the Type struct.
-fn read_type_struct(ty: &capnp::message::StructReader<'_, '_>, budget: &mut Budget) -> Result<Type> {
+fn read_type_struct(
+    ty: &capnp::message::StructReader<'_, '_>,
+    budget: &mut Budget,
+) -> Result<Type> {
     let which = ty.get_u16(type_field::WHICH);
     Ok(match which {
         0 => Type::Void,
@@ -1029,7 +1120,10 @@ fn read_type_struct(ty: &capnp::message::StructReader<'_, '_>, budget: &mut Budg
             let index = ty.get_u16(5);
             let scope = ty.get_u64(2);
             if scope != 0 {
-                Type::Parameter(TypeParameter { scope_id: scope, index })
+                Type::Parameter(TypeParameter {
+                    scope_id: scope,
+                    index,
+                })
             } else {
                 Type::AnyPointer
             }
@@ -1076,7 +1170,10 @@ fn read_type_at(
             let index = ty.get_u16(5);
             let scope = ty.get_u64(2);
             if scope != 0 {
-                Type::Parameter(TypeParameter { scope_id: scope, index })
+                Type::Parameter(TypeParameter {
+                    scope_id: scope,
+                    index,
+                })
             } else {
                 Type::AnyPointer
             }
@@ -1123,9 +1220,7 @@ pub fn element_size_of(ty: &Type) -> Option<ElementSize> {
         | Type::AnyPointer
         | Type::List(_)
         | Type::Text
-        | Type::Data => {
-            Some(ElementSize::Pointer)
-        }
+        | Type::Data => Some(ElementSize::Pointer),
         Type::Parameter(_) | Type::Unsupported(_) => None,
     }
 }

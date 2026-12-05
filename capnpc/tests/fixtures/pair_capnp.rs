@@ -54,6 +54,7 @@ pub mod item {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
     ];
 }
@@ -120,6 +121,7 @@ pub mod pair {
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "second",
@@ -127,6 +129,7 @@ pub mod pair {
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     pub mod pair_item_text {
@@ -209,6 +212,7 @@ pub mod pair {
             ty: ::capnp::schema::Type::Struct(&super::super::item::ITEM_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "second",
@@ -216,6 +220,7 @@ pub mod pair {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -299,6 +304,7 @@ pub mod pair {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "second",
@@ -306,6 +312,7 @@ pub mod pair {
             ty: ::capnp::schema::Type::Struct(&super::super::item::ITEM_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -431,6 +438,7 @@ pub mod use_pair {
             ty: ::capnp::schema::Type::Struct(&super::pair::PAIR_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "pairTI",
@@ -438,6 +446,7 @@ pub mod use_pair {
             ty: ::capnp::schema::Type::Struct(&super::pair::PAIR_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
 }

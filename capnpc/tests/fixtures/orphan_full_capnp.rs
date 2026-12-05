@@ -64,6 +64,7 @@ pub mod item {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
     ];
 }
@@ -228,6 +229,7 @@ pub mod holder {
             ty: ::capnp::schema::Type::Struct(&super::item::ITEM_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "textField",
@@ -235,6 +237,7 @@ pub mod holder {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "listField",
@@ -242,6 +245,7 @@ pub mod holder {
             ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Int(32)),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
 }
@@ -386,6 +390,7 @@ pub mod root {
             ty: ::capnp::schema::Type::Struct(&super::holder::HOLDER_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "b",
@@ -393,6 +398,7 @@ pub mod root {
             ty: ::capnp::schema::Type::Struct(&super::holder::HOLDER_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
 }

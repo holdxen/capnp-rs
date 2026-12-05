@@ -34,6 +34,7 @@ static CHILD_FIELDS: &[Field] = &[Field {
     ty: Type::UInt(16),
     discriminant: None,
     default: FieldDefault::Zero,
+    annotations: &[],
 }];
 
 static CHILD_SCHEMA: StructSchema = StructSchema {
@@ -51,6 +52,7 @@ static SPAN_FIELDS: &[Field] = &[
         ty: Type::UInt(32),
         discriminant: None,
         default: FieldDefault::Zero,
+        annotations: &[],
     },
     Field {
         name: "count",
@@ -58,6 +60,7 @@ static SPAN_FIELDS: &[Field] = &[
         ty: Type::UInt(64),
         discriminant: None,
         default: FieldDefault::Zero,
+        annotations: &[],
     },
     Field {
         name: "ratio",
@@ -65,6 +68,7 @@ static SPAN_FIELDS: &[Field] = &[
         ty: Type::Float(64),
         discriminant: None,
         default: FieldDefault::Zero,
+        annotations: &[],
     },
     Field {
         name: "ready",
@@ -72,6 +76,7 @@ static SPAN_FIELDS: &[Field] = &[
         ty: Type::Bool,
         discriminant: None,
         default: FieldDefault::Zero,
+        annotations: &[],
     },
     Field {
         name: "name",
@@ -79,6 +84,7 @@ static SPAN_FIELDS: &[Field] = &[
         ty: Type::Text,
         discriminant: None,
         default: FieldDefault::Zero,
+        annotations: &[],
     },
     Field {
         name: "blob",
@@ -86,6 +92,7 @@ static SPAN_FIELDS: &[Field] = &[
         ty: Type::Data,
         discriminant: None,
         default: FieldDefault::Zero,
+        annotations: &[],
     },
     Field {
         name: "child",
@@ -93,6 +100,7 @@ static SPAN_FIELDS: &[Field] = &[
         ty: Type::Struct(&CHILD_SCHEMA),
         discriminant: None,
         default: FieldDefault::Zero,
+        annotations: &[],
     },
 ];
 
@@ -110,7 +118,8 @@ fn build() -> Vec<u8> {
     // 2 data words, 3 pointers.
     let root = builder.init_root_struct(2, 3).unwrap();
     root.set_u32(builder.arena_mut(), 0, 0xdead_beef).unwrap();
-    root.set_u64(builder.arena_mut(), 1, 0x0102_0304_0506_0708).unwrap();
+    root.set_u64(builder.arena_mut(), 1, 0x0102_0304_0506_0708)
+        .unwrap();
     root.set_f64(builder.arena_mut(), 1, 1.5).unwrap();
     // `ready` is bit 128, i.e. bit 0 of data word 1. Setting f64 at word index 1 first
     // would clobber it, so the bit is written last.
@@ -233,6 +242,7 @@ fn schema_reports_the_union_discriminant() {
             ty: Type::UInt(16),
             discriminant: Some(0),
             default: FieldDefault::Zero,
+            annotations: &[],
         },
         Field {
             name: "b",
@@ -240,6 +250,7 @@ fn schema_reports_the_union_discriminant() {
             ty: Type::UInt(16),
             discriminant: Some(1),
             default: FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     static UNION_SCHEMA: StructSchema = StructSchema {
@@ -301,6 +312,7 @@ mod defaulted {
             ty: Type::UInt(16),
             discriminant: None,
             default: FieldDefault::Bits(1000),
+            annotations: &[],
         },
         Field {
             name: "big",
@@ -309,6 +321,7 @@ mod defaulted {
             discriminant: None,
             // -2 as a 64-bit pattern.
             default: FieldDefault::Bits(18_446_744_073_709_551_614),
+            annotations: &[],
         },
         Field {
             name: "ratio",
@@ -317,6 +330,7 @@ mod defaulted {
             discriminant: None,
             // 1.5f64 is 0x3ff8000000000000.
             default: FieldDefault::Bits(4_609_434_218_613_702_656),
+            annotations: &[],
         },
         Field {
             name: "flag",
@@ -324,6 +338,7 @@ mod defaulted {
             ty: Type::Bool,
             discriminant: None,
             default: FieldDefault::Bits(1),
+            annotations: &[],
         },
     ];
 
@@ -366,10 +381,14 @@ mod defaulted {
         // the mask would report the default instead of what was written.
         let mut builder = Builder::new_default();
         let root = builder.init_root_struct(4, 0).unwrap();
-        root.set_u16_masked(builder.arena_mut(), 0, 1000, 1000).unwrap();      // write the default: stores 0
-        root.set_u64_masked(builder.arena_mut(), 1, 0u64, u64::MAX - 1).unwrap(); // write 0: stores 1
-        root.set_u64_masked(builder.arena_mut(), 2, 0, 0x3ff8_0000_0000_0000).unwrap();
-        root.set_bool_field_mask(builder.arena_mut(), 192, false, true).unwrap();
+        root.set_u16_masked(builder.arena_mut(), 0, 1000, 1000)
+            .unwrap(); // write the default: stores 0
+        root.set_u64_masked(builder.arena_mut(), 1, 0u64, u64::MAX - 1)
+            .unwrap(); // write 0: stores 1
+        root.set_u64_masked(builder.arena_mut(), 2, 0, 0x3ff8_0000_0000_0000)
+            .unwrap();
+        root.set_bool_field_mask(builder.arena_mut(), 192, false, true)
+            .unwrap();
         let bytes = builder.to_bytes().unwrap();
 
         let reader = Reader::new(&bytes).unwrap();
@@ -409,6 +428,7 @@ mod lists {
         ty: Type::UInt(16),
         discriminant: None,
         default: FieldDefault::Zero,
+        annotations: &[],
     }];
 
     static ITEM_SCHEMA: StructSchema = StructSchema {
@@ -428,6 +448,7 @@ mod lists {
         ty: ITEM_LIST_TYPE,
         discriminant: None,
         default: FieldDefault::Zero,
+        annotations: &[],
     }];
 
     static LISTS_SCHEMA: StructSchema = StructSchema {
@@ -442,10 +463,13 @@ mod lists {
     fn build() -> Vec<u8> {
         let mut builder = Builder::new_default();
         let root = builder.init_root_struct(0, 1).unwrap();
-        let items = root.init_struct_list(builder.arena_mut(), 0, 2, 1, 0).unwrap();
+        let items = root
+            .init_struct_list(builder.arena_mut(), 0, 2, 1, 0)
+            .unwrap();
         for (index, value) in [11u16, 22].into_iter().enumerate() {
             let item = root.get_struct_element(items, index).unwrap();
-            item.set_u32(builder.arena_mut(), 0, u32::from(value)).unwrap();
+            item.set_u32(builder.arena_mut(), 0, u32::from(value))
+                .unwrap();
         }
         builder.to_bytes().unwrap()
     }

@@ -43,6 +43,13 @@ pub enum Type {
     /// `Void`, which made a dynamic read of an interface field indistinguishable from an
     /// absent one.
     Interface,
+    /// An enumeration: a `u16` code in the data section plus the set of known codes.
+    ///
+    /// The wire carries only the code, so a reader facing one from a newer writer sees a
+    /// value the schema does not name. Reporting the schema (rather than a bare
+    /// `UInt(16)`) is what lets a dynamic caller pick a legal enumerant and tell an
+    /// unknown code apart from a known one.
+    Enum(&'static EnumSchema),
     /// An untyped pointer: the target is a struct or list decided at read time.
     AnyPointer,
     /// A **group**: a named view of the parent's storage, not a pointer.
@@ -62,6 +69,9 @@ impl PartialEq for Type {
             (Self::Struct(a), Self::Struct(b)) | (Self::Group(a), Self::Group(b)) => {
                 core::ptr::eq(*a, *b)
             }
+            // Two enums are the same type only when the schema is the same object: two
+            // distinct schemas with identical enumerants are still distinct names.
+            (Self::Enum(a), Self::Enum(b)) => core::ptr::eq(*a, *b),
             (Self::List(a), Self::List(b)) => a == b,
             // Payload-free variants: equal exactly when the variants match.
             (Self::Void, Self::Void)
@@ -87,8 +97,10 @@ impl Type {
         match self {
             Self::Void => Some(0),
             Self::Bool => Some(1),
-            // Integer and float widths are both stored directly in bits.
+            // Integer and float widths are both stored directly in bits. An enum is a
+            // `u16` code, so it occupies the same 16 bits a `UInt16` would.
             Self::UInt(w) | Self::Int(w) | Self::Float(w) => Some(u32::from(*w)),
+            Self::Enum(_) => Some(16),
             Self::Text
             | Self::Data
             | Self::Interface
@@ -121,6 +133,8 @@ impl Type {
                 32 => ElementSize::FourBytes,
                 _ => ElementSize::EightBytes,
             },
+            // An enum is a `u16` code, so a list of one is a two-byte list.
+            Self::Enum(_) => ElementSize::TwoBytes,
             Self::Text
             | Self::Data
             | Self::Interface
@@ -220,6 +234,45 @@ impl FieldDefault {
     }
 }
 
+/// An enum's shape: the codes it names.
+///
+/// The wire stores only the code, so this is what turns a code into a name and back.
+/// An unknown code is not an error at the wire level (a newer writer may have added
+/// enumerants), so a lookup returns `None` rather than failing.
+#[derive(Debug)]
+pub struct EnumSchema {
+    /// Name as written in the schema, for error messages.
+    pub name: &'static str,
+    /// The enumerants, in declaration order.
+    pub enumerants: &'static [Enumerant],
+}
+
+impl EnumSchema {
+    /// The name of the enumerant with this code, or `None` when the code is not named.
+    #[must_use]
+    pub fn name_of(&self, code: u16) -> Option<&'static str> {
+        self.enumerants
+            .iter()
+            .find(|e| e.code == code)
+            .map(|e| e.name)
+    }
+
+    /// Whether the schema names this code.
+    #[must_use]
+    pub fn is_known(&self, code: u16) -> bool {
+        self.enumerants.iter().any(|e| e.code == code)
+    }
+}
+
+/// One named enumerant: a code and the name the schema gave it.
+#[derive(Debug)]
+pub struct Enumerant {
+    /// The name as written in the schema.
+    pub name: &'static str,
+    /// The code the wire carries.
+    pub code: u16,
+}
+
 /// One field of a struct.
 #[derive(Debug)]
 pub struct Field {
@@ -236,6 +289,27 @@ pub struct Field {
     /// A dynamic reader needs this to produce the logical value; a generated accessor
     /// has the mask baked into its body and does not read this field.
     pub default: FieldDefault,
+    /// Annotations applied to this field, in declaration order.
+    ///
+    /// An annotation is schema-level metadata: the compiler does not interpret it, but a
+    /// tool can. `fill.capnp` in the examples uses one to bound a numeric range and
+    /// another to name a list of choices, and both are read here rather than being
+    /// compiled into the accessors.
+    pub annotations: &'static [Annotation],
+}
+
+/// One annotation applied to a declaration.
+///
+/// The value is an ordinary Cap'n Proto object, so it is carried the same way a field
+/// default is: scalars as bits or bytes, and structs/lists as a reader over a `static`
+/// message the generator embedded. A caller that knows the annotation's schema reads
+/// the value through it.
+#[derive(Debug)]
+pub struct Annotation {
+    /// The annotation node's id, which is what identifies the annotation.
+    pub id: u64,
+    /// The annotation's value.
+    pub value: FieldDefault,
 }
 
 /// A struct's shape: its size and its fields.
@@ -297,6 +371,19 @@ pub enum Value<'a> {
     Data(&'a [u8]),
     /// A nested struct, read dynamically.
     Struct(DynamicStruct<'a>),
+    /// An enumeration value: the `u16` code the wire carries, plus the schema that
+    /// says which codes it names.
+    ///
+    /// Carrying the schema (not just the number) is what separates "this is a known
+    /// enumerant" from "this code came from a newer writer": a caller that only has a
+    /// number cannot tell those apart, and an unknown code written back would fail a
+    /// peer that validates.
+    Enum {
+        /// The code the wire carries.
+        code: u16,
+        /// The schema naming the legal codes.
+        schema: &'static EnumSchema,
+    },
     /// A capability table index.
     ///
     /// The wire carries an index, not an object; resolving it belongs to the RPC layer,
@@ -322,6 +409,21 @@ pub struct ListValue<'a> {
 }
 
 impl<'a> ListValue<'a> {
+    /// A typed view of a list an `AnyList` resolved, for a caller that knows the
+    /// element type from its schema.
+    ///
+    /// An annotation's value arrives as an untyped `AnyList` — the wire does not carry
+    /// the schema — so a tool that looks one up by id needs this to read the elements
+    /// with the type the annotation declares.
+    #[must_use]
+    pub fn from_any(list: crate::any::AnyList<'a, 'a>, element: &'static Type) -> Self {
+        Self {
+            list: list.list_body(),
+            msg: list.message(),
+            element,
+        }
+    }
+
     /// Number of elements.
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -478,6 +580,15 @@ fn read_element<'a>(
                 _ => return Err(Error::NotAList),
             })
         }
+        Type::Enum(schema) => {
+            // An enum list is a two-byte list, so the element is read like a `u16`. A
+            // list of enums has no per-element default: the wire stores the code as-is.
+            let bytes = crate::wire::element_bytes(list, index, msg)?;
+            Ok(Value::Enum {
+                code: u16::from_le_bytes(bytes.try_into().map_err(|_| Error::NotAList)?),
+                schema,
+            })
+        }
         Type::Float(w) => {
             let bytes = crate::wire::element_bytes(list, index, msg)?;
             Ok(Value::Float(if *w == 32 {
@@ -598,6 +709,13 @@ impl core::fmt::Debug for Printable<'_> {
             }
             Value::Struct(s) => write!(f, "{s:?}"),
             Value::List(l) => write!(f, "{l:?}"),
+            // A known enumerant prints by name and an unknown one by code: the code is
+            // the only thing there is to say, and hiding it would make a newer writer's
+            // value look absent.
+            Value::Enum { code, schema } => match schema.name_of(*code) {
+                Some(name) => f.write_str(name),
+                None => write!(f, "{code}"),
+            },
         }
     }
 }
@@ -716,6 +834,15 @@ impl<'a> DynamicStruct<'a> {
                     .get_u32_masked(offset, u32::try_from(bits.bits()).unwrap_or(u32::MAX)),
             ))),
             Type::UInt(_) => Ok(Value::UInt(self.reader.get_u64_masked(offset, bits.bits()))),
+            // An enum is a `u16` code in the data section, read through the same
+            // default mask a `UInt16` field uses: a schema may declare a non-zero
+            // enumerant as the default, and the wire then stores `code XOR default`.
+            Type::Enum(schema) => Ok(Value::Enum {
+                code: self
+                    .reader
+                    .get_u16_masked(offset, u16::try_from(bits.bits()).unwrap_or(u16::MAX)),
+                schema,
+            }),
             // A signed field is stored as the unsigned bit pattern of its width, so the
             // mask applies at that width and the conversion happens afterwards.
             Type::Int(8) => Ok(Value::Int(i64::from(
@@ -943,6 +1070,25 @@ impl DynamicStructBuilder {
             (Type::UInt(_), Value::UInt(v)) => {
                 self.builder.set_u64_masked(arena, offset, *v, bits.bits())
             }
+            // An enum is a `u16` code: the write is an integer write with the field's
+            // default mask, exactly like `UInt16`. A code the schema does not name is
+            // written as given — the sender may know an enumerant this build does not,
+            // and refusing it would make schema evolution one-way.
+            (Type::Enum(_), Value::Enum { code, .. }) => self.builder.set_u16_masked(
+                arena,
+                offset,
+                *code,
+                u16::try_from(bits.bits()).unwrap_or(u16::MAX),
+            ),
+            // A bare `UInt` is accepted too: a caller that only has the code (from a
+            // message read by an older build, say) should not have to look up a schema.
+            (Type::Enum(_), Value::UInt(v)) => self.builder.set_u16_masked(
+                arena,
+                offset,
+                u16::try_from(*v)
+                    .map_err(|_| Error::BuildFailed("enum code does not fit UInt16"))?,
+                u16::try_from(bits.bits()).unwrap_or(u16::MAX),
+            ),
             // A signed field stores its unsigned bit pattern, so the mask applies at that
             // width and the conversion happens on the way in.
             // A signed value's wire form is its two's-complement bit pattern at the
@@ -1025,6 +1171,288 @@ impl DynamicStructBuilder {
             }
             _ => Err(Error::BuildFailed("value does not match the field's type")),
         }
+    }
+
+    /// Selects a union member without writing a value.
+    ///
+    /// A `Void` arm has no storage of its own: selecting it *is* the write. Without
+    /// this a dynamic caller could only express the arms that carry data.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the field is not a union member.
+    /// - [`Error::OutOfBounds`] when the discriminant slot is outside the data section.
+    pub fn set_which<A: crate::message::Allocator>(
+        &self,
+        arena: &mut crate::message::arena::Arena<A>,
+        field: &'static Field,
+    ) -> Result<()> {
+        let Some(discriminant) = field.discriminant else {
+            return Err(Error::BuildFailed("field is not a union member"));
+        };
+        let offset = self
+            .schema
+            .discriminant_offset
+            .ok_or(Error::BuildFailed("schema has no discriminant"))?;
+        self.builder.set_u16(arena, offset as usize, discriminant)
+    }
+
+    /// Allocates field `field` as a nested struct and returns a view of it.
+    ///
+    /// ## Why dynamic writing needs `init`
+    ///
+    /// [`Self::set`] writes a *value*, which for a struct means copying a complete one
+    /// from somewhere else. A caller that fills fields incrementally — a random data
+    /// generator, a schema-driven editor — has no complete value to hand over, so it
+    /// needs the allocation and the handle separately.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the field is not a struct or group.
+    /// - [`Error::OutOfBounds`] when the slot is outside its section.
+    pub fn init_struct<A: crate::message::Allocator>(
+        &self,
+        arena: &mut crate::message::arena::Arena<A>,
+        field: &'static Field,
+    ) -> Result<Self> {
+        let (schema, offset) = match field.ty {
+            // A group has no storage of its own: the parent handle *is* the group's
+            // storage, viewed through the group's schema.
+            Type::Group(schema) => {
+                return Ok(Self::new(self.builder, schema));
+            }
+            Type::Struct(schema) => (schema, Self::field_offset(field)?),
+            _ => return Err(Error::NotAStruct),
+        };
+        self.select_if_union(arena, field)?;
+        let child =
+            self.builder
+                .init_struct(arena, offset, schema.data_words, schema.pointer_count)?;
+        Ok(Self::new(child, schema))
+    }
+
+    /// Allocates field `field` as a list and returns the raw body to fill.
+    ///
+    /// The element type decides the allocation: a struct list needs its element shape,
+    /// a primitive list its width, and a pointer list one word per element.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the field is not a list.
+    /// - [`Error::OutOfBounds`] when the slot is outside its section.
+    pub fn init_list<A: crate::message::Allocator>(
+        &self,
+        arena: &mut crate::message::arena::Arena<A>,
+        field: &'static Field,
+        count: usize,
+    ) -> Result<crate::wire::ListBody> {
+        let Type::List(element) = field.ty else {
+            return Err(Error::NotAList);
+        };
+        let offset = Self::field_offset(field)?;
+        self.select_if_union(arena, field)?;
+        if let Type::Struct(schema) = element {
+            return self.builder.init_struct_list(
+                arena,
+                offset,
+                count,
+                schema.data_words,
+                schema.pointer_count,
+            );
+        }
+        self.builder
+            .init_list(arena, offset, element.element_size(), count)
+    }
+
+    /// Writes text into `field` and returns nothing: text is a whole value, so there is
+    /// no separate initialization step. Present for symmetry with
+    /// [`Self::init_struct`] and [`Self::init_list`].
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when the field is not `Text`.
+    /// - [`Error::OutOfBounds`] when the slot is outside its section.
+    pub fn init_text<A: crate::message::Allocator>(
+        &self,
+        arena: &mut crate::message::arena::Arena<A>,
+        field: &'static Field,
+        text: &str,
+    ) -> Result<()> {
+        if !matches!(field.ty, Type::Text) {
+            return Err(Error::NotAText);
+        }
+        let offset = Self::field_offset(field)?;
+        self.select_if_union(arena, field)?;
+        self.builder.set_text(arena, offset, text)
+    }
+
+    /// Writes one element of a list that `init_list` or [`Self::init_list_element`]
+    /// allocated.
+    ///
+    /// The destination body carries the element type, so this is the write counterpart
+    /// of [`ListValue::get`]: the same `Type` decides how the element is encoded.
+    ///
+    /// # Errors
+    /// - [`Error::BuildFailed`] when `value`'s variant does not match the element type.
+    /// - [`Error::OutOfBounds`] when `index` is past the list.
+    pub fn set_list_element<A: crate::message::Allocator>(
+        &self,
+        arena: &mut crate::message::arena::Arena<A>,
+        list: crate::wire::ListBody,
+        index: usize,
+        element: &'static Type,
+        value: &Value<'_>,
+    ) -> Result<()> {
+        match (element, value) {
+            (Type::Void, Value::Void) => Ok(()),
+            (Type::Bool, Value::Bool(v)) => {
+                self.builder.set_bool_list_element(arena, list, index, *v)
+            }
+            (Type::UInt(8), Value::UInt(v)) => {
+                let bytes = u8::try_from(*v)
+                    .map_err(|_| Error::BuildFailed("value does not fit UInt8"))?
+                    .to_le_bytes();
+                self.builder
+                    .set_primitive_list_element(arena, list, index, &bytes)
+            }
+            (Type::UInt(16), Value::UInt(v)) => {
+                let bytes = u16::try_from(*v)
+                    .map_err(|_| Error::BuildFailed("value does not fit UInt16"))?
+                    .to_le_bytes();
+                self.builder
+                    .set_primitive_list_element(arena, list, index, &bytes)
+            }
+            (Type::UInt(32), Value::UInt(v)) => {
+                let bytes = u32::try_from(*v)
+                    .map_err(|_| Error::BuildFailed("value does not fit UInt32"))?
+                    .to_le_bytes();
+                self.builder
+                    .set_primitive_list_element(arena, list, index, &bytes)
+            }
+            (Type::UInt(_), Value::UInt(v)) => {
+                self.builder
+                    .set_primitive_list_element(arena, list, index, &v.to_le_bytes())
+            }
+            (Type::Int(8), Value::Int(v)) => {
+                let narrowed =
+                    i8::try_from(*v).map_err(|_| Error::BuildFailed("value does not fit Int8"))?;
+                self.builder
+                    .set_primitive_list_element(arena, list, index, &narrowed.to_le_bytes())
+            }
+            (Type::Int(16), Value::Int(v)) => {
+                let narrowed = i16::try_from(*v)
+                    .map_err(|_| Error::BuildFailed("value does not fit Int16"))?;
+                self.builder
+                    .set_primitive_list_element(arena, list, index, &narrowed.to_le_bytes())
+            }
+            (Type::Int(32), Value::Int(v)) => {
+                let narrowed = i32::try_from(*v)
+                    .map_err(|_| Error::BuildFailed("value does not fit Int32"))?;
+                self.builder
+                    .set_primitive_list_element(arena, list, index, &narrowed.to_le_bytes())
+            }
+            (Type::Int(_), Value::Int(v)) => {
+                self.builder
+                    .set_primitive_list_element(arena, list, index, &v.to_le_bytes())
+            }
+            (Type::Float(32), Value::Float(v)) => {
+                // A 32-bit element takes the value narrowed, the same as a `set_f32`.
+                #[allow(clippy::cast_possible_truncation)]
+                let narrowed = *v as f32;
+                self.builder
+                    .set_primitive_list_element(arena, list, index, &narrowed.to_le_bytes())
+            }
+            (Type::Float(_), Value::Float(v)) => {
+                self.builder
+                    .set_primitive_list_element(arena, list, index, &v.to_le_bytes())
+            }
+            // An enum element is a `u16` code on the wire.
+            (Type::Enum(_), Value::Enum { code, .. }) => {
+                self.builder
+                    .set_primitive_list_element(arena, list, index, &code.to_le_bytes())
+            }
+            (Type::Enum(_), Value::UInt(v)) => {
+                let code = u16::try_from(*v)
+                    .map_err(|_| Error::BuildFailed("enum code does not fit UInt16"))?;
+                self.builder
+                    .set_primitive_list_element(arena, list, index, &code.to_le_bytes())
+            }
+            (Type::Text, Value::Text(bytes)) => self.builder.set_pointer_list_text(
+                arena,
+                list,
+                index,
+                core::str::from_utf8(bytes).map_err(|_| Error::BuildFailed("text is not UTF-8"))?,
+            ),
+            (Type::Data, Value::Data(bytes)) => self
+                .builder
+                .set_pointer_list_data(arena, list, index, bytes),
+            _ => Err(Error::BuildFailed(
+                "value does not match the element's type",
+            )),
+        }
+    }
+
+    /// Allocates element `index` of a pointer list as a nested list of `count` elements
+    /// and returns its body.
+    ///
+    /// # Errors
+    /// - [`Error::NotAList`] when this is not a pointer list.
+    /// - [`Error::OutOfBounds`] when `index` is past the list.
+    pub fn init_list_element<A: crate::message::Allocator>(
+        &self,
+        arena: &mut crate::message::arena::Arena<A>,
+        list: crate::wire::ListBody,
+        index: usize,
+        element: &'static Type,
+        count: usize,
+    ) -> Result<crate::wire::ListBody> {
+        match element {
+            // A struct element needs the tag's element shape, which is why this is a
+            // separate call from the primitive case.
+            Type::Struct(schema) => self.builder.init_struct_list_element(
+                arena,
+                list,
+                index,
+                count,
+                schema.data_words,
+                schema.pointer_count,
+            ),
+            other => self.builder.init_pointer_list_element(
+                arena,
+                list,
+                index,
+                other.element_size(),
+                count,
+            ),
+        }
+    }
+
+    /// A dynamic view of element `index` of a struct list.
+    ///
+    /// # Errors
+    /// - [`Error::NotAStruct`] when `list`'s elements are not structs.
+    /// - [`Error::OutOfBounds`] when `index` is past the list.
+    pub fn struct_element(
+        &self,
+        list: crate::wire::ListBody,
+        index: usize,
+        schema: &'static StructSchema,
+    ) -> Result<Self> {
+        let child = self.builder.get_struct_element(list, index)?;
+        Ok(Self::new(child, schema))
+    }
+
+    /// The data/pointer slot index a field addresses.
+    fn field_offset(field: &'static Field) -> Result<usize> {
+        usize::try_from(field.offset).map_err(|_| Error::OutOfBounds)
+    }
+
+    /// Selects `field`'s union member, when it is one, before writing it.
+    fn select_if_union<A: crate::message::Allocator>(
+        &self,
+        arena: &mut crate::message::arena::Arena<A>,
+        field: &'static Field,
+    ) -> Result<()> {
+        if field.discriminant.is_some() {
+            self.set_which(arena, field)?;
+        }
+        Ok(())
     }
 }
 
@@ -1234,6 +1662,7 @@ mod tests {
                 ty: Type::UInt(32),
                 discriminant: None,
                 default: FieldDefault::Zero,
+                annotations: &[],
             },
             Field {
                 name: "name",
@@ -1241,6 +1670,7 @@ mod tests {
                 ty: Type::Text,
                 discriminant: None,
                 default: FieldDefault::Zero,
+                annotations: &[],
             },
             Field {
                 name: "items",
@@ -1248,6 +1678,7 @@ mod tests {
                 ty: Type::List(&TEXT),
                 discriminant: None,
                 default: FieldDefault::Zero,
+                annotations: &[],
             },
         ];
         static SCHEMA: StructSchema = StructSchema {

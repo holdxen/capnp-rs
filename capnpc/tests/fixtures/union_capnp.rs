@@ -101,6 +101,7 @@ pub mod test_old_union_version {
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(0),
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "b",
@@ -108,6 +109,7 @@ pub mod test_old_union_version {
             ty: ::capnp::schema::Type::UInt(64),
             discriminant: Some(1),
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
 }
@@ -266,6 +268,7 @@ pub mod test_new_union_version {
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(0),
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "b",
@@ -273,6 +276,7 @@ pub mod test_new_union_version {
             ty: ::capnp::schema::Type::UInt(64),
             discriminant: Some(1),
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "c",
@@ -280,6 +284,7 @@ pub mod test_new_union_version {
             ty: ::capnp::schema::Type::Text,
             discriminant: Some(2),
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
     ];
 }

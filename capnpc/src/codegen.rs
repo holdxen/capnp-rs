@@ -1153,6 +1153,86 @@ fn write_enum(out: &mut String, node: &Node, path: &[String]) {
     let _ = writeln!(out, "        Self::from_code(code).ok_or(code)");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "}}");
+
+    // The schema description, so a dynamic caller can pick a legal enumerant and tell
+    // an unknown code from a named one. Generated accessors do not need it — their
+    // `from_code` has the same table baked in — but a reflect-driven writer does.
+    let schema_name = schema_static_name(&short_name(node));
+    let enumerants_name = format!("{schema_name}_ENUMERANTS");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "/// The schema description for [`{name}`].");
+    let _ = writeln!(
+        out,
+        "pub static {schema_name}: ::capnp::schema::EnumSchema = ::capnp::schema::EnumSchema {{"
+    );
+    let _ = writeln!(out, "    name: {:?},", short_name(node));
+    let _ = writeln!(out, "    enumerants: &{enumerants_name},");
+    let _ = writeln!(out, "}};");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "static {enumerants_name}: &[::capnp::schema::Enumerant] = &["
+    );
+    for e in &node.enumerants {
+        let _ = writeln!(out, "    ::capnp::schema::Enumerant {{");
+        let _ = writeln!(out, "        name: {:?},", e.name.replace('"', "\\\""));
+        let _ = writeln!(out, "        code: {},", e.code_order);
+        let _ = writeln!(out, "    }},");
+    }
+    let _ = writeln!(out, "];");
+}
+
+/// Emits the `annotations` field of a generated `schema::Field`.
+///
+/// Each annotation is an id plus a value, so a tool that knows the annotation's schema
+/// can read it. The value is written the same way a field default is: scalars as bits
+/// or bytes, structs and lists as a `static` reader over an embedded message. That
+/// symmetry is deliberate — both are `schema.capnp` `Value`s, and the reader that
+/// consumes one already understands the other.
+///
+/// The array is inline rather than a named `static`: it appears inside a `static`
+/// initializer, so a reference to it is promoted to `'static` without naming it.
+fn write_field_annotations(out: &mut String, field: &Field) {
+    if field.annotations.is_empty() {
+        let _ = writeln!(out, "            annotations: &[],");
+        return;
+    }
+    // A value that needs a reader (a struct or list) cannot be expressed inline as a
+    // `static` initializer: `Reader::from_segments` is `const fn`, so it could, but the
+    // segment array would need a name per annotation. Those values are emitted by
+    // `write_annotation_readers` instead and referenced here by name.
+    let _ = writeln!(out, "            annotations: &[");
+    for annotation in &field.annotations {
+        let _ = writeln!(out, "                ::capnp::schema::Annotation {{");
+        let _ = writeln!(out, "                    id: {},", annotation.id);
+        let _ = writeln!(
+            out,
+            "                    value: {},",
+            annotation_value_expr(field, annotation)
+        );
+        let _ = writeln!(out, "                }},");
+    }
+    let _ = writeln!(out, "            ],");
+}
+
+/// The `static` reader name for an annotation's object value.
+fn annotation_reader_name(field: &Field, id: u64) -> String {
+    format!(
+        "ANNOTATION_{}_{}_{id}",
+        to_snake_case(&field.name).to_uppercase(),
+        field.offset
+    )
+}
+
+/// The expression naming one annotation's value.
+fn annotation_value_expr(field: &Field, annotation: &crate::schema::AnnotationValue) -> String {
+    match &annotation.value {
+        crate::schema::Default::Object(bytes) if !bytes.is_empty() => format!(
+            "::capnp::schema::FieldDefault::Pointer(&{})",
+            annotation_reader_name(field, annotation.id)
+        ),
+        other => default_expr(other),
+    }
 }
 
 /// `PhoneNumber` -> `PhoneNumber`, `some_value` -> `SomeValue`.
@@ -1391,11 +1471,19 @@ fn write_schema_table(out: &mut String, node: &Node, path: &[String], modules: &
     let _ = writeln!(out, "        fields: &{name}_FIELDS,");
     let _ = writeln!(out, "    }};\n");
 
-    // A pointer default's object has to exist before the table that points at it.
+    // A pointer default's object has to exist before the table that points at it, and
+    // so does an annotation's: both are `Value`s whose pointer arms carry an object.
     for field in sorted_fields(node) {
         if let crate::schema::Default::Object(bytes) = &field.default {
             if !bytes.is_empty() {
                 write_default_reader(out, &default_reader_name(field), bytes);
+            }
+        }
+        for annotation in &field.annotations {
+            if let crate::schema::Default::Object(bytes) = &annotation.value {
+                if !bytes.is_empty() {
+                    write_default_reader(out, &annotation_reader_name(field, annotation.id), bytes);
+                }
             }
         }
     }
@@ -1433,6 +1521,7 @@ fn write_schema_table(out: &mut String, node: &Node, path: &[String], modules: &
             other => default_expr(other),
         };
         let _ = writeln!(out, "            default: {default},");
+        write_field_annotations(out, field);
         let _ = writeln!(out, "        }},");
     }
     let _ = writeln!(out, "    ];");
@@ -1466,7 +1555,13 @@ fn schema_type(
             let inner = schema_static_path(*id, path, modules);
             format!("::capnp::schema::Type::Struct(&{inner})")
         }
-        SchemaType::Enum(_) => "::capnp::schema::Type::UInt(16)".to_string(),
+        SchemaType::Enum(id) => {
+            // An enum field's schema is the enum's own `EnumSchema` static, which names
+            // the legal codes. Reporting a bare `UInt(16)` here (the previous shape)
+            // left a dynamic caller unable to tell an unknown code from a known one.
+            let schema = schema_static_path(*id, path, modules);
+            format!("::capnp::schema::Type::Enum(&{schema})")
+        }
         // An interface field is a capability index, which this schema vocabulary does
         // not describe; `Void` says so rather than naming a type that is not one. An
         // unsupported type is in the same position, so it degrades the same way.
@@ -1515,6 +1610,11 @@ fn list_element_static(element: &Type, from: &[String], modules: &[(u64, String)
         SchemaType::Int(w) => format!("&::capnp::schema::Type::Int({w})"),
         SchemaType::UInt(w) => format!("&::capnp::schema::Type::UInt({w})"),
         SchemaType::Float(w) => format!("&::capnp::schema::Type::Float({w})"),
+        // A list of enums is a two-byte list, and its schema is the enum's.
+        SchemaType::Enum(id) => {
+            let schema = schema_static_path(*id, from, modules);
+            format!("&::capnp::schema::Type::Enum(&{schema})")
+        }
         // An interface element is a table index in a pointer slot, so it reads as one.
         SchemaType::Interface(_) => "&::capnp::schema::Type::Interface".to_string(),
         SchemaType::AnyPointer => "&::capnp::schema::Type::AnyPointer".to_string(),

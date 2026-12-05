@@ -62,6 +62,7 @@ pub fn dynamic_round_trip() {
         ty: Type::UInt(32),
         discriminant: None,
         default: FieldDefault::Bits(1000),
+        annotations: &[],
     }];
     static SCHEMA: StructSchema = StructSchema {
         name: "Sample",

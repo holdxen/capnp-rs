@@ -81,6 +81,7 @@ pub mod message {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "kind",
@@ -88,6 +89,7 @@ pub mod message {
             ty: ::capnp::schema::Type::UInt(16),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "body",
@@ -95,6 +97,7 @@ pub mod message {
             ty: ::capnp::schema::Type::Group(&self::body::BODY_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     pub mod attachment {
@@ -203,6 +206,7 @@ pub mod message {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "size",
@@ -210,6 +214,7 @@ pub mod message {
             ty: ::capnp::schema::Type::UInt(64),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "tags",
@@ -217,6 +222,7 @@ pub mod message {
             ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Text),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "preview",
@@ -224,6 +230,7 @@ pub mod message {
             ty: ::capnp::schema::Type::Struct(&super::preview::PREVIEW_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -411,6 +418,7 @@ pub mod message {
             ty: ::capnp::schema::Type::Text,
             discriminant: Some(0),
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "attachment",
@@ -418,6 +426,7 @@ pub mod message {
             ty: ::capnp::schema::Type::Struct(&super::attachment::ATTACHMENT_SCHEMA),
             discriminant: Some(1),
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "reaction",
@@ -425,6 +434,7 @@ pub mod message {
             ty: ::capnp::schema::Type::Text,
             discriminant: Some(2),
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "none",
@@ -432,6 +442,7 @@ pub mod message {
             ty: ::capnp::schema::Type::Void,
             discriminant: Some(3),
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -544,6 +555,7 @@ impl ::core::convert::TryFrom<u16> for Kind {
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "height",
@@ -551,6 +563,7 @@ impl ::core::convert::TryFrom<u16> for Kind {
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "format",
@@ -558,6 +571,7 @@ impl ::core::convert::TryFrom<u16> for Kind {
             ty: ::capnp::schema::Type::UInt(16),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
         pub mod format {
@@ -1019,6 +1033,7 @@ pub mod chat {
             ty: ::capnp::schema::Type::Struct(&super::super::message::MESSAGE_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -1099,6 +1114,7 @@ pub mod chat {
             ty: ::capnp::schema::Type::UInt(64),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -1250,6 +1266,7 @@ pub mod chat {
             ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Struct(&super::super::message::MESSAGE_SCHEMA)),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -1337,6 +1354,7 @@ pub mod chat {
             ty: ::capnp::schema::Type::Interface,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -1417,6 +1435,7 @@ pub mod chat {
             ty: ::capnp::schema::Type::UInt(64),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -1497,6 +1516,7 @@ pub mod chat {
             ty: ::capnp::schema::Type::UInt(64),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -1577,6 +1597,7 @@ pub mod chat {
             ty: ::capnp::schema::Type::Bool,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -1826,6 +1847,7 @@ pub mod subscriber {
             ty: ::capnp::schema::Type::UInt(64),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "message",
@@ -1833,6 +1855,7 @@ pub mod subscriber {
             ty: ::capnp::schema::Type::Struct(&super::super::message::MESSAGE_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }

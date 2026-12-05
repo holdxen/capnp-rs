@@ -95,6 +95,7 @@ pub mod pair {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "b",
@@ -102,6 +103,7 @@ pub mod pair {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
     ];
 }

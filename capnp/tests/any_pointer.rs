@@ -6,8 +6,10 @@
 //! same value as [`capnp::schema::Value::AnyPointer`].
 
 use capnp::any::AnyPointer;
-use capnp::message::{Builder, Budget, Reader};
-use capnp::schema::{DynamicStruct, DynamicStructBuilder, Field, FieldDefault, StructSchema, Type, Value};
+use capnp::message::{Budget, Builder, Reader};
+use capnp::schema::{
+    DynamicStruct, DynamicStructBuilder, Field, FieldDefault, StructSchema, Type, Value,
+};
 use capnp::wire::ElementSize;
 
 static HOLDER_FIELDS: &[Field] = &[Field {
@@ -16,6 +18,7 @@ static HOLDER_FIELDS: &[Field] = &[Field {
     ty: Type::AnyPointer,
     discriminant: None,
     default: FieldDefault::Zero,
+    annotations: &[],
 }];
 
 static HOLDER: StructSchema = StructSchema {
@@ -34,6 +37,7 @@ static LIST_HOLDER_FIELDS: &[Field] = &[Field {
     ty: Type::List(&ANY_POINTER_TYPE),
     discriminant: None,
     default: FieldDefault::Zero,
+    annotations: &[],
 }];
 
 static LIST_HOLDER: StructSchema = StructSchema {
@@ -61,7 +65,8 @@ fn copies_a_struct_object_into_an_any_pointer_field() {
 
     let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 1).unwrap();
-    root.set_any_pointer(builder.arena_mut(), 0, &source_pointer).unwrap();
+    root.set_any_pointer(builder.arena_mut(), 0, &source_pointer)
+        .unwrap();
     let dest_bytes = builder.to_bytes().unwrap();
 
     let dest = Reader::new(&dest_bytes).unwrap();
@@ -79,10 +84,14 @@ fn copies_a_list_object_into_an_any_pointer_field() {
     // Source: root struct whose pointer slot 0 is a list of structs, each one word.
     let mut src_builder = Builder::new_default();
     let src_root = src_builder.init_root_struct(0, 1).unwrap();
-    let list = src_root.init_struct_list(src_builder.arena_mut(), 0, 2, 1, 0).unwrap();
+    let list = src_root
+        .init_struct_list(src_builder.arena_mut(), 0, 2, 1, 0)
+        .unwrap();
     for index in 0..2u32 {
         let element = src_root.get_struct_element(list, index as usize).unwrap();
-        element.set_u32(src_builder.arena_mut(), 0, index + 7).unwrap();
+        element
+            .set_u32(src_builder.arena_mut(), 0, index + 7)
+            .unwrap();
     }
     let src_bytes = src_builder.to_bytes().unwrap();
     let src_reader = Reader::new(&src_bytes).unwrap();
@@ -91,7 +100,8 @@ fn copies_a_list_object_into_an_any_pointer_field() {
 
     let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 1).unwrap();
-    root.set_any_pointer(builder.arena_mut(), 0, &source_pointer).unwrap();
+    root.set_any_pointer(builder.arena_mut(), 0, &source_pointer)
+        .unwrap();
     let dest_bytes = builder.to_bytes().unwrap();
 
     let dest = Reader::new(&dest_bytes).unwrap();
@@ -129,7 +139,11 @@ fn dynamic_struct_reads_and_writes_an_any_pointer() {
     let root = builder.init_root_struct(0, 1).unwrap();
     let holder = DynamicStructBuilder::new(root, &HOLDER);
     holder
-        .set(builder.arena_mut(), "value", &Value::AnyPointer(source.root_any_pointer()))
+        .set(
+            builder.arena_mut(),
+            "value",
+            &Value::AnyPointer(source.root_any_pointer()),
+        )
         .unwrap();
     let dest_bytes = builder.to_bytes().unwrap();
 
@@ -149,17 +163,28 @@ fn dynamic_struct_reads_and_writes_an_any_pointer() {
 fn any_list_reports_a_primitive_element_size() {
     let mut src_builder = Builder::new_default();
     let src_root = src_builder.init_root_struct(0, 1).unwrap();
-    let list = src_root.init_list(src_builder.arena_mut(), 0, ElementSize::Byte, 3).unwrap();
+    let list = src_root
+        .init_list(src_builder.arena_mut(), 0, ElementSize::Byte, 3)
+        .unwrap();
     for index in 0..3usize {
         src_root
-            .set_primitive_list_element(src_builder.arena_mut(), list, index, &[u8::try_from(index).unwrap()])
+            .set_primitive_list_element(
+                src_builder.arena_mut(),
+                list,
+                index,
+                &[u8::try_from(index).unwrap()],
+            )
             .unwrap();
     }
     let src_bytes = src_builder.to_bytes().unwrap();
     let src_reader = Reader::new(&src_bytes).unwrap();
     let mut budget = Budget::default_limits();
     let src_root = src_reader.root(&mut budget).unwrap();
-    let any = src_root.any_pointer(0).unwrap().as_list(&mut budget).unwrap();
+    let any = src_root
+        .any_pointer(0)
+        .unwrap()
+        .as_list(&mut budget)
+        .unwrap();
     assert_eq!(any.len(), 3);
     assert_eq!(any.element_size(), ElementSize::Byte);
     assert!(!any.is_struct_list());
@@ -190,10 +215,20 @@ fn dynamic_struct_writes_a_list_of_any_pointer() {
         .init_list(source_builder.arena_mut(), 0, ElementSize::Pointer, 2)
         .unwrap();
     source_root
-        .set_pointer_list_any_pointer(source_builder.arena_mut(), list, 0, &first.root_any_pointer())
+        .set_pointer_list_any_pointer(
+            source_builder.arena_mut(),
+            list,
+            0,
+            &first.root_any_pointer(),
+        )
         .unwrap();
     source_root
-        .set_pointer_list_any_pointer(source_builder.arena_mut(), list, 1, &second.root_any_pointer())
+        .set_pointer_list_any_pointer(
+            source_builder.arena_mut(),
+            list,
+            1,
+            &second.root_any_pointer(),
+        )
         .unwrap();
     let source_bytes = source_builder.to_bytes().unwrap();
     let source = Reader::new(&source_bytes).unwrap();
@@ -210,7 +245,9 @@ fn dynamic_struct_writes_a_list_of_any_pointer() {
     let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 1).unwrap();
     let holder = DynamicStructBuilder::new(root, &LIST_HOLDER);
-    holder.set(builder.arena_mut(), "items", &Value::List(source_items)).unwrap();
+    holder
+        .set(builder.arena_mut(), "items", &Value::List(source_items))
+        .unwrap();
     let dest_bytes = builder.to_bytes().unwrap();
 
     let dest = Reader::new(&dest_bytes).unwrap();

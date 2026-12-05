@@ -457,6 +457,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::Float(64),
             discriminant: Some(0),
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "previousResult",
@@ -464,6 +465,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::Interface,
             discriminant: Some(1),
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "parameter",
@@ -471,6 +473,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::UInt(32),
             discriminant: Some(2),
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "call",
@@ -478,6 +481,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::Group(&self::call::CALL_SCHEMA),
             discriminant: Some(3),
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
         pub mod call {
@@ -579,6 +583,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::Interface,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "params",
@@ -586,6 +591,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Struct(&super::EXPRESSION_SCHEMA)),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
         }
@@ -710,6 +716,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::Struct(&super::expression::EXPRESSION_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -1033,6 +1040,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::Float(64),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
         }
@@ -1149,6 +1157,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::Interface,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -1286,6 +1295,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::Int(32),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "body",
@@ -1293,6 +1303,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::Struct(&super::expression::EXPRESSION_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -1554,6 +1565,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::List(&::capnp::schema::Type::Float(64)),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
         }
@@ -1652,6 +1664,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::Float(64),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
         }
@@ -1768,6 +1781,7 @@ pub mod calculator {
             ty: ::capnp::schema::Type::Interface,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -1910,6 +1924,7 @@ impl ::core::convert::TryFrom<u16> for Operator {
             ty: ::capnp::schema::Type::UInt(16),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -2025,6 +2040,7 @@ impl ::core::convert::TryFrom<u16> for Operator {
             ty: ::capnp::schema::Type::Interface,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }

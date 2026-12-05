@@ -230,6 +230,7 @@ pub mod hello_world {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
     ];
     }
@@ -353,6 +354,7 @@ pub mod hello_world {
             ty: ::capnp::schema::Type::Struct(&super::hello_request::HELLO_REQUEST_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }
@@ -468,6 +470,7 @@ pub mod hello_world {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
     ];
     }
@@ -591,6 +594,7 @@ pub mod hello_world {
             ty: ::capnp::schema::Type::Struct(&super::hello_reply::HELLO_REPLY_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
     }

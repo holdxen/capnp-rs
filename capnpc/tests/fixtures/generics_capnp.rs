@@ -54,6 +54,7 @@ pub mod item {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
     ];
 }
@@ -141,6 +142,7 @@ pub mod r#box {
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "label",
@@ -148,6 +150,7 @@ pub mod r#box {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
     ];
     pub mod r#box_item {
@@ -233,6 +236,7 @@ pub mod r#box {
             ty: ::capnp::schema::Type::Struct(&super::super::item::ITEM_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "label",
@@ -240,6 +244,7 @@ pub mod r#box {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
     ];
     }
@@ -315,6 +320,7 @@ pub mod r#box {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "label",
@@ -322,6 +328,7 @@ pub mod r#box {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
     ];
     }
@@ -416,6 +423,7 @@ pub mod r#box {
             ty: ::capnp::schema::Type::Void,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "label",
@@ -423,6 +431,7 @@ pub mod r#box {
             ty: ::capnp::schema::Type::Text,
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Bytes(b""),
+            annotations: &[],
         },
     ];
     }
@@ -577,6 +586,7 @@ pub mod use_box {
             ty: ::capnp::schema::Type::Struct(&super::r#box::BOX_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "textBox",
@@ -584,6 +594,7 @@ pub mod use_box {
             ty: ::capnp::schema::Type::Struct(&super::r#box::BOX_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
         ::capnp::schema::Field {
             name: "anyBox",
@@ -591,6 +602,7 @@ pub mod use_box {
             ty: ::capnp::schema::Type::Struct(&super::r#box::BOX_SCHEMA),
             discriminant: None,
             default: ::capnp::schema::FieldDefault::Zero,
+            annotations: &[],
         },
     ];
 }
