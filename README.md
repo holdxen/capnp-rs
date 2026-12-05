@@ -126,13 +126,30 @@ cargo check --workspace
 cargo test --workspace
 ```
 
-Code generation (once `capnpc` is implemented) will still require the C++
-`capnp` executable:
+Code generation still requires the C++ `capnp` executable, because `capnpc` obtains a
+`CodeGeneratorRequest` from it:
 
 ```sh
 brew install capnp          # macOS
 apt-get install capnproto   # Debian/Ubuntu
 ```
+
+## Examples
+
+`example/` mirrors upstream's layout, ported to this runtime's API. Each is its own
+workspace root because each runs a `build.rs` that needs the `capnp` compiler — so
+`cargo test --workspace` at the top level does not depend on it.
+
+| example | shows | run |
+|---|---|---|
+| `addressbook` | packed read/write over stdin/stdout, generated types, every schema shape | `cargo run -- write \| cargo run -- read` |
+| `addressbook_send` | a message crossing a thread boundary | `cargo run` |
+| `fill_random_values` | the reflection layer: random data driven by schema **annotations**, plus `Type::Enum` | `cargo run --bin fill_addressbook` |
+| `wasm-hello-world` | a `no_std`, no-allocator wasm module reading a message from linear memory | build `wasm-app`, then `cargo run` |
+
+The ports are not find-and-replace: this runtime's builder hands out `Copy` index handles
+that take `&mut Arena` explicitly, readers take the caller's `&mut Budget`, and roots come
+from a schema-derived `new_root`. Each example's README names the differences and why.
 
 ## License
 

@@ -36,8 +36,10 @@
 //! | packed | [`serialize_packed`] |
 //!
 //! Picking the wrong one does not fail — it just gives a different answer than expected,
-//! which is why the table exists. `Addressbook` and `capnp-futures`'s `serialize`
-//! example both work end to end if you want to see each layer used.
+//! which is why the table exists. `example/addressbook` (packed, over stdin/stdout),
+//! `example/addressbook_send` (bytes across a thread boundary), `example/fill_random_values`
+//! (the reflection layer) and `capnp-futures`'s `serialize` example all work end to end if
+//! you want to see each layer used.
 //!
 //! ## Design contract (enforced by the workspace lints)
 //!

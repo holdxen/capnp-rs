@@ -30,7 +30,11 @@
 | **`Orphan` / `Orphanage`（免拷贝搬运，可跨段）** | `StructBuilder::{disown, adopt}`、`Orphanage::{new_orphan_struct, new_orphan_list}` | 只改指针字、对象不动；跨段 adopt 写 far pointer。orphan 是 move-only，未 adopt 就 drop 会清零。`capnpc/tests/orphan.rs` + `capnp/tests/multi_segment.rs` |
 | 规范化检查 | `capnp::wire::canonical` | 6 条规则各一测试 |
 | **非零的 struct / list 默认值** | `FieldDefault::Pointer` + 生成的 `static` reader | 默认对象作为单段 `static` 消息嵌进生成码，空指针时由 `Reader::from_segments`（`const fn`）读回，不分配也不拷进被读消息。`capnpc/tests/defaults.rs` 编译并运行生成码 |
-| 反射：按字段名/索引**动态读写** | `capnp::schema` | 读：动态与静态每类字段一致；写：字节与生成 setter 相同。`Type::{Interface, AnyPointer}` 各有对应的 `Value` 变体 |
+| 反射：按字段名/索引**动态读写** | `capnp::schema` | 读：动态与静态每类字段一致；写：字节与生成 setter 相同。`Type::{Interface, AnyPointer, Enum}` 各有对应的 `Value` 变体 |
+| **枚举的反射**：`Type::Enum(&EnumSchema)`，含合法 code 与名字 | `capnp::schema::{EnumSchema, Enumerant}` | 生成器为每个枚举发 `*_SCHEMA`；`Value::Enum { code, schema }` 读写都走 `u16`。`capnpc/tests/reflect.rs` |
+| **字段注解**：`Field::annotations`，值为 `FieldDefault`（scalar 走 bits/bytes，对象走 `static` reader） | `capnp::schema::Annotation` | 生成器把每个注解的 id 与值写进 schema 表；`capnpc/tests/reflect.rs` 读回 `lengthRange((min=1,max=3))` |
+| **动态写**：`init_struct` / `init_list` / `set_list_element` / `set_which` | `DynamicStructBuilder` | 逐步填充与一次 `set` 字节一致。`capnpc/tests/reflect.rs` |
+| 多文件 schema 一次生成 | `capnpc::CompilerCommand::file()` × N | 解析 4 文件 request（45 个 node）。见 §5「nesting 是深度不是次数」 |
 
 ### 代码生成
 
@@ -241,6 +245,8 @@ struct（那是 payload 的形状），解析层把包装去掉，让 list 本�
 | `Orphan` 只在同一段内 adopt | 写侧单段的直接推论；跨段 orphan 返回 `OutOfBounds` | `StructBuilder::adopt` |
 | 多字节 primitive list 无零拷贝 `as_slice` | 逐元素 `from_le_bytes`；`u8`/`i8` 保留零拷贝 | PLAN §1.3 |
 | 32 位目标：本机只能 `cargo check` | macOS 没有 i686-linux 链接器；CI 在 Linux 上装 `gcc-multilib` 跑完整测试 | `.github/workflows/ci.yml` |
+| 嵌套上限是**深度**，不是指针跟随总次数 | 读路径本身不递归；递归消费者（`copy`、canonicalize）自己带深度。见 §5 | `Budget::nesting_limit` / `copy::Walk` |
+| 注解的语义由工具定义 | 反射层只暴露「哪个注解、值是什么」；`lengthRange` 之类要读的人自己解释 | `example/fill_random_values` |
 | `source` 布局手写时易错 | body 从「指针后一个 word」起；`Kind::Other = 3`；list 的 `size \| count << 3` | 见 §5 |
 | 生成的 `Server` trait 参数/结果仍是擦除类型 | trait 方法签名是 `params: Params` / `-> Result<Results>`，不是上游的 `XxxParams`/`XxxResults`；方法体靠 `X::Params::Reader::read` 与 `Results::from_message` 做类型化，类型错误在运行时而非编译期暴露。上游的 typed 参数同样是 `PhantomData + hook` 的包装，并非运行时真类型 | `capnpc/src/codegen.rs::write_server` |
 | 反射的 `Debug` 在无 `alloc` 时只打印类型名与长度 | 格式化文本需要堆 | PLAN §11.6.30 |
@@ -250,10 +256,21 @@ struct（那是 payload 的形状），解析层把包装去掉，让 list 本�
 ## 4. 怎么验证
 
 ```bash
-cargo test --workspace                    # 496 个（含 no_std 的 3 个）
+cargo test --workspace                    # 512 个（含 no_std 的 3 个）
 cargo clippy --workspace --all-targets -- -D warnings
 cargo miri test -p capnp --lib            # 103 个单元测试（RPC 的 tokio 测试不在其中）
 cargo test --doc --workspace              # 4 个可执行文档示例
+```
+
+四个 upstream `example/` 的移植各是一个独立 workspace（都要 `capnp` 编译器）：
+
+```bash
+(cd example/addressbook && cargo run -- write | cargo run -- read)
+(cd example/addressbook_send && cargo run)
+(cd example/fill_random_values && cargo run --bin fill_addressbook)
+(cd example/fill_random_values && cargo run --bin fill_shapes > /tmp/shapes.svg)
+(cd example/wasm-hello-world/wasm-app && cargo build --release --target wasm32-unknown-unknown)
+(cd example/wasm-hello-world && cargo run)
 ```
 
 CI 的 miri job 跑的是 `cargo miri test -p capnp`（含集成测试，不只是 `--lib`）。
@@ -341,6 +358,32 @@ primitive list 的 getter 以前返回裸 `ListBody`（`segment_id` + `word_inde
 
 把 `#[cfg(feature = "alloc")]` 加在 `#[cfg(not(feature = "alloc"))]` 的注释块前，整个
 impl 静默消失，编译错误指向 50 行外的 derive。
+
+### 把「上限」写成「累计消耗」（nesting 一次）
+
+`Budget` 里原来有一个 `nesting_remaining: i32`，`descend()` 每跟随一个指针就减一、从不归还。
+它看起来像「嵌套深度」，实际是「整条消息里跟随指针的总次数」：一个 100 元素的 struct list
+每个元素带一个 Text，读到第 61 个就报 `NestingLimitExceeded`。更早暴露的是生成器——`capnp`
+编译 4 个 schema 时，request 里各 node 的字段指针加起来远超 64，`capnpc` 直接失败。
+
+上游的语义是**深度**：`StructReader` 自己带 `nesting_limit`，跟随子对象时传 `limit - 1`，
+兄弟字段共用同一额度。修法照此：`Budget` 只保留下限值，深度挂在 `ListBody` / `StructReader`
+上随句柄传递；递归消费者（`copy` 用 `Walk`）显式带自己的深度。
+
+规则：**名字里有 `remaining` 的计数器，先问它会不会被还回来。** 深度是位置的属性，
+不是遍历的消耗。测试要同时覆盖「很多浅字段」和「很深的链」——只测后者的话，两种实现都通过。
+
+### 结构体字段的编号 ≠ 指针槽号（注解一次）
+
+`schema.capnp` 的 `Annotation` 声明是 `id @0`、`value @1`、`brand @2`。指针槽按**声明顺序**
+分配，所以 `value` 在槽 0、`brand` 在槽 1。按「编号当槽号」读，拿到的是 `brand`——通常是
+null，于是每个注解都读成零值，而且「成功」了。
+
+发现方式：把 `$Fill.lengthRange((min=0.01, max=0.95))` 生成出来，两个数都是 0；再用临时程序
+打印 raw pointer slot 才看清 `which=16`（struct）在槽 0。
+
+规则：**手写 wire 槽位前，先打印一次真实解码**（§5 开头那条），尤其是 union/group 嵌套的
+schema 结构。
 
 ### 测试只验证「自洽」，不验证「与外部标准一致」
 
