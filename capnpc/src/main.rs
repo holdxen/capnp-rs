@@ -52,7 +52,7 @@ fn run() -> capnpc::Result<()> {
             .ok_or(capnp::error::Error::BuildFailed(
                 "a requested file has no name",
             ))?;
-        let out = format!("{stem}_capnp.rs");
+        let out = format!("{}_capnp.rs", capnpc::command::module_stem(stem));
         std::fs::write(&out, &source)
             .map_err(|_| capnp::error::Error::BuildFailed("cannot write the generated file"))?;
         written += 1;

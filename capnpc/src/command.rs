@@ -131,13 +131,15 @@ impl CompilerCommand {
             .map_err(|_| Error::BuildFailed("could not create the output directory"))?;
 
         // One file per requested schema, named `<stem>_capnp.rs`, so
-        // `capnp::generated_code!(mod foo_capnp)` finds it.
+        // `capnp::generated_code!(mod foo_capnp)` finds it. The stem is normalized to a
+        // Rust module name first: `wasm-hello-world.capnp` otherwise yields
+        // `wasm-hello-world_capnp.rs`, which no `mod` declaration can name.
         for file in &self.files {
             let stem = file
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .ok_or(Error::BuildFailed("schema path has no file name"))?;
-            let out_path = output_dir.join(format!("{stem}_capnp.rs"));
+            let out_path = output_dir.join(format!("{}_capnp.rs", module_stem(stem)));
             std::fs::write(&out_path, &source)
                 .map_err(|_| Error::BuildFailed("could not write generated source"))?;
             println!("cargo:rerun-if-changed={}", file.display());
@@ -169,4 +171,20 @@ pub fn capnp_path() -> Option<PathBuf> {
     }
     let path = String::from_utf8(out.stdout).ok()?;
     Some(Path::new(path.trim()).to_path_buf())
+}
+
+/// A schema file's stem as a Rust module name: `wasm-hello-world` -> `wasm_hello_world`.
+///
+/// A `mod` declaration cannot contain `-`, and the generated module is meant to be
+/// usable as written (`generated_code!(mod wasm_hello_world_capnp)`). Any other
+/// character Rust rejects in an identifier becomes `_`, which is the same rule upstream
+/// applies when it derives a module name from a file name.
+#[must_use]
+pub fn module_stem(stem: &str) -> String {
+    stem.chars()
+        .map(|ch| match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' => ch,
+            _ => '_',
+        })
+        .collect()
 }
