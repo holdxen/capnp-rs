@@ -60,10 +60,14 @@ impl<'m, 'a> AnyPointer<'m, 'a> {
     /// - Resolution and limit errors from following the pointer.
     pub fn as_struct(&self, budget: &mut Budget) -> Result<StructReader<'m, 'a>> {
         match self.location {
-            Some((segment_id, word_index)) => {
-                StructReader::from_pointer(self.msg, budget, segment_id, word_index)
-            }
-            None => Ok(StructReader::null(self.msg)),
+            Some((segment_id, word_index)) => StructReader::from_pointer(
+                self.msg,
+                budget,
+                segment_id,
+                word_index,
+                budget.nesting_limit(),
+            ),
+            None => Ok(StructReader::null(self.msg, budget.nesting_limit())),
         }
     }
 
@@ -81,7 +85,6 @@ impl<'m, 'a> AnyPointer<'m, 'a> {
                 msg: self.msg,
             });
         };
-        budget.descend()?;
         let list = wire::as_list(self.msg, segment_id, word_index, budget.nesting_limit())?;
         StructReader::charge_for_list(list, budget)?;
         Ok(AnyList {
@@ -237,13 +240,5 @@ impl<'m, 'a> AnyList<'m, 'a> {
 
 /// The empty list a null pointer describes.
 fn empty_list() -> ListBody {
-    ListBody {
-        segment_id: 0,
-        word_index: 0,
-        element_count: 0,
-        element_size: ElementSize::Void,
-        step_bits: 0,
-        struct_data_bits: 0,
-        struct_pointer_count: 0,
-    }
+    ListBody::null()
 }

@@ -59,7 +59,10 @@ pub fn capability_at(result: &AnswerResult, transform: &[u16]) -> Result<u32> {
             // no capability at its end.
             return Err(capnp::error::Error::NotACapability);
         }
-        budget.descend()?;
+        // The handle carries the remaining depth: following a field's struct
+        // consumes one level of the *chain*, and the next iteration continues from
+        // the handle it returned. A transform is short by construction (it names
+        // fields of one result), so no separate counter is needed here.
         current = current.get_struct(field, &mut budget)?;
     }
     Err(capnp::error::Error::NotACapability)
@@ -97,7 +100,8 @@ mod tests {
         let mut builder = capnp::message::Builder::new_default();
         let root = builder.init_root_struct(1, slot + 1).unwrap();
         root.set_u32(builder.arena_mut(), 0, 0).unwrap();
-        root.set_capability(builder.arena_mut(), slot, cap_index).unwrap();
+        root.set_capability(builder.arena_mut(), slot, cap_index)
+            .unwrap();
         AnswerResult {
             bytes: Arc::new(builder.to_bytes().unwrap()),
             caps: exports,

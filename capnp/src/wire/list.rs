@@ -48,9 +48,35 @@ pub struct ListBody {
     pub struct_data_bits: u32,
     /// Pointer-section size of each element, in pointers (struct view).
     pub struct_pointer_count: usize,
+    /// Pointer-follow depth still allowed below this list.
+    ///
+    /// Carried by the handle, not by the budget: depth is a property of where in the
+    /// message a handle points, so two elements of one list each start at the same
+    /// depth. A shared counter would instead charge a thousand-element list a thousand
+    /// levels. [`Self::null`] passes it through unchanged, which is what makes an
+    /// unset field cost no depth at all.
+    pub nesting_limit: i32,
 }
 
 impl ListBody {
+    /// A list with no elements and no depth left below it.
+    ///
+    /// Used where a null pointer or an absent field is decoded: both are "no list",
+    /// which cannot lead anywhere, so the depth below it is irrelevant.
+    #[must_use]
+    pub const fn null() -> Self {
+        Self {
+            segment_id: 0,
+            word_index: 0,
+            element_count: 0,
+            element_size: ElementSize::Void,
+            step_bits: 0,
+            struct_data_bits: 0,
+            struct_pointer_count: 0,
+            nesting_limit: 0,
+        }
+    }
+
     /// Whether the list declares zero elements.
     #[must_use]
     pub const fn is_empty(self) -> bool {
@@ -161,6 +187,9 @@ pub fn as_list(
             step_bits: 0,
             struct_data_bits: 0,
             struct_pointer_count: 0,
+            // A null pointer is an empty list, and nothing below it can be followed:
+            // the depth is passed through rather than consumed.
+            nesting_limit,
         });
     }
 
@@ -217,6 +246,9 @@ pub fn as_list(
                 .map_err(|_| Error::OutOfBounds)?
                 .saturating_mul(BITS_PER_WORD_U32),
             struct_pointer_count: tag.struct_pointer_count(),
+            // The handle has followed the list pointer, so its elements start one
+            // level down. Every element of the list shares that same depth.
+            nesting_limit: nesting_limit - 1,
         })
     } else {
         let words = resolve::list_body_words(describing)?;
@@ -231,6 +263,7 @@ pub fn as_list(
             // A primitive list viewed as structs puts all its data first, no pointers.
             struct_data_bits: step,
             struct_pointer_count: 0,
+            nesting_limit: nesting_limit - 1,
         })
     }
 }

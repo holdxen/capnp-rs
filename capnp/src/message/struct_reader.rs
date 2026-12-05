@@ -22,11 +22,22 @@ pub struct StructReader<'m, 'a> {
     /// construction-time validation already proved the section lies inside it. It also
     /// removes the segment table lookup and its error branch from every access.
     data: &'a [u8],
+    /// Pointer-follow depth still allowed below this struct.
+    ///
+    /// Carried by the handle rather than a shared counter: depth describes *where in
+    /// the message* the handle points, so two pointers of one struct both start at the
+    /// same depth and a struct with a hundred text fields costs the same depth as one
+    /// with a single field. Upstream reaches the same conclusion with a
+    /// `nesting_limit` field on `StructReader`.
+    nesting_limit: i32,
 }
 
 impl<'m, 'a> StructReader<'m, 'a> {
     /// The default (empty) struct that a null pointer denotes.
-    pub(crate) fn null(msg: &'m Reader<'a>) -> Self {
+    ///
+    /// An empty struct has nothing to follow, so it keeps the caller's remaining depth:
+    /// an unset field must not consume a level.
+    pub(crate) fn null(msg: &'m Reader<'a>, nesting_limit: i32) -> Self {
         Self {
             msg,
             body: StructBody {
@@ -36,6 +47,7 @@ impl<'m, 'a> StructReader<'m, 'a> {
                 pointer_count: 0,
             },
             data: &[],
+            nesting_limit,
         }
     }
 
@@ -46,7 +58,11 @@ impl<'m, 'a> StructReader<'m, 'a> {
     ///
     /// # Errors
     /// [`Error::OutOfBounds`] when the body does not fit its segment.
-    pub(crate) fn from_body(msg: &'m Reader<'a>, body: StructBody) -> Result<Self> {
+    pub(crate) fn from_body(
+        msg: &'m Reader<'a>,
+        body: StructBody,
+        nesting_limit: i32,
+    ) -> Result<Self> {
         let segment_words = msg.segment(body.segment_id)?.len() / BYTES_PER_WORD;
         let end = body
             .word_index
@@ -62,27 +78,39 @@ impl<'m, 'a> StructReader<'m, 'a> {
         let data = segment
             .get(data_start..data_start + data_len)
             .ok_or(Error::OutOfBounds)?;
-        Ok(Self { msg, body, data })
+        Ok(Self {
+            msg,
+            body,
+            data,
+            nesting_limit,
+        })
     }
 
     /// Resolves the struct described by the pointer at (`segment_id`, `word_index`).
     ///
+    /// The pointer is followed by this handle, so it is checked against the depth the
+    /// caller had left and the child starts one level shallower. Nothing here recurses:
+    /// a *cycle* is bounded by the caller's own depth budget, which is why the limit
+    /// has to travel with the handle rather than be checked once at the root.
+    ///
     /// # Errors
     /// Propagates out-of-bounds, bad-segment and non-struct errors, plus
-    /// [`Error::LimitExceeded`] when the body does not fit in the remaining budget.
+    /// [`Error::LimitExceeded`] when the body does not fit in the remaining budget and
+    /// [`Error::NestingLimitExceeded`] when `self` has no depth left.
     pub(crate) fn from_pointer(
         msg: &'m Reader<'a>,
         budget: &mut Budget,
         segment_id: usize,
         word_index: usize,
+        parent_nesting: i32,
     ) -> Result<Self> {
         let ptr = Pointer::decode(msg.word(segment_id, word_index)?);
         if ptr.is_null() {
-            return Ok(Self::null(msg));
+            return Ok(Self::null(msg, parent_nesting));
         }
-        // Following a pointer into a struct body consumes one nesting level, so a
-        // cycle in the segment graph cannot recurse without bound.
-        budget.descend()?;
+        if parent_nesting <= 0 {
+            return Err(Error::NestingLimitExceeded);
+        }
         let body = wire::as_struct(msg, segment_id, word_index)?;
         budget.charge(body.data_words + body.pointer_count)?;
         // `body.word_index` is the body's first word; every field read adds the data
@@ -95,7 +123,12 @@ impl<'m, 'a> StructReader<'m, 'a> {
         let data = segment
             .get(data_start..data_start + data_len)
             .ok_or(Error::OutOfBounds)?;
-        Ok(Self { msg, body, data })
+        Ok(Self {
+            msg,
+            body,
+            data,
+            nesting_limit: parent_nesting - 1,
+        })
     }
 
     /// Reads an 8-bit data field. Absent fields read as zero.
@@ -247,9 +280,15 @@ impl<'m, 'a> StructReader<'m, 'a> {
     /// budget that cannot cover the nested body.
     pub fn get_struct(&self, i: usize, budget: &mut Budget) -> Result<Self> {
         let Some(ptr_word) = self.body.pointer_word(i) else {
-            return Ok(Self::null(self.msg));
+            return Ok(Self::null(self.msg, self.nesting_limit));
         };
-        Self::from_pointer(self.msg, budget, self.body.segment_id, ptr_word)
+        Self::from_pointer(
+            self.msg,
+            budget,
+            self.body.segment_id,
+            ptr_word,
+            self.nesting_limit,
+        )
     }
 
     /// Reads pointer field `i` as an untyped pointer slot.
@@ -329,7 +368,7 @@ impl<'m, 'a> StructReader<'m, 'a> {
         budget: &mut Budget,
     ) -> Result<Self> {
         let (segment_id, word_index) = coords;
-        Self::from_pointer(self.msg, budget, segment_id, word_index)
+        Self::from_pointer(self.msg, budget, segment_id, word_index, self.nesting_limit)
     }
 
     /// Follows pointer field `i` as text, returning the bytes without the NUL
@@ -350,13 +389,7 @@ impl<'m, 'a> StructReader<'m, 'a> {
         if Pointer::decode(self.msg.word(self.body.segment_id, ptr_word)?).is_null() {
             return Ok(&[]);
         }
-        budget.descend()?;
-        let list = wire::as_list(
-            self.msg,
-            self.body.segment_id,
-            ptr_word,
-            budget.nesting_limit(),
-        )?;
+        let list = wire::as_list(self.msg, self.body.segment_id, ptr_word, self.nesting_limit)?;
         if list.element_size != wire::ElementSize::Byte {
             return Err(Error::NotAText);
         }
@@ -384,13 +417,7 @@ impl<'m, 'a> StructReader<'m, 'a> {
         if Pointer::decode(self.msg.word(self.body.segment_id, ptr_word)?).is_null() {
             return Ok(&[]);
         }
-        budget.descend()?;
-        let list = wire::as_list(
-            self.msg,
-            self.body.segment_id,
-            ptr_word,
-            budget.nesting_limit(),
-        )?;
+        let list = wire::as_list(self.msg, self.body.segment_id, ptr_word, self.nesting_limit)?;
         budget.charge(list.body_words_usize())?;
         wire::as_byte_slice(list, self.msg)
     }
@@ -402,23 +429,9 @@ impl<'m, 'a> StructReader<'m, 'a> {
     /// - [`Error::OutOfBounds`] / limit errors during resolution.
     pub fn get_primitive_list(&self, i: usize, budget: &mut Budget) -> Result<wire::ListBody> {
         let Some(ptr_word) = self.body.pointer_word(i) else {
-            return Ok(wire::ListBody {
-                segment_id: 0,
-                word_index: 0,
-                element_count: 0,
-                element_size: wire::ElementSize::Void,
-                step_bits: 0,
-                struct_data_bits: 0,
-                struct_pointer_count: 0,
-            });
+            return Ok(wire::ListBody::null());
         };
-        budget.descend()?;
-        let list = wire::as_list(
-            self.msg,
-            self.body.segment_id,
-            ptr_word,
-            budget.nesting_limit(),
-        )?;
+        let list = wire::as_list(self.msg, self.body.segment_id, ptr_word, self.nesting_limit)?;
         Self::charge_for_list(list, budget)?;
         Ok(list)
     }
@@ -585,6 +598,9 @@ impl<'m, 'a> StructReader<'m, 'a> {
             msg: self.msg,
             body: element,
             data,
+            // The element sits at the depth the list body handed down: reading an
+            // element is not a further pointer follow, it is a slice of the list.
+            nesting_limit: list.nesting_limit,
         })
     }
 

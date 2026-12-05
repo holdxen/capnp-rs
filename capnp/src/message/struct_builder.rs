@@ -818,6 +818,7 @@ impl StructBuilder {
                 step_bits: 0,
                 struct_data_bits: 0,
                 struct_pointer_count: 0,
+                nesting_limit: i32::MAX,
             });
         }
         if ptr.kind() != Kind::List {
@@ -885,6 +886,7 @@ impl StructBuilder {
             step_bits: old_size.data_bits(),
             struct_data_bits: old_size.data_bits(),
             struct_pointer_count: 0,
+            nesting_limit: i32::MAX,
         })
     }
 
@@ -993,6 +995,7 @@ impl StructBuilder {
                         .map_err(|_| Error::OutOfBounds)?
                         .saturating_mul(crate::wire::BITS_PER_WORD_U32),
                     struct_pointer_count: old_pointers,
+                    nesting_limit: i32::MAX,
                 });
             }
             let old_words = old_elements_words
@@ -1129,6 +1132,7 @@ impl StructBuilder {
                     .map_err(|_| Error::OutOfBounds)?
                     .saturating_mul(crate::wire::BITS_PER_WORD_U32),
                 struct_pointer_count: pointer_count,
+                nesting_limit: i32::MAX,
             });
         }
 
@@ -1158,6 +1162,7 @@ impl StructBuilder {
                         .map_err(|_| Error::OutOfBounds)?
                         .saturating_mul(crate::wire::BITS_PER_WORD_U32),
                     struct_pointer_count: old_pointers,
+                    nesting_limit: i32::MAX,
                 });
             }
 
@@ -1240,6 +1245,7 @@ impl StructBuilder {
                     .map_err(|_| Error::OutOfBounds)?
                     .saturating_mul(crate::wire::BITS_PER_WORD_U32),
                 struct_pointer_count: pointer_count,
+                nesting_limit: i32::MAX,
             });
         }
 
@@ -1346,6 +1352,7 @@ impl StructBuilder {
                 .map_err(|_| Error::OutOfBounds)?
                 .saturating_mul(crate::wire::BITS_PER_WORD_U32),
             struct_pointer_count: pointer_count,
+            nesting_limit: i32::MAX,
         })
     }
 
@@ -1406,6 +1413,7 @@ impl StructBuilder {
             step_bits: element_size.data_bits(),
             struct_data_bits: element_size.data_bits(),
             struct_pointer_count: 0,
+            nesting_limit: i32::MAX,
         })
     }
 
@@ -1660,6 +1668,7 @@ impl StructBuilder {
                 .map_err(|_| Error::OutOfBounds)?
                 .saturating_mul(crate::wire::BITS_PER_WORD_U32),
             struct_pointer_count: element_pointer_count,
+            nesting_limit: i32::MAX,
         })
     }
 
@@ -1779,6 +1788,7 @@ impl StructBuilder {
             step_bits: element_size.data_bits(),
             struct_data_bits: element_size.data_bits(),
             struct_pointer_count: 0,
+            nesting_limit: i32::MAX,
         })
     }
 
@@ -2216,6 +2226,7 @@ impl Orphan {
             step_bits,
             struct_data_bits: step_bits,
             struct_pointer_count: 0,
+            nesting_limit: i32::MAX,
         };
         // A list body is written through a one-pointer struct handle at its start.
         let builder = StructBuilder::new(self.segment_id, self.word_index, 0, 1);

@@ -154,7 +154,7 @@ fn copy_pointer<A: Allocator>(
                 data_words: describing.struct_data_words(),
                 pointer_count: describing.struct_pointer_count(),
             };
-            let src = StructReader::from_body(reader, body)?;
+            let src = StructReader::from_body(reader, body, i32::MAX)?;
             let (data_words, pointer_count) = trimmed_shape(reader, &src)?;
             let dst_child = dst.init_struct(arena, field, data_words, pointer_count)?;
             copy_struct(reader, src, dst_child, arena, data_words, pointer_count)?;
@@ -235,6 +235,7 @@ fn copy_struct_list<A: Allocator>(
                 data_words: declared_data_words,
                 pointer_count: declared_pointer_count,
             },
+            i32::MAX,
         )?;
         trimmed_shape(reader, &first)?
     };
@@ -250,6 +251,7 @@ fn copy_struct_list<A: Allocator>(
                 data_words,
                 pointer_count,
             },
+            i32::MAX,
         )?;
         let dst_element = dst.get_struct_element(list, index)?;
         let (dw, pc) = trimmed_shape(reader, &src)?;

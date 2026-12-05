@@ -34,6 +34,31 @@ use crate::message::struct_builder::StructBuilder;
 use crate::message::{Allocator, Budget};
 use crate::wire::{self, BYTES_PER_WORD, ElementSize, Kind, Pointer, StructBody};
 
+/// The budget and remaining depth of one copy traversal.
+///
+/// They travel together because they answer the same question — how much work may this
+/// walk do — and because passing them separately makes every recursive helper an
+/// eight-argument function whose last two arguments mean "the state of this traversal".
+struct Walk<'a> {
+    budget: &'a mut Budget,
+    /// Pointer-follow depth left. A copy recurses through the source, so this is what
+    /// stops a deep (or cyclic) chain before the stack does.
+    depth: i32,
+}
+
+impl Walk<'_> {
+    /// One level deeper, refusing to go past zero.
+    ///
+    /// # Errors
+    /// [`Error::NestingLimitExceeded`] when the chain is as deep as the limit allows.
+    fn descend(&self) -> Result<i32> {
+        if self.depth <= 0 {
+            return Err(Error::NestingLimitExceeded);
+        }
+        Ok(self.depth - 1)
+    }
+}
+
 /// Copies the root object of `src` into pointer slot `slot` of `dst`.
 ///
 /// The root may be a struct, a list, or a capability; a null root leaves the slot
@@ -61,7 +86,11 @@ pub fn copy_root<A: Allocator>(
     if root.is_null() {
         return Ok(());
     }
-    copy_pointer(dst, arena, slot, src, 0, 0, budget)
+    let mut walk = Walk {
+        depth: budget.nesting_limit(),
+        budget,
+    };
+    copy_pointer(dst, arena, slot, src, 0, 0, &mut walk)
 }
 
 /// Copies the object at (`segment_id`, `ptr_word`) as the destination's **root**.
@@ -95,6 +124,11 @@ pub fn copy_object_as_root<A: Allocator>(
     }
 
     let (target, describing) = resolve_described(src, segment_id, ptr_word, raw)?;
+    // `walk` is only read here; the child traversal it starts is a fresh one.
+    let walk = Walk {
+        depth: budget.nesting_limit(),
+        budget,
+    };
 
     match describing.kind() {
         // A root struct takes its *own* size from the object, not from a slot, so it
@@ -103,10 +137,10 @@ pub fn copy_object_as_root<A: Allocator>(
         // whole reason this arm is spelled out — the charge and body copy below must
         // stay in step with `emit_described`, and a test covers both paths' accounting.
         Kind::Struct => {
-            budget.descend()?;
+            let child_depth = walk.descend()?;
             let data_words = describing.struct_data_words();
             let pointer_count = describing.struct_pointer_count();
-            budget.charge(data_words + pointer_count)?;
+            walk.budget.charge(data_words + pointer_count)?;
             let root = dst.init_root_struct(data_words, pointer_count)?;
             copy_struct_body(
                 &root,
@@ -118,19 +152,34 @@ pub fn copy_object_as_root<A: Allocator>(
                     data_words,
                     pointer_count,
                 },
-                budget,
+                &mut Walk {
+                    depth: child_depth,
+                    budget: walk.budget,
+                },
             )
         }
         Kind::List => {
             // A list needs one pointer slot at the root, and its body shape is decided
             // by the list itself — so the shared emitter can do this part.
-            budget.descend()?;
+            let child_depth = walk.descend()?;
             let root = dst.init_root_struct(0, 1)?;
             let size = describing.list_element_size();
+            let mut child = Walk {
+                depth: child_depth,
+                budget: walk.budget,
+            };
             if size == ElementSize::InlineComposite {
-                copy_struct_list(&root, dst.arena_mut(), 0, src, &target, budget)
+                copy_struct_list(&root, dst.arena_mut(), 0, src, &target, &mut child)
             } else {
-                copy_plain_list(&root, dst.arena_mut(), 0, src, &target, describing, budget)
+                copy_plain_list(
+                    &root,
+                    dst.arena_mut(),
+                    0,
+                    src,
+                    &target,
+                    describing,
+                    &mut child,
+                )
             }
         }
         Kind::Other | Kind::Far => Err(Error::NotACapability),
@@ -154,14 +203,14 @@ fn emit_described<A: Allocator>(
     src: &Reader<'_>,
     target: wire::Target,
     describing: Pointer,
-    budget: &mut Budget,
+    walk: &mut Walk<'_>,
 ) -> Result<()> {
     match describing.kind() {
         Kind::Struct => {
-            budget.descend()?;
+            let child_depth = walk.descend()?;
             let data_words = describing.struct_data_words();
             let pointer_count = describing.struct_pointer_count();
-            budget.charge(data_words + pointer_count)?;
+            walk.budget.charge(data_words + pointer_count)?;
             let child = dst.init_struct(arena, slot, data_words, pointer_count)?;
             copy_struct_body(
                 &child,
@@ -173,16 +222,23 @@ fn emit_described<A: Allocator>(
                     data_words,
                     pointer_count,
                 },
-                budget,
+                &mut Walk {
+                    depth: child_depth,
+                    budget: walk.budget,
+                },
             )
         }
         Kind::List => {
-            budget.descend()?;
+            let child_depth = walk.descend()?;
             let size = describing.list_element_size();
+            let mut child = Walk {
+                depth: child_depth,
+                budget: walk.budget,
+            };
             if size == ElementSize::InlineComposite {
-                copy_struct_list(dst, arena, slot, src, &target, budget)
+                copy_struct_list(dst, arena, slot, src, &target, &mut child)
             } else {
-                copy_plain_list(dst, arena, slot, src, &target, describing, budget)
+                copy_plain_list(dst, arena, slot, src, &target, describing, &mut child)
             }
         }
         Kind::Other => Err(Error::NotACapability),
@@ -238,7 +294,11 @@ pub fn copy_pointer_at<A: Allocator>(
     ptr_word: usize,
     budget: &mut Budget,
 ) -> Result<()> {
-    copy_pointer(dst, arena, slot, src, segment_id, ptr_word, budget)
+    let mut walk = Walk {
+        depth: budget.nesting_limit(),
+        budget,
+    };
+    copy_pointer(dst, arena, slot, src, segment_id, ptr_word, &mut walk)
 }
 
 /// The shared implementation: resolve, then re-emit.
@@ -249,7 +309,7 @@ fn copy_pointer<A: Allocator>(
     src: &Reader<'_>,
     segment_id: usize,
     ptr_word: usize,
-    budget: &mut Budget,
+    walk: &mut Walk<'_>,
 ) -> Result<()> {
     let raw = Pointer::decode(src.word(segment_id, ptr_word)?);
 
@@ -264,7 +324,7 @@ fn copy_pointer<A: Allocator>(
     }
 
     let (target, describing) = resolve_described(src, segment_id, ptr_word, raw)?;
-    emit_described(dst, arena, slot, src, target, describing, budget)
+    emit_described(dst, arena, slot, src, target, describing, walk)
 }
 
 /// Copies a struct body: data words verbatim, then each pointer slot.
@@ -273,7 +333,7 @@ fn copy_struct_body<A: Allocator>(
     arena: &mut Arena<A>,
     src: &Reader<'_>,
     body: StructBody,
-    budget: &mut Budget,
+    walk: &mut Walk<'_>,
 ) -> Result<()> {
     let data_len = body.data_words * BYTES_PER_WORD;
     if data_len > 0 {
@@ -288,7 +348,7 @@ fn copy_struct_body<A: Allocator>(
         if Pointer::decode(src.word(body.segment_id, ptr_word)?).is_null() {
             continue;
         }
-        copy_pointer(dst, arena, i, src, body.segment_id, ptr_word, budget)?;
+        copy_pointer(dst, arena, i, src, body.segment_id, ptr_word, walk)?;
     }
     Ok(())
 }
@@ -305,13 +365,13 @@ fn copy_plain_list<A: Allocator>(
     src: &Reader<'_>,
     target: &wire::Target,
     describing: Pointer,
-    budget: &mut Budget,
+    walk: &mut Walk<'_>,
 ) -> Result<()> {
     let size = describing.list_element_size();
     let count = usize::try_from(describing.list_element_count()).map_err(|_| Error::OutOfBounds)?;
 
     if size == ElementSize::Pointer {
-        budget.charge(count)?;
+        walk.budget.charge(count)?;
         let list = dst.init_list(arena, slot, size, count)?;
         // Each element occupies its own word in both messages, so element `i` is at
         // `start + i` on either side. The source start is the resolved body word,
@@ -327,7 +387,7 @@ fn copy_plain_list<A: Allocator>(
             // A pointer element is one word, so the destination exposes it as a
             // one-slot struct for writing.
             let element = dst.get_pointer_element(list, index)?;
-            copy_pointer(&element, arena, 0, src, target.segment_id, src_ptr, budget)?;
+            copy_pointer(&element, arena, 0, src, target.segment_id, src_ptr, walk)?;
         }
         return Ok(());
     }
@@ -337,7 +397,7 @@ fn copy_plain_list<A: Allocator>(
     let bits = u64::from(size.data_bits()).saturating_mul(describing.list_element_count());
     let body_words = usize::try_from(bits.div_ceil(u64::from(crate::wire::BITS_PER_WORD_U32)))
         .map_err(|_| Error::OutOfBounds)?;
-    budget.charge(body_words)?;
+    walk.budget.charge(body_words)?;
 
     let list = dst.init_list(arena, slot, size, count)?;
     let bytes = src.arena_bytes(
@@ -355,7 +415,7 @@ fn copy_struct_list<A: Allocator>(
     slot: usize,
     src: &Reader<'_>,
     target: &wire::Target,
-    budget: &mut Budget,
+    walk: &mut Walk<'_>,
 ) -> Result<()> {
     // The tag at the body word carries the element layout and count.
     let tag = Pointer::decode(src.word(target.segment_id, target.word_index)?);
@@ -367,7 +427,8 @@ fn copy_struct_list<A: Allocator>(
     let data_words = tag.struct_data_words();
     let pointer_count = tag.struct_pointer_count();
 
-    budget.charge(count.saturating_mul(data_words + pointer_count))?;
+    walk.budget
+        .charge(count.saturating_mul(data_words + pointer_count))?;
 
     // Source elements begin one word past the tag and are packed at the tag's
     // stride. The destination list has its own word indices, so computing both from
@@ -392,7 +453,7 @@ fn copy_struct_list<A: Allocator>(
                 data_words,
                 pointer_count,
             },
-            budget,
+            walk,
         )?;
     }
     Ok(())

@@ -331,10 +331,14 @@ impl<'a> Reader<'a> {
     /// Propagates out-of-bounds and traversal-limit errors.
     pub fn root(&self, budget: &mut Budget) -> Result<StructReader<'_, 'a>> {
         match self.root_location {
-            Some((segment_id, word_index)) => {
-                StructReader::from_pointer(self, budget, segment_id, word_index)
-            }
-            None => Ok(StructReader::null(self)),
+            Some((segment_id, word_index)) => StructReader::from_pointer(
+                self,
+                budget,
+                segment_id,
+                word_index,
+                budget.nesting_limit(),
+            ),
+            None => Ok(StructReader::null(self, budget.nesting_limit())),
         }
     }
 

@@ -527,6 +527,8 @@ fn struct_list_or_empty(
     budget: &mut Budget,
 ) -> Result<capnp::wire::ListBody> {
     if !node.is_pointer_non_null(slot) {
+        // An absent list is empty and has nothing below it: the depth cannot be
+        // followed, so no level is consumed.
         return Ok(capnp::wire::ListBody {
             segment_id: 0,
             word_index: 0,
@@ -535,6 +537,7 @@ fn struct_list_or_empty(
             step_bits: 0,
             struct_data_bits: 0,
             struct_pointer_count: 0,
+            nesting_limit: 0,
         });
     }
     node.get_struct_list(slot, budget)

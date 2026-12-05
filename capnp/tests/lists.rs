@@ -251,6 +251,7 @@ fn primitive_element_bytes_cover_each_width() {
         step_bits: 16,
         struct_data_bits: 16,
         struct_pointer_count: 0,
+        nesting_limit: i32::MAX,
     };
 
     // Element 0 starts at byte 0 of the body, element 2 at byte 4.
@@ -283,10 +284,115 @@ fn bit_elements_are_not_byte_addressable() {
         step_bits: 1,
         struct_data_bits: 1,
         struct_pointer_count: 0,
+        nesting_limit: i32::MAX,
     };
     assert_eq!(
         element_bytes(body, 0, &reader).unwrap_err(),
         capnp::error::Error::NotAList,
         "a bit has no byte slice; the caller indexes bits itself"
     );
+}
+
+/// A flat message with many pointer fields must not exhaust the nesting allowance.
+///
+/// The regression this pins: the nesting budget used to be a single counter that only
+/// decreased, so following *any* 64 pointers anywhere in a message failed — including
+/// siblings, which are all at the same depth. Upstream's limit is a maximum depth, and a
+/// test that only reads one nested chain cannot tell the two apart.
+///
+/// The message is a struct list of 200 elements, each holding a text pointer: 200
+/// follows of depth 2. A counter would fail at the 63rd; a depth limit cannot.
+#[test]
+fn many_sibling_pointers_do_not_exhaust_the_nesting_allowance() {
+    use capnp::message::{Builder, Reader};
+
+    let count = 200;
+    let mut builder = Builder::new_default();
+    let root = builder.init_root_struct(0, 1).unwrap();
+    let list = root
+        .init_struct_list(builder.arena_mut(), 0, count, 0, 1)
+        .unwrap();
+    for index in 0..count {
+        let element = root.get_struct_element(list, index).unwrap();
+        element.set_text(builder.arena_mut(), 0, "x").unwrap();
+    }
+    let bytes = builder.to_bytes().unwrap();
+
+    let reader = Reader::new(&bytes).unwrap();
+    // The default limit: 64 levels. Each element is two follows deep (list, then text),
+    // so a depth limit is satisfied with room to spare at every index.
+    let mut budget = Budget::new(1 << 20);
+    let root = reader.root(&mut budget).unwrap();
+    let list = root.get_struct_list(0, &mut budget).unwrap();
+
+    let mut read = 0;
+    for index in 0..count {
+        let element = root.get_struct_from_list(list, index, &mut budget).unwrap();
+        let text = element
+            .get_text(0, &mut budget)
+            .unwrap_or_else(|error| panic!("element {index} must be readable: {error}"));
+        assert_eq!(text, b"x");
+        read += 1;
+    }
+    assert_eq!(
+        read, count,
+        "every element is a sibling, not a deeper level"
+    );
+}
+
+/// A chain deeper than the limit is still refused, so the limit still bounds recursion.
+#[test]
+fn a_chain_deeper_than_the_limit_is_refused() {
+    use capnp::message::{Builder, Reader};
+
+    // A chain of 200 structs, each holding one pointer to the next.
+    let mut builder = Builder::new_default();
+    let root = builder.init_root_struct(0, 1).unwrap();
+    let mut current = root;
+    for _ in 0..200 {
+        current = current.init_struct(builder.arena_mut(), 0, 0, 1).unwrap();
+    }
+    let bytes = builder.to_bytes().unwrap();
+
+    let reader = Reader::new(&bytes).unwrap();
+    let mut budget = Budget::new(1 << 20);
+    let mut current = reader.root(&mut budget).unwrap();
+    let mut depth = 0;
+    // Walking the chain by hand: the read path itself is not recursive, so the *caller*
+    // carries the depth. Sixteen levels must be refused, since the root already consumed
+    // one and every follow consumes another.
+    let mut small = Budget::with_nesting(1 << 20, 16);
+    let mut handle = reader.root(&mut small).unwrap();
+    loop {
+        if !handle.is_pointer_non_null(0) {
+            break;
+        }
+        match handle.get_struct(0, &mut small) {
+            Ok(next) => {
+                handle = next;
+                depth += 1;
+            }
+            Err(error) => {
+                assert_eq!(
+                    error,
+                    Error::NestingLimitExceeded,
+                    "a chain deeper than the limit must say so"
+                );
+                break;
+            }
+        }
+    }
+    assert_eq!(depth, 15, "the root plus 15 follows fills a 16-level limit");
+
+    // The same walk with the default limit gets much further, which is what makes the
+    // short limit's failure meaningful rather than a coincidence.
+    let mut deeper = 0;
+    while current.is_pointer_non_null(0) {
+        let Ok(next) = current.get_struct(0, &mut budget) else {
+            break;
+        };
+        current = next;
+        deeper += 1;
+    }
+    assert!(deeper > 16, "the default limit allows a deeper chain");
 }

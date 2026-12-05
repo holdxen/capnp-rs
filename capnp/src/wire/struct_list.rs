@@ -79,6 +79,8 @@ impl<'m, 'a> StructList<'m, 'a> {
                 data_words,
                 pointer_count,
             },
+            // An element is not a further pointer follow: the depth is the list's.
+            self.list.nesting_limit,
         )
     }
 }
@@ -113,6 +115,7 @@ mod tests {
                 .wrapping_add(u32::try_from(pointer_count).unwrap_or(0) * BITS_PER_WORD_U32),
             struct_data_bits: data_bits,
             struct_pointer_count: pointer_count,
+            nesting_limit: i32::MAX,
         }
     }
 

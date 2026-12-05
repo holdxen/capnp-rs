@@ -70,12 +70,11 @@ impl<'l, 'a> TextList<'l, 'a> {
         if Pointer::decode(self.msg.word(self.list.segment_id, ptr_word)?).is_null() {
             return Ok(&[]);
         }
-        budget.descend()?;
         let nested = super::as_list(
             self.msg,
             self.list.segment_id,
             ptr_word,
-            budget.nesting_limit(),
+            self.list.nesting_limit,
         )?;
         if nested.element_size != ElementSize::Byte || nested.element_count == 0 {
             return Err(Error::NotAText);
@@ -135,12 +134,11 @@ impl<'l, 'a> DataList<'l, 'a> {
         if Pointer::decode(self.msg.word(self.list.segment_id, ptr_word)?).is_null() {
             return Ok(&[]);
         }
-        budget.descend()?;
         let nested = super::as_list(
             self.msg,
             self.list.segment_id,
             ptr_word,
-            budget.nesting_limit(),
+            self.list.nesting_limit,
         )?;
         budget.charge(nested.body_words_usize())?;
         super::as_byte_slice(nested, self.msg)
@@ -197,7 +195,13 @@ impl<'l, 'a> AnyPointerList<'l, 'a> {
             .list
             .pointer_element_start(index)
             .ok_or(Error::OutOfBounds)?;
-        StructReader::from_pointer(self.msg, budget, self.list.segment_id, ptr_word)
+        StructReader::from_pointer(
+            self.msg,
+            budget,
+            self.list.segment_id,
+            ptr_word,
+            self.list.nesting_limit,
+        )
     }
 
     /// Whether element `index` is a null pointer.
@@ -252,12 +256,11 @@ impl<'l, 'a> ListList<'l, 'a> {
             .list
             .pointer_element_start(index)
             .ok_or(Error::OutOfBounds)?;
-        budget.descend()?;
         let inner = super::as_list(
             self.msg,
             self.list.segment_id,
             ptr_word,
-            budget.nesting_limit(),
+            self.list.nesting_limit,
         )?;
         if inner.needs_amplification_charge() {
             budget.charge_amplified(u64::try_from(inner.element_count).unwrap_or(u64::MAX))?;
@@ -567,6 +570,7 @@ mod tests {
             step_bits: step,
             struct_data_bits: step,
             struct_pointer_count: 0,
+            nesting_limit: i32::MAX,
         }
     }
 
@@ -644,6 +648,7 @@ mod tests {
             step_bits: 8,
             struct_data_bits: 8,
             struct_pointer_count: 0,
+            nesting_limit: i32::MAX,
         };
         assert_eq!(EnumList::new(narrow, &msg).err(), Some(Error::NotAList));
     }

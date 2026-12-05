@@ -264,6 +264,7 @@ mod tests {
             step_bits: 8,
             struct_data_bits: 8,
             struct_pointer_count: 0,
+            nesting_limit: i32::MAX,
         };
         let r: Reader<'_, '_, u8> = Reader::new(list, &msg).unwrap();
         assert_eq!(r.len(), 3);
@@ -288,6 +289,7 @@ mod tests {
             step_bits: 16,
             struct_data_bits: 16,
             struct_pointer_count: 0,
+            nesting_limit: i32::MAX,
         };
         let r: Reader<'_, '_, u16> = Reader::new(list, &msg).unwrap();
         assert_eq!(r.try_get(0), Some(0x1234));
@@ -307,6 +309,7 @@ mod tests {
             step_bits: 8,
             struct_data_bits: 8,
             struct_pointer_count: 0,
+            nesting_limit: i32::MAX,
         };
         let r: Reader<'_, '_, u8> = Reader::new(list, &msg).unwrap();
         assert_eq!(r.get(99), 0);
@@ -325,6 +328,7 @@ mod tests {
             step_bits: 8,
             struct_data_bits: 8,
             struct_pointer_count: 0,
+            nesting_limit: i32::MAX,
         };
         let r: Result<Reader<'_, '_, u32>> = Reader::new(list, &msg);
         assert_eq!(r.err(), Some(Error::NotAList));
@@ -345,6 +349,7 @@ mod tests {
             step_bits: 1,
             struct_data_bits: 1,
             struct_pointer_count: 0,
+            nesting_limit: i32::MAX,
         };
         let r: Result<Reader<'_, '_, u8>> = Reader::new(list, &msg);
         assert_eq!(r.err(), Some(Error::NotAList));
