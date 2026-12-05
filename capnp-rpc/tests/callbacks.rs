@@ -79,8 +79,10 @@ async fn params_referencing_an_undescribed_capability_are_rejected() {
 async fn a_null_descriptor_is_written_as_a_present_none_entry() {
     let mut builder = Builder::new_default();
     let root = builder.init_root_struct(0, 2).expect("params root");
-    root.set_capability(builder.arena_mut(), 0, 0).expect("slot 0");
-    root.set_capability(builder.arena_mut(), 1, 1).expect("slot 1");
+    root.set_capability(builder.arena_mut(), 0, 0)
+        .expect("slot 0");
+    root.set_capability(builder.arena_mut(), 1, 1)
+        .expect("slot 1");
     let params = builder.to_bytes().expect("serialize");
 
     let frame = wire::call_with_cap_table(

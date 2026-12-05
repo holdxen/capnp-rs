@@ -241,7 +241,11 @@ pub fn bootstrap_return(question_id: u32, export_id: u32) -> Result<Arc<Vec<u8>>
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Return.to_discriminant().unwrap_or(3),
+        )?;
 
         // `Return` declares 2 data words and 1 pointer.
         let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
@@ -283,7 +287,11 @@ pub fn promised_answer_call_frame(
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Call.to_discriminant().unwrap_or(2),
+        )?;
 
         let call = root.init_struct(builder.arena_mut(), 0, 3, 3)?;
         call.set_u32(builder.arena_mut(), 0, question_id)?;
@@ -319,7 +327,11 @@ pub fn promised_call_frame(
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Call.to_discriminant().unwrap_or(2),
+        )?;
 
         let call = root.init_struct(builder.arena_mut(), 0, 3, 3)?;
         call.set_u32(builder.arena_mut(), 0, question_id)?;
@@ -364,7 +376,11 @@ pub fn call_frame(
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Call.to_discriminant().unwrap_or(2),
+        )?;
 
         // `Call` declares 3 data words and 3 pointers.
         let call = root.init_struct(builder.arena_mut(), 0, 3, 3)?;
@@ -410,7 +426,11 @@ pub fn call_frame_holding_results(
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Call.to_discriminant().unwrap_or(2),
+        )?;
         let call = root.init_struct(builder.arena_mut(), 0, 3, 3)?;
         call.set_u32(builder.arena_mut(), 0, question_id)?;
         call.set_u64(builder.arena_mut(), 1, interface_id)?;
@@ -440,7 +460,11 @@ pub fn results_sent_elsewhere_return(question_id: u32) -> Result<Arc<Vec<u8>>> {
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Return.to_discriminant().unwrap_or(3),
+        )?;
         let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
         ret.set_u32(builder.arena_mut(), 0, question_id)?;
         ret.set_u16(builder.arena_mut(), 3, 3)?; // which = resultsSentElsewhere
@@ -460,7 +484,11 @@ pub fn take_from_other_question_return(question_id: u32, other: u32) -> Result<A
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Return.to_discriminant().unwrap_or(3),
+        )?;
         let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
         ret.set_u32(builder.arena_mut(), 0, question_id)?;
         ret.set_u16(builder.arena_mut(), 3, 4)?; // which = takeFromOtherQuestion
@@ -517,7 +545,13 @@ pub fn call_with_cap_table(
     cap_table: &[crate::wire::CapDescriptor],
 ) -> Result<Arc<Vec<u8>>> {
     call_with_cap_table_at(
-        question_id, target_export, interface_id, method, params, None, cap_table,
+        question_id,
+        target_export,
+        interface_id,
+        method,
+        params,
+        None,
+        cap_table,
     )
 }
 
@@ -559,7 +593,11 @@ pub fn call_with_cap_table_at(
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Call.to_discriminant().unwrap_or(2),
+        )?;
 
         let call = root.init_struct(builder.arena_mut(), 0, 3, 3)?;
         call.set_u32(builder.arena_mut(), 0, question_id)?;
@@ -579,7 +617,15 @@ pub fn call_with_cap_table_at(
         let payload = call.init_struct(builder.arena_mut(), 1, 0, 2)?;
         let mut budget = capnp::message::Budget::default_limits();
         let (seg, word) = content_root.unwrap_or((0, 0));
-        capnp::message::copy::copy_pointer_at(&payload, builder.arena_mut(), 0, &src, seg, word, &mut budget)?;
+        capnp::message::copy::copy_pointer_at(
+            &payload,
+            builder.arena_mut(),
+            0,
+            &src,
+            seg,
+            word,
+            &mut budget,
+        )?;
         // `capTable` is a `List(CapDescriptor)`, and the reference implementation reads
         // it as one unconditionally, so an empty table is still a real empty list.
         let table = payload.init_struct_list(builder.arena_mut(), 1, cap_table.len(), 1, 1)?;
@@ -720,7 +766,11 @@ pub fn hello_call_frame(
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Call.to_discriminant().unwrap_or(2))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Call.to_discriminant().unwrap_or(2),
+        )?;
 
         let call = root.init_struct(builder.arena_mut(), 0, 3, 3)?;
         call.set_u32(builder.arena_mut(), 0, question_id)?;
@@ -804,7 +854,11 @@ pub fn exception_return_typed(
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Return.to_discriminant().unwrap_or(3),
+        )?;
         let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
         ret.set_u32(builder.arena_mut(), 0, question_id)?;
         ret.set_bool_field_mask(builder.arena_mut(), 32, true, true)?; // releaseParamCaps (default true)
@@ -849,7 +903,11 @@ pub fn exception_return_with_release(
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Return.to_discriminant().unwrap_or(3),
+        )?;
 
         let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
         ret.set_u32(builder.arena_mut(), 0, question_id)?;
@@ -877,7 +935,11 @@ pub fn resolve_to_export(promise_id: u32, export_id: u32) -> Result<Arc<Vec<u8>>
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Resolve.to_discriminant().unwrap_or(5))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Resolve.to_discriminant().unwrap_or(5),
+        )?;
         let resolve = root.init_struct(builder.arena_mut(), 0, 1, 1)?;
         resolve.set_u32(builder.arena_mut(), 0, promise_id)?;
         resolve.set_u16(builder.arena_mut(), 2, 0)?; // cap
@@ -905,7 +967,11 @@ pub fn resolve_to_promised_answer(
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Resolve.to_discriminant().unwrap_or(5))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Resolve.to_discriminant().unwrap_or(5),
+        )?;
         let resolve = root.init_struct(builder.arena_mut(), 0, 1, 1)?;
         resolve.set_u32(builder.arena_mut(), 0, promise_id)?;
         resolve.set_u16(builder.arena_mut(), 2, 0)?; // cap
@@ -936,7 +1002,11 @@ pub fn resolve_to_exception(promise_id: u32, reason: &str) -> Result<Arc<Vec<u8>
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Resolve.to_discriminant().unwrap_or(5))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Resolve.to_discriminant().unwrap_or(5),
+        )?;
         let resolve = root.init_struct(builder.arena_mut(), 0, 1, 1)?;
         resolve.set_u32(builder.arena_mut(), 0, promise_id)?;
         resolve.set_u16(builder.arena_mut(), 2, 1)?; // exception
@@ -969,7 +1039,11 @@ pub fn finish_with(question_id: u32, release_result_caps: bool) -> Result<Arc<Ve
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Finish.to_discriminant().unwrap_or(4))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Finish.to_discriminant().unwrap_or(4),
+        )?;
         let finish = root.init_struct(builder.arena_mut(), 0, 1, 0)?;
         finish.set_u32(builder.arena_mut(), 0, question_id)?;
         // `releaseResultCaps` **defaults to true**, and Cap'n Proto stores
@@ -989,7 +1063,11 @@ pub fn release_frame(id: u32, count: u32) -> Result<Arc<Vec<u8>>> {
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Release.to_discriminant().unwrap_or(6))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Release.to_discriminant().unwrap_or(6),
+        )?;
         let release = root.init_struct(builder.arena_mut(), 0, 1, 0)?;
         release.set_u32(builder.arena_mut(), 0, id)?;
         release.set_u32(builder.arena_mut(), 1, count)?;
@@ -1016,7 +1094,11 @@ fn disembargo_frame(
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Disembargo.to_discriminant().unwrap_or(13))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Disembargo.to_discriminant().unwrap_or(13),
+        )?;
 
         // `Disembargo` declares 1 data word and 2 pointers: `target` and `context`.
         let disembargo = root.init_struct(builder.arena_mut(), 0, 1, 2)?;
@@ -1087,7 +1169,11 @@ pub fn abort_frame(reason: &str) -> Result<Arc<Vec<u8>>> {
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Abort.to_discriminant().unwrap_or(1))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Abort.to_discriminant().unwrap_or(1),
+        )?;
         let exception = root.init_struct(builder.arena_mut(), 0, 1, 3)?;
         exception.set_text(builder.arena_mut(), 0, reason)?;
     }
@@ -1108,7 +1194,11 @@ pub fn unimplemented_frame(original: &[u8]) -> Result<Arc<Vec<u8>>> {
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Unimplemented.to_discriminant().unwrap_or(0))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Unimplemented.to_discriminant().unwrap_or(0),
+        )?;
         // `Message.unimplemented` is itself a `Message`, so it takes a struct with
         // one data word and at least one pointer slot. The original is copied into
         // slot 0, where its own `which` will be read.
@@ -1158,7 +1248,11 @@ fn encode_return_with_release_flag(
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Return.to_discriminant().unwrap_or(3),
+        )?;
         let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
         ret.set_u32(builder.arena_mut(), 0, question_id)?;
         // The field defaults to true and is stored inverted, so writing `true` sets a
@@ -1174,7 +1268,13 @@ fn encode_return_with_release_flag(
         value_root.set_u32(inner.arena_mut(), 0, value)?;
         let inner_bytes = inner.to_bytes()?;
         let src = capnp::message::Reader::new(&inner_bytes)?;
-        capnp::message::copy::copy_root(&payload, builder.arena_mut(), 0, &src, &mut Budget::default_limits())?;
+        capnp::message::copy::copy_root(
+            &payload,
+            builder.arena_mut(),
+            0,
+            &src,
+            &mut Budget::default_limits(),
+        )?;
         let _ = payload.init_struct_list(builder.arena_mut(), 1, 0, 1, 1)?;
     }
     encode(&builder)
@@ -1256,7 +1356,11 @@ pub fn results_return_with_release(
     let mut builder = capnp::message::Builder::new_default();
     {
         let root = builder.init_root_struct(1, 1)?;
-        root.set_u16(builder.arena_mut(), 0, MessageKind::Return.to_discriminant().unwrap_or(3))?;
+        root.set_u16(
+            builder.arena_mut(),
+            0,
+            MessageKind::Return.to_discriminant().unwrap_or(3),
+        )?;
 
         let ret = root.init_struct(builder.arena_mut(), 0, 2, 1)?;
         ret.set_u32(builder.arena_mut(), 0, question_id)?;

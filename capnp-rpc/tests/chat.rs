@@ -18,7 +18,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use capnp::message::{Builder, Budget, Reader};
+use capnp::message::{Budget, Builder, Reader};
 use capnp_rpc::connection::Connection;
 use capnp_rpc::tcp::Transport;
 use capnp_rpc::{CapTable, Capability, Params, Results};
@@ -54,10 +54,7 @@ enum Body {
 }
 
 /// Decodes a `Message` through the generated readers.
-fn decode(
-    reader: message::Reader<'_>,
-    budget: &mut Budget,
-) -> capnp::error::Result<Stored> {
+fn decode(reader: message::Reader<'_>, budget: &mut Budget) -> capnp::error::Result<Stored> {
     let kind = reader.get_kind().unwrap_or(message::kind::Kind::System);
     let body_view = reader.get_body();
     let body = match body_view.which() {
@@ -118,14 +115,16 @@ fn encode(
             height,
             format,
         } => {
-            let attachment = body.init_attachment(arena, )?;
+            let attachment = body.init_attachment(arena)?;
             attachment.set_name(arena, name)?;
             attachment.set_size(arena, *size)?;
             let tag_list = attachment.init_tags(arena, tags.len())?;
             for (index, tag) in tags.iter().enumerate() {
-                attachment.builder.set_pointer_list_text(arena, tag_list, index, tag)?;
+                attachment
+                    .builder
+                    .set_pointer_list_text(arena, tag_list, index, tag)?;
             }
-            let preview = attachment.init_preview(arena, )?;
+            let preview = attachment.init_preview(arena)?;
             preview.set_width(arena, *width)?;
             preview.set_height(arena, *height)?;
             preview.set_format(arena, *format)?;
@@ -220,9 +219,13 @@ impl Capability for ChatImpl {
                     let subscribe = chat::subscribe_params::Reader { reader: root };
                     subscribe.get_callback()?
                 };
-                let capability = params.cap_table().get(index).ok_or(
-                    capnp::error::Error::BuildFailed("the callback slot is empty"),
-                )?;
+                let capability =
+                    params
+                        .cap_table()
+                        .get(index)
+                        .ok_or(capnp::error::Error::BuildFailed(
+                            "the callback slot is empty",
+                        ))?;
                 self.subscribers
                     .lock()
                     .map_err(|_| capnp::error::Error::BuildFailed("subscribers poisoned"))?
@@ -235,7 +238,6 @@ impl Capability for ChatImpl {
             }
             _ => Err(capnp::error::Error::BuildFailed("no such method")),
         }
-
     }
 }
 
@@ -307,7 +309,6 @@ impl Capability for Recorder {
         let mut builder = Builder::new_default();
         let _ = builder.init_root_struct(0, 0)?;
         Results::new(Arc::new(builder.to_bytes()?))
-
     }
 }
 
@@ -315,7 +316,9 @@ impl Capability for Recorder {
 fn read_seq(bytes: &[u8]) -> capnp::error::Result<u64> {
     let reader = Reader::new(bytes)?;
     let mut budget = Budget::new(1024);
-    let out = chat::post_results::Reader { reader: reader.root(&mut budget)? };
+    let out = chat::post_results::Reader {
+        reader: reader.root(&mut budget)?,
+    };
     Ok(out.get_seq())
 }
 
@@ -350,14 +353,11 @@ async fn a_chat_round_trip_carries_every_shape() -> capnp::error::Result<()> {
     // frame that has to be read before the loop takes over.
     let (_question, request) = client_connection.start_bootstrap().unwrap();
     client.write_frame(&request).await.unwrap();
-    let reply = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        client.read_frame(),
-    )
-    .await
-    .expect("the bootstrap reply arrives")
-    .expect("read")
-    .expect("a frame");
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(5), client.read_frame())
+        .await
+        .expect("the bootstrap reply arrives")
+        .expect("read")
+        .expect("a frame");
     for frame in client_connection.handle(&reply).expect("bootstrap applies") {
         client.write_frame(&frame).await.unwrap();
     }
@@ -387,11 +387,12 @@ async fn a_chat_round_trip_carries_every_shape() -> capnp::error::Result<()> {
     // through `next_outbound` and is woken by the read branch, so without a running
     // loop the call has no way to reach the wire.
     let driving = tokio::spawn(async move { client.run().await });
-    let server_cap: Arc<dyn Capability> =
-        Arc::new(client_connection.capability(export));
+    let server_cap: Arc<dyn Capability> = Arc::new(client_connection.capability(export));
     let subscription = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        server_cap.clone().call(chat::Client::TYPE_ID, 2, subscribe_params),
+        server_cap
+            .clone()
+            .call(chat::Client::TYPE_ID, 2, subscribe_params),
     )
     .await
     .expect("subscribe answers");
@@ -411,7 +412,10 @@ async fn a_chat_round_trip_carries_every_shape() -> capnp::error::Result<()> {
                 format: message::preview::format::Format::Jpeg,
             },
         ),
-        (message::kind::Kind::Emoji, Body::Reaction("thumbs-up".into())),
+        (
+            message::kind::Kind::Emoji,
+            Body::Reaction("thumbs-up".into()),
+        ),
         (message::kind::Kind::System, Body::None),
     ];
     for (kind, body) in &posts {
@@ -460,7 +464,9 @@ async fn a_chat_round_trip_carries_every_shape() -> capnp::error::Result<()> {
         // frame, so the bytes need no copy into a standalone message.
         let reader = results.reader()?;
         let mut budget = Budget::new(1 << 20);
-        let out = chat::history_results::Reader { reader: reader.root(&mut budget)? };
+        let out = chat::history_results::Reader {
+            reader: reader.root(&mut budget)?,
+        };
         let list = out.get_messages(&mut budget)?;
         let mut shapes = Vec::new();
         for index in 0..list.len() {
@@ -487,11 +493,14 @@ async fn a_chat_round_trip_carries_every_shape() -> capnp::error::Result<()> {
     assert_eq!(count, posts.len(), "every message is in the history");
     assert_eq!(
         shapes,
-        posts.iter().map(|(kind, body)| describe(&Stored {
-            sender: "alice".into(),
-            kind: *kind,
-            body: body.clone(),
-        })).collect::<Vec<_>>(),
+        posts
+            .iter()
+            .map(|(kind, body)| describe(&Stored {
+                sender: "alice".into(),
+                kind: *kind,
+                body: body.clone(),
+            }))
+            .collect::<Vec<_>>(),
         "the history round-trips every body kind"
     );
     assert_eq!(

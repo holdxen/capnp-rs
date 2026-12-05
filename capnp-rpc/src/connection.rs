@@ -1687,8 +1687,7 @@ mod tests {
         // Question 99 was never opened on this side.
         let bytes = wire::promised_call_frame(2, 99, 0, 0).unwrap();
         let kind = MessageKind::from_frame_bytes(&bytes).unwrap();
-        let crate::loop_::Inbound::Call(call) = crate::loop_::receive(kind, &bytes).unwrap()
-        else {
+        let crate::loop_::Inbound::Call(call) = crate::loop_::receive(kind, &bytes).unwrap() else {
             panic!("expected a call");
         };
 
@@ -1714,13 +1713,14 @@ mod tests {
     /// Five seconds is far beyond the microseconds these tests actually take, so a
     /// timeout here means "no frame will ever arrive", not "the machine was busy".
     async fn next_outbound_within(connection: &Connection, what: &str) -> Arc<Vec<u8>> {
-        tokio::time::timeout(std::time::Duration::from_secs(5), connection.next_outbound())
-            .await
-            .unwrap_or_else(|_| panic!("no frame: {what}"))
-            .expect(what)
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            connection.next_outbound(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("no frame: {what}"))
+        .expect(what)
     }
-
-
 
     /// A capability that answers every method with a fixed exception, so a call round
     /// trip is observable without needing result values.
@@ -1839,10 +1839,7 @@ mod tests {
 
         assert_eq!(server.exports.len().unwrap(), 1);
         let release = wire::release_frame(0, 1).unwrap();
-        assert_eq!(
-            server.handle(&release).unwrap(),
-            Vec::<Arc<Vec<u8>>>::new()
-        );
+        assert_eq!(server.handle(&release).unwrap(), Vec::<Arc<Vec<u8>>>::new());
         assert!(server.exports.is_empty().unwrap(), "export is gone");
         // Releasing again is a violation, not a silent no-op.
         assert!(server.handle(&release).is_err());
@@ -1894,7 +1891,7 @@ mod tests {
 
     /// A call to an export is dispatched, and a capability that fails produces an
     /// exception return rather than silence.
-#[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread")]
     async fn failing_call_returns_an_exception() {
         let server = Connection::new(Some(Arc::new(Refuser)));
         let client = Connection::new(None);
@@ -1959,7 +1956,7 @@ mod tests {
 
     /// A call's result value must arrive at the caller: the whole point of the
     /// cross-message copy this layer now performs.
-#[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread")]
     async fn call_results_carry_their_values() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0xfeed })));
         let client = Connection::new(None);
@@ -2001,7 +1998,7 @@ mod tests {
     /// The server answers a bootstrap question and exports its capability. The client
     /// then addresses a call to *that answer* — before it has even read the return —
     /// and the call reaches the same capability.
-#[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread")]
     async fn pipelined_call_reaches_the_bootstrap_capability() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0xcafe })));
         let client = Connection::new(None);
@@ -2062,10 +2059,7 @@ mod tests {
 
         let call = wire::promised_answer_call_frame(1, 8, 0).unwrap();
         // Nothing is sent: the call waits for the answer.
-        assert_eq!(
-            server.handle(&call).unwrap(),
-            Vec::<Arc<Vec<u8>>>::new()
-        );
+        assert_eq!(server.handle(&call).unwrap(), Vec::<Arc<Vec<u8>>>::new());
         assert_eq!(
             server.answers.get(8).unwrap().unwrap().deferred().len(),
             1,
@@ -2117,10 +2111,7 @@ mod tests {
         // not answered. `handle` queues it and sends nothing.
         server.answers.open(20).unwrap();
         let call = wire::promised_answer_call_frame(21, 20, 0).unwrap();
-        assert_eq!(
-            server.handle(&call).unwrap(),
-            Vec::<Arc<Vec<u8>>>::new()
-        );
+        assert_eq!(server.handle(&call).unwrap(), Vec::<Arc<Vec<u8>>>::new());
 
         // The answer returns, and the queued call is dispatched.
         server.answers.send_return_with(20, Some(0)).unwrap();
@@ -2150,10 +2141,7 @@ mod tests {
         server.answers.open(3).unwrap();
         for question in [10, 11] {
             let call = wire::promised_answer_call_frame(question, 3, 0).unwrap();
-            assert_eq!(
-                server.handle(&call).unwrap(),
-                Vec::<Arc<Vec<u8>>>::new()
-            );
+            assert_eq!(server.handle(&call).unwrap(), Vec::<Arc<Vec<u8>>>::new());
         }
         let ids = server.answers.get(3).unwrap().unwrap().deferred().len();
         assert_eq!(ids, 2);
@@ -2215,7 +2203,7 @@ mod tests {
     /// a result it has not received, by naming pointer fields to follow. The result
     /// has to be retained past the return for this to resolve, which is why the answer
     /// table keeps it.
-#[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread")]
     async fn transform_selects_a_capability_inside_a_result_struct() {
         let server = Connection::new(Some(Arc::new(Nester)));
         let client = Connection::new(None);
@@ -2402,7 +2390,7 @@ mod tests {
     /// A method that returns a capability: the caller learns an export it can then
     /// call. This is the case the capability table makes possible -- without it the
     /// result's index would name a slot the peer has no way to resolve.
-#[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread")]
     async fn capability_result_is_exported_and_callable() {
         let server = Connection::new(Some(Arc::new(Parent)));
         let client = Connection::new(None);
@@ -2817,7 +2805,8 @@ mod tests {
 
         let bytes = wire::encode_return_with_params_retained(question, 0x5a5a).unwrap();
         let frame = wire::Frame::parse(bytes.clone()).unwrap();
-        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(frame.kind(), &bytes).unwrap()
+        let crate::loop_::Inbound::Return(ret) =
+            crate::loop_::receive(frame.kind(), &bytes).unwrap()
         else {
             panic!("expected a return");
         };
@@ -2854,7 +2843,8 @@ mod tests {
         // An exception return for this question.
         let bytes = wire::exception_return_typed(question, "boom", false).unwrap();
         let frame = wire::Frame::parse(bytes.clone()).unwrap();
-        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(frame.kind(), &bytes).unwrap()
+        let crate::loop_::Inbound::Return(ret) =
+            crate::loop_::receive(frame.kind(), &bytes).unwrap()
         else {
             panic!("expected a return");
         };
@@ -2891,7 +2881,8 @@ mod tests {
 
         let bytes = wire::exception_return_with_release(question, "boom", false).unwrap();
         let frame = wire::Frame::parse(bytes.clone()).unwrap();
-        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(frame.kind(), &bytes).unwrap()
+        let crate::loop_::Inbound::Return(ret) =
+            crate::loop_::receive(frame.kind(), &bytes).unwrap()
         else {
             panic!("expected a return");
         };
@@ -2921,7 +2912,9 @@ mod tests {
 
         let outcome = connection.complete_call(
             question,
-            Err(Error::BuildFailed("the handler kept the callback, then failed")),
+            Err(Error::BuildFailed(
+                "the handler kept the callback, then failed",
+            )),
             true,
         );
 
@@ -2961,7 +2954,8 @@ mod tests {
 
         let bytes = wire::encode_return_with_params_released(question, 0x1).unwrap();
         let frame = wire::Frame::parse(bytes.clone()).unwrap();
-        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(frame.kind(), &bytes).unwrap()
+        let crate::loop_::Inbound::Return(ret) =
+            crate::loop_::receive(frame.kind(), &bytes).unwrap()
         else {
             panic!("expected a return");
         };
@@ -2983,7 +2977,8 @@ mod tests {
 
         let bytes = wire::encode_return_with_params_released(question, 0x1).unwrap();
         let frame = wire::Frame::parse(bytes.clone()).unwrap();
-        let crate::loop_::Inbound::Return(ret) = crate::loop_::receive(frame.kind(), &bytes).unwrap()
+        let crate::loop_::Inbound::Return(ret) =
+            crate::loop_::receive(frame.kind(), &bytes).unwrap()
         else {
             panic!("expected a return");
         };
@@ -3051,9 +3046,7 @@ mod tests {
 
         // The forwarded call: question 1, results held here.
         let call = wire::call_frame_holding_results(1, 0, 0, 0).unwrap();
-        server
-            .handle(&call)
-            .expect("the forwarded call dispatches");
+        server.handle(&call).expect("the forwarded call dispatches");
         // The forwarding call itself, question 2, which names answer 1.
         let forwarded = wire::take_from_other_question_return(2, 1).unwrap();
         // A `Return` is what the *callee* sends; here this side is the one forwarding,
@@ -3107,9 +3100,7 @@ mod tests {
 
         // The forwarded call parks on the slow capability; no result exists yet.
         let call = wire::call_frame_holding_results(1, 0, 0, 0).unwrap();
-        server
-            .handle(&call)
-            .expect("the forwarded call dispatches");
+        server.handle(&call).expect("the forwarded call dispatches");
         assert!(
             server.answers.get(1).unwrap().unwrap().result().is_none(),
             "the result has not landed"
@@ -3154,7 +3145,7 @@ mod tests {
     /// so calls arrive before the resolve does — those address the promise id. After the
     /// resolve, the same `Cap` has to address the export the peer named instead, or
     /// every later call would still name an id that was never a real export.
-#[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_resolved_promise_redirects_its_calls() {
         let server = Connection::new(Some(Arc::new(Answerer { value: 0xbeef })));
         let client = Connection::new(None);
@@ -3192,9 +3183,7 @@ mod tests {
         let reply = next_outbound_within(&server, "the call was answered").await;
         // The client records the return so its question table closes; without this a
         // later call would be told the answer id is unknown.
-        let _ = client
-            .handle(&reply)
-            .expect("the client reads its return");
+        let _ = client.handle(&reply).expect("the client reads its return");
         let reader = capnp::message::Reader::new(&reply).unwrap();
         let mut budget = Budget::new(256);
         let root = reader.root(&mut budget).unwrap();
@@ -3244,7 +3233,10 @@ mod tests {
         // The bootstrap result's table names export 0, which is a `Cap`.
         let export = crate::wire::with_return(&replies[0], |ret, budget| {
             let payload = ret.get_results(budget)?;
-            Ok(payload.get_cap_table(budget)?.get(0, budget)?.get_sender_hosted())
+            Ok(payload
+                .get_cap_table(budget)?
+                .get(0, budget)?
+                .get_sender_hosted())
         })
         .unwrap();
         let capability: Arc<dyn Capability> = Arc::new(server.capability(export));
@@ -3270,9 +3262,7 @@ mod tests {
     async fn a_broken_promise_refuses_calls() {
         let connection = Connection::new(None);
         let resolve = wire::resolve_to_exception(9, "the object went away").unwrap();
-        connection
-            .handle(&resolve)
-            .expect("the resolve applies");
+        connection.handle(&resolve).expect("the resolve applies");
 
         let broken = connection.capability(9);
         let error = broken.call(0, 0, &params_message()).unwrap_err();

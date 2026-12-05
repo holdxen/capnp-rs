@@ -360,7 +360,10 @@ mod in_memory {
             Transport::new(Connection::new(None), b),
         );
         left.write_frame(&message).await.expect("write");
-        let read = read_frame_within(&mut right, "read").await.expect("read").expect("a frame");
+        let read = read_frame_within(&mut right, "read")
+            .await
+            .expect("read")
+            .expect("a frame");
         assert_eq!(read, message, "the frame round-trips through the pipe");
     }
 
@@ -381,8 +384,20 @@ mod in_memory {
         both.extend_from_slice(&second);
         left.write_frame(&both).await.expect("write both");
 
-        assert_eq!(read_frame_within(&mut right, "a frame").await.unwrap().unwrap(), first);
-        assert_eq!(read_frame_within(&mut right, "a frame").await.unwrap().unwrap(), second);
+        assert_eq!(
+            read_frame_within(&mut right, "a frame")
+                .await
+                .unwrap()
+                .unwrap(),
+            first
+        );
+        assert_eq!(
+            read_frame_within(&mut right, "a frame")
+                .await
+                .unwrap()
+                .unwrap(),
+            second
+        );
     }
 
     /// A truncated frame is an error, not a clean end.
@@ -518,9 +533,13 @@ mod in_memory {
                 params: Params,
             ) -> crate::Result<Results> {
                 // Slot 0 of the params is the callback.
-                let callback = params.cap_table().get(0).ok_or(
-                    capnp::error::Error::BuildFailed("the params carried no callback"),
-                )?;
+                let callback =
+                    params
+                        .cap_table()
+                        .get(0)
+                        .ok_or(capnp::error::Error::BuildFailed(
+                            "the params carried no callback",
+                        ))?;
                 // This is the whole point: the handler waits on a capability that
                 // lives on the other side of the connection.
                 // The params must be a well-formed message; an empty buffer is not
@@ -537,8 +556,7 @@ mod in_memory {
 
         let (client_end, server_end) = tokio::io::duplex(64 * 1024);
         let server_connection = Connection::new(Some(Arc::new(Greeter)));
-        let mut server =
-            Transport::new(server_connection.clone(), server_end);
+        let mut server = Transport::new(server_connection.clone(), server_end);
         let serving = tokio::spawn(async move { server.run().await });
 
         let client_connection = Connection::new(None);
@@ -556,11 +574,13 @@ mod in_memory {
         }
         let export = wire::with_return(&reply, |ret, budget| {
             let payload = ret.get_results(budget)?;
-            Ok(payload.get_cap_table(budget)?.get(0, budget)?.get_sender_hosted())
+            Ok(payload
+                .get_cap_table(budget)?
+                .get(0, budget)?
+                .get_sender_hosted())
         })
         .expect("the bootstrap names an export");
-        let server_cap: Arc<dyn Capability> =
-            Arc::new(client_connection.capability(export));
+        let server_cap: Arc<dyn Capability> = Arc::new(client_connection.capability(export));
 
         // The call carries the callback in its params table.
         let callback: Arc<dyn Capability> = Arc::new(Recorder);
@@ -576,9 +596,11 @@ mod in_memory {
 
         // `Capability::call` returns the future itself, so it goes straight into the
         // timeout.
-        let settled =
-            tokio::time::timeout(std::time::Duration::from_secs(5), server_cap.call(0, 0, params))
-                .await;
+        let settled = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            server_cap.call(0, 0, params),
+        )
+        .await;
         serving.abort();
         driving.abort();
         settled
@@ -924,8 +946,12 @@ mod end_to_end {
                     let root = builder
                         .init_root_struct(sizes[index % sizes.len()], 0)
                         .expect("root");
-                    root.set_u32(builder.arena_mut(), 0, u32::try_from(index).expect("small index") + 1000)
-                        .expect("payload");
+                    root.set_u32(
+                        builder.arena_mut(),
+                        0,
+                        u32::try_from(index).expect("small index") + 1000,
+                    )
+                    .expect("payload");
                     let frame = builder.to_bytes().expect("serialize");
                     left.write_frame(&frame).await.expect("left write");
                     sent.push(frame);
@@ -939,8 +965,12 @@ mod end_to_end {
                     let root = builder
                         .init_root_struct(sizes[index % sizes.len()], 0)
                         .expect("root");
-                    root.set_u32(builder.arena_mut(), 0, u32::try_from(index).expect("small index") + 2000)
-                        .expect("payload");
+                    root.set_u32(
+                        builder.arena_mut(),
+                        0,
+                        u32::try_from(index).expect("small index") + 2000,
+                    )
+                    .expect("payload");
                     let frame = builder.to_bytes().expect("serialize");
                     right.write_frame(&frame).await.expect("right write");
                     sent.push(frame);

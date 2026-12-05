@@ -17,11 +17,15 @@ fn generic_struct_with_struct_and_text_bindings() {
     let use_box = generics_capnp::use_box::Builder { builder: root };
 
     // Box(Item): the value accessor returns a typed Item builder.
-    let item_box = use_box.init_item_box(b.arena_mut(), ).unwrap();
-    item_box.init_value(b.arena_mut()).unwrap().set_name(b.arena_mut(), "hello").unwrap();
+    let item_box = use_box.init_item_box(b.arena_mut()).unwrap();
+    item_box
+        .init_value(b.arena_mut())
+        .unwrap()
+        .set_name(b.arena_mut(), "hello")
+        .unwrap();
 
     // Box(Text): the value accessor writes text directly.
-    let text_box = use_box.init_text_box(b.arena_mut(), ).unwrap();
+    let text_box = use_box.init_text_box(b.arena_mut()).unwrap();
     text_box.set_value(b.arena_mut(), "world").unwrap();
 
     let bytes = b.to_bytes().unwrap();
@@ -61,13 +65,19 @@ fn generic_bindings_preserve_parameter_order() {
     let root = b.init_root_struct(0, 2).unwrap();
     let up = pair_capnp::use_pair::Builder { builder: root };
 
-    let pit = up.init_pair_i_t(b.arena_mut(), ).unwrap();
-    pit.init_first(b.arena_mut()).unwrap().set_name(b.arena_mut(), "alpha").unwrap();
+    let pit = up.init_pair_i_t(b.arena_mut()).unwrap();
+    pit.init_first(b.arena_mut())
+        .unwrap()
+        .set_name(b.arena_mut(), "alpha")
+        .unwrap();
     pit.set_second(b.arena_mut(), "beta").unwrap();
 
-    let pti = up.init_pair_t_i(b.arena_mut(), ).unwrap();
+    let pti = up.init_pair_t_i(b.arena_mut()).unwrap();
     pti.set_first(b.arena_mut(), "gamma").unwrap();
-    pti.init_second(b.arena_mut()).unwrap().set_name(b.arena_mut(), "delta").unwrap();
+    pti.init_second(b.arena_mut())
+        .unwrap()
+        .set_name(b.arena_mut(), "delta")
+        .unwrap();
 
     let bytes = b.to_bytes().unwrap();
     let r = Reader::new(&bytes).unwrap();
@@ -77,11 +87,23 @@ fn generic_bindings_preserve_parameter_order() {
 
     let pit = up.get_pair_i_t(&mut budget).unwrap();
     let first = pit.get_first(&mut budget).unwrap();
-    assert_eq!(std::str::from_utf8(first.get_name(&mut budget).unwrap()).unwrap(), "alpha");
-    assert_eq!(std::str::from_utf8(pit.get_second(&mut budget).unwrap()).unwrap(), "beta");
+    assert_eq!(
+        std::str::from_utf8(first.get_name(&mut budget).unwrap()).unwrap(),
+        "alpha"
+    );
+    assert_eq!(
+        std::str::from_utf8(pit.get_second(&mut budget).unwrap()).unwrap(),
+        "beta"
+    );
 
     let pti = up.get_pair_t_i(&mut budget).unwrap();
-    assert_eq!(std::str::from_utf8(pti.get_first(&mut budget).unwrap()).unwrap(), "gamma");
+    assert_eq!(
+        std::str::from_utf8(pti.get_first(&mut budget).unwrap()).unwrap(),
+        "gamma"
+    );
     let second = pti.get_second(&mut budget).unwrap();
-    assert_eq!(std::str::from_utf8(second.get_name(&mut budget).unwrap()).unwrap(), "delta");
+    assert_eq!(
+        std::str::from_utf8(second.get_name(&mut budget).unwrap()).unwrap(),
+        "delta"
+    );
 }

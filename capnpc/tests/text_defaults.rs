@@ -114,7 +114,10 @@ struct L {
         .find(|f| f.name == "items")
         .expect("the field is present");
     let Default::Object(bytes) = &items.default else {
-        panic!("a list default should be an object, got {:?}", items.default);
+        panic!(
+            "a list default should be an object, got {:?}",
+            items.default
+        );
     };
     assert!(!bytes.is_empty(), "the list default has a message");
     let root = u64::from_le_bytes(bytes[..8].try_into().unwrap());

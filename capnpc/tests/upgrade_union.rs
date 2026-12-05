@@ -11,8 +11,8 @@ mod union_capnp {
     include!("fixtures/union_capnp.rs");
 }
 
-use union_capnp::test_old_union_version::TestOldUnionVersionWhich;
 use union_capnp::test_new_union_version::TestNewUnionVersionWhich;
+use union_capnp::test_old_union_version::TestOldUnionVersionWhich;
 use union_capnp::{test_new_union_version, test_old_union_version};
 
 #[test]
@@ -23,7 +23,7 @@ fn union_written_with_old_schema_reads_with_new_schema() {
     let root = b.init_root_struct(2, 0).unwrap();
     let old = test_old_union_version::Builder { builder: root };
     old.set_b(b.arena_mut(), 123).unwrap();
-    assert_eq!(old.which(b.arena_mut(), ), Some(TestOldUnionVersionWhich::B));
+    assert_eq!(old.which(b.arena_mut(),), Some(TestOldUnionVersionWhich::B));
 
     let bytes = b.to_bytes().unwrap();
     let r = Reader::new(&bytes).unwrap();

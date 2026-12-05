@@ -26,11 +26,19 @@ fn masked_reads_report_the_logical_value() {
 
     // The masked reads see what a schema-following caller wrote and expects.
     assert!(
-        root.get_bool_field_mask(builder.arena_mut(), 0, true).unwrap(),
+        root.get_bool_field_mask(builder.arena_mut(), 0, true)
+            .unwrap(),
         "false XOR default true"
     );
-    assert!(!root.get_bool_field_mask(builder.arena_mut(), 0, false).unwrap());
-    assert!(root.get_bool_field_mask(builder.arena_mut(), 1, false).unwrap());
+    assert!(
+        !root
+            .get_bool_field_mask(builder.arena_mut(), 0, false)
+            .unwrap()
+    );
+    assert!(
+        root.get_bool_field_mask(builder.arena_mut(), 1, false)
+            .unwrap()
+    );
 }
 
 /// The same property must hold after a round trip through serialization.
@@ -39,7 +47,8 @@ fn masked_reads_survive_serialization() {
     let mut builder = Builder::new_default();
     let root = builder.init_root_struct(1, 0).unwrap();
     // A default-`true` field written as logical `false` leaves its bit clear.
-    root.set_bool_field_mask(builder.arena_mut(), 0, false, true).unwrap();
+    root.set_bool_field_mask(builder.arena_mut(), 0, false, true)
+        .unwrap();
     let bytes = builder.to_bytes().unwrap();
 
     let reader = Reader::new(&bytes).unwrap();
@@ -58,13 +67,28 @@ fn masked_reads_survive_serialization() {
 fn mask_applies_in_both_directions() {
     let mut builder = Builder::new_default();
     let root = builder.init_root_struct(1, 0).unwrap();
-    root.set_bool_field_mask(builder.arena_mut(), 0, true, true).unwrap();
-    assert!(!root.get_bool_field(builder.arena_mut(), 0).unwrap(), "true XOR true stores 0");
-    assert!(root.get_bool_field_mask(builder.arena_mut(), 0, true).unwrap());
+    root.set_bool_field_mask(builder.arena_mut(), 0, true, true)
+        .unwrap();
+    assert!(
+        !root.get_bool_field(builder.arena_mut(), 0).unwrap(),
+        "true XOR true stores 0"
+    );
+    assert!(
+        root.get_bool_field_mask(builder.arena_mut(), 0, true)
+            .unwrap()
+    );
 
-    root.set_bool_field_mask(builder.arena_mut(), 0, false, true).unwrap();
-    assert!(root.get_bool_field(builder.arena_mut(), 0).unwrap(), "false XOR true stores 1");
-    assert!(!root.get_bool_field_mask(builder.arena_mut(), 0, true).unwrap());
+    root.set_bool_field_mask(builder.arena_mut(), 0, false, true)
+        .unwrap();
+    assert!(
+        root.get_bool_field(builder.arena_mut(), 0).unwrap(),
+        "false XOR true stores 1"
+    );
+    assert!(
+        !root
+            .get_bool_field_mask(builder.arena_mut(), 0, true)
+            .unwrap()
+    );
 }
 
 /// A nonzero default must XOR out of the stored bits for every width.
@@ -82,8 +106,10 @@ fn integer_defaults_round_trip_through_the_mask() {
     // Write the logical values that a schema with these defaults would carry.
     root.set_u8_masked(builder.arena_mut(), 0, 0, 251).unwrap(); // Int8 = -5 stored as 0
     root.set_u16_masked(builder.arena_mut(), 1, 0, 300).unwrap(); // Int16 = 300 stored as 0
-    root.set_u32_masked(builder.arena_mut(), 2, 0, 4_294_897_296).unwrap(); // Int32 = -70000
-    root.set_u64_masked(builder.arena_mut(), 3, 0, u64::MAX).unwrap(); // UInt64 = max
+    root.set_u32_masked(builder.arena_mut(), 2, 0, 4_294_897_296)
+        .unwrap(); // Int32 = -70000
+    root.set_u64_masked(builder.arena_mut(), 3, 0, u64::MAX)
+        .unwrap(); // UInt64 = max
 
     let bytes = builder.to_bytes().unwrap();
     let reader = Reader::new(&bytes).unwrap();
@@ -109,7 +135,8 @@ fn integer_defaults_round_trip_through_the_mask() {
 fn a_value_equal_to_its_default_stores_as_zero() {
     let mut builder = Builder::new_default();
     let root = builder.init_root_struct(1, 0).unwrap();
-    root.set_u16_masked(builder.arena_mut(), 0, 300, 300).unwrap();
+    root.set_u16_masked(builder.arena_mut(), 0, 300, 300)
+        .unwrap();
     let bytes = builder.to_bytes().unwrap();
     let reader = Reader::new(&bytes).unwrap();
     let mut budget = Budget::new(32);

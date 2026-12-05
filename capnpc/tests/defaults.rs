@@ -77,7 +77,10 @@ fn generate_source(dir: &Path) -> String {
 fn write_project(dir: &Path, generated: &Path) -> PathBuf {
     let project = dir.join("project");
     std::fs::create_dir_all(project.join("src")).unwrap();
-    let capnp = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("capnp");
+    let capnp = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("capnp");
     std::fs::write(
         project.join("Cargo.toml"),
         format!(

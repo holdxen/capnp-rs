@@ -67,20 +67,56 @@ fn scalar_constants_are_parsed() {
         return;
     }
     let (nodes, _) = generate();
-    assert_eq!(constant(&nodes, "voidConst"), (Type::Void, ConstValue::Void));
-    assert_eq!(constant(&nodes, "boolConst"), (Type::Bool, ConstValue::Bool(true)));
-    assert_eq!(constant(&nodes, "int8Const"), (Type::Int(8), ConstValue::Int(-123)));
-    assert_eq!(constant(&nodes, "int16Const"), (Type::Int(16), ConstValue::Int(-12345)));
-    assert_eq!(constant(&nodes, "int32Const"), (Type::Int(32), ConstValue::Int(-12_345_678)));
+    assert_eq!(
+        constant(&nodes, "voidConst"),
+        (Type::Void, ConstValue::Void)
+    );
+    assert_eq!(
+        constant(&nodes, "boolConst"),
+        (Type::Bool, ConstValue::Bool(true))
+    );
+    assert_eq!(
+        constant(&nodes, "int8Const"),
+        (Type::Int(8), ConstValue::Int(-123))
+    );
+    assert_eq!(
+        constant(&nodes, "int16Const"),
+        (Type::Int(16), ConstValue::Int(-12345))
+    );
+    assert_eq!(
+        constant(&nodes, "int32Const"),
+        (Type::Int(32), ConstValue::Int(-12_345_678))
+    );
     assert_eq!(constant(&nodes, "int8Const").0, Type::Int(8));
-    assert_eq!(constant(&nodes, "uint32Const"), (Type::UInt(32), ConstValue::UInt(3_456_789_012)));
-    assert_eq!(constant(&nodes, "uint64Const"), (Type::UInt(64), ConstValue::UInt(12_345_678_901_234_567_890)));
-    assert_eq!(constant(&nodes, "float32Const").1, ConstValue::Float(1234.5));
-    assert_eq!(constant(&nodes, "textConst"), (Type::Text, ConstValue::Text(b"foo".to_vec())));
-    assert_eq!(constant(&nodes, "dataConst"), (Type::Data, ConstValue::Data(b"bar".to_vec())));
+    assert_eq!(
+        constant(&nodes, "uint32Const"),
+        (Type::UInt(32), ConstValue::UInt(3_456_789_012))
+    );
+    assert_eq!(
+        constant(&nodes, "uint64Const"),
+        (Type::UInt(64), ConstValue::UInt(12_345_678_901_234_567_890))
+    );
+    assert_eq!(
+        constant(&nodes, "float32Const").1,
+        ConstValue::Float(1234.5)
+    );
+    assert_eq!(
+        constant(&nodes, "textConst"),
+        (Type::Text, ConstValue::Text(b"foo".to_vec()))
+    );
+    assert_eq!(
+        constant(&nodes, "dataConst"),
+        (Type::Data, ConstValue::Data(b"bar".to_vec()))
+    );
     assert_eq!(constant(&nodes, "enumConst").1, ConstValue::Enum(2));
-    assert_eq!(constant(&nodes, "globalInt"), (Type::UInt(32), ConstValue::UInt(12345)));
-    assert_eq!(constant(&nodes, "globalText").1, ConstValue::Text(b"foobar".to_vec()));
+    assert_eq!(
+        constant(&nodes, "globalInt"),
+        (Type::UInt(32), ConstValue::UInt(12345))
+    );
+    assert_eq!(
+        constant(&nodes, "globalText").1,
+        ConstValue::Text(b"foobar".to_vec())
+    );
 }
 
 #[test]
@@ -98,7 +134,10 @@ fn constants_are_emitted_as_rust_items() {
         "pub const ENUM_CONST: u16 = 2;",
         "pub const GLOBAL_INT: u32 = 12345u32;",
     ] {
-        assert!(source.contains(expected), "generated source lacks `{expected}`");
+        assert!(
+            source.contains(expected),
+            "generated source lacks `{expected}`"
+        );
     }
 }
 
@@ -142,18 +181,30 @@ fn struct_and_list_constants_are_parsed_and_emitted() {
     }
     let (nodes, source) = aggregate_constants();
     let p = constant(&nodes, "Consts.p");
-    assert!(matches!(p.1, ConstValue::Struct(ref b) if !b.is_empty()), "struct const has bytes");
+    assert!(
+        matches!(p.1, ConstValue::Struct(ref b) if !b.is_empty()),
+        "struct const has bytes"
+    );
     let nums = constant(&nodes, "Consts.nums");
-    assert!(matches!(nums.1, ConstValue::List(ref b) if !b.is_empty()), "list const has bytes");
+    assert!(
+        matches!(nums.1, ConstValue::List(ref b) if !b.is_empty()),
+        "list const has bytes"
+    );
     let texts = constant(&nodes, "Consts.texts");
-    assert!(matches!(texts.1, ConstValue::List(ref b) if !b.is_empty()), "text list const has bytes");
+    assert!(
+        matches!(texts.1, ConstValue::List(ref b) if !b.is_empty()),
+        "text list const has bytes"
+    );
 
     for expected in [
         "pub const P_BYTES: &[u8]",
         "pub const NUMS_BYTES: &[u8]",
         "pub const TEXTS_BYTES: &[u8]",
     ] {
-        assert!(source.contains(expected), "generated source lacks `{expected}`");
+        assert!(
+            source.contains(expected),
+            "generated source lacks `{expected}`"
+        );
     }
 }
 
@@ -245,7 +296,11 @@ fn full_constants_match_cpp_encoding_test() {
         let s = full_constants_capnp::inner::Reader {
             reader: root.get_struct_from_list(body, i, &mut budget).unwrap(),
         };
-        got.push(std::str::from_utf8(s.get_field(&mut budget).unwrap()).unwrap().to_string());
+        got.push(
+            std::str::from_utf8(s.get_field(&mut budget).unwrap())
+                .unwrap()
+                .to_string(),
+        );
     }
     assert_eq!(got, ["one", "two"]);
 }

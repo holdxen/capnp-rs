@@ -58,12 +58,18 @@ fn nested_structs_and_pointer_lists_span_segments() {
 
     // A pointer list whose elements are text and data, written through the list's own
     // segment rather than through this handle's.
-    let list = root.init_list(builder.arena_mut(), 1, ElementSize::Pointer, 2).unwrap();
-    root.set_pointer_list_text(builder.arena_mut(), list, 0, "a").unwrap();
-    root.set_pointer_list_data(builder.arena_mut(), list, 1, b"xyz").unwrap();
+    let list = root
+        .init_list(builder.arena_mut(), 1, ElementSize::Pointer, 2)
+        .unwrap();
+    root.set_pointer_list_text(builder.arena_mut(), list, 0, "a")
+        .unwrap();
+    root.set_pointer_list_data(builder.arena_mut(), list, 1, b"xyz")
+        .unwrap();
 
     // An inline-composite list of three one-word structs.
-    let list = root.init_struct_list(builder.arena_mut(), 2, 3, 1, 0).unwrap();
+    let list = root
+        .init_struct_list(builder.arena_mut(), 2, 3, 1, 0)
+        .unwrap();
     for index in 0..3u32 {
         let element = root.get_struct_element(list, index as usize).unwrap();
         element.set_u32(builder.arena_mut(), 0, index + 10).unwrap();
@@ -116,8 +122,14 @@ fn an_orphan_in_another_segment_is_adopted_with_a_far_pointer() {
     let root = builder.init_root_struct(0, 1).unwrap();
 
     let orphanage = Orphanage::new(0);
-    let orphan = orphanage.new_orphan_struct(builder.arena_mut(), 1, 0).unwrap();
-    orphan.get_struct().unwrap().set_u32(builder.arena_mut(), 0, 99).unwrap();
+    let orphan = orphanage
+        .new_orphan_struct(builder.arena_mut(), 1, 0)
+        .unwrap();
+    orphan
+        .get_struct()
+        .unwrap()
+        .set_u32(builder.arena_mut(), 0, 99)
+        .unwrap();
     root.adopt(builder.arena_mut(), 0, orphan).unwrap();
 
     assert_eq!(builder.segment_count(), 2, "the orphan lives in segment 1");
@@ -140,7 +152,8 @@ fn the_segment_table_matches_the_written_message() {
     let mut builder = Builder::new_default_with_segment_limit(2);
     let root = builder.init_root_struct(0, 4).unwrap();
     for i in 0..4 {
-        root.set_text(builder.arena_mut(), i, &format!("field-{i}")).unwrap();
+        root.set_text(builder.arena_mut(), i, &format!("field-{i}"))
+            .unwrap();
     }
     assert!(builder.segment_count() >= 2);
 

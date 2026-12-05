@@ -73,8 +73,14 @@ fn inheritance_is_generated_and_compiles() {
     // monomorphization below would fail to typecheck.
     let project = dir.join("project");
     std::fs::create_dir_all(project.join("src")).unwrap();
-    let capnp = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("capnp");
-    let rpc = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("capnp-rpc");
+    let capnp = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("capnp");
+    let rpc = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("capnp-rpc");
     std::fs::write(
         project.join("Cargo.toml"),
         format!(

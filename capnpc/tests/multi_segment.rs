@@ -44,14 +44,25 @@ fn capnp_decodes_a_message_written_across_segments() {
     child.set_u32(builder.arena_mut(), 0, 42).unwrap();
     child.set_text(builder.arena_mut(), 0, "nested").unwrap();
 
-    let items = root.init_list(builder.arena_mut(), 2, ElementSize::Pointer, 2).unwrap();
-    root.set_pointer_list_text(builder.arena_mut(), items, 0, "a").unwrap();
-    root.set_pointer_list_text(builder.arena_mut(), items, 1, "b").unwrap();
+    let items = root
+        .init_list(builder.arena_mut(), 2, ElementSize::Pointer, 2)
+        .unwrap();
+    root.set_pointer_list_text(builder.arena_mut(), items, 0, "a")
+        .unwrap();
+    root.set_pointer_list_text(builder.arena_mut(), items, 1, "b")
+        .unwrap();
 
-    let nums = root.init_list(builder.arena_mut(), 3, ElementSize::FourBytes, 3).unwrap();
+    let nums = root
+        .init_list(builder.arena_mut(), 3, ElementSize::FourBytes, 3)
+        .unwrap();
     for index in 0..3u32 {
-        root.set_primitive_list_element(builder.arena_mut(), nums, index as usize, &(index + 1).to_le_bytes())
-            .unwrap();
+        root.set_primitive_list_element(
+            builder.arena_mut(),
+            nums,
+            index as usize,
+            &(index + 1).to_le_bytes(),
+        )
+        .unwrap();
     }
     assert!(
         builder.segment_count() >= 3,

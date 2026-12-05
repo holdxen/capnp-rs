@@ -38,7 +38,9 @@ fn build_request() -> Vec<u8> {
     let req = builder.init_root_struct(1, 4).unwrap();
 
     // nodes list: 3 nodes (file, Person, and a second struct to prove multiple).
-    let nodes = req.init_struct_list(builder.arena_mut(), 0, 2, 5, 4).unwrap();
+    let nodes = req
+        .init_struct_list(builder.arena_mut(), 0, 2, 5, 4)
+        .unwrap();
 
     // ---- Node 0: the file ----
     let file = req.get_struct_element(nodes, 0).unwrap();
@@ -52,7 +54,9 @@ fn build_request() -> Vec<u8> {
     // ---- Node 1: struct Person ----
     let person = req.get_struct_element(nodes, 1).unwrap();
     person.set_u64(builder.arena_mut(), 0, 0xbeef_0001).unwrap();
-    person.set_text(builder.arena_mut(), 0, "test.capnp:Person").unwrap();
+    person
+        .set_text(builder.arena_mut(), 0, "test.capnp:Person")
+        .unwrap();
     person.set_u32(builder.arena_mut(), 2, 11).unwrap(); // prefix "test.capnp:".len() == 11
     person.set_u64(builder.arena_mut(), 3, 0xfa1e_0001).unwrap(); // scope
     // Node struct sizes: 1 data word, 2 pointers (name + child)
@@ -62,7 +66,9 @@ fn build_request() -> Vec<u8> {
     person.set_u16(builder.arena_mut(), 6, 1).unwrap(); // WHICH = struct
 
     // fields list: 3 fields, each a Field struct.
-    let fields = person.init_struct_list(builder.arena_mut(), 3, 3, 3, 3).unwrap();
+    let fields = person
+        .init_struct_list(builder.arena_mut(), 3, 3, 3, 3)
+        .unwrap();
 
     // Field 0: id @0 :UInt32 -> slot.offset 0, type uint32
     let f0 = person.get_struct_element(fields, 0).unwrap();
@@ -162,7 +168,9 @@ fn generated_code_compiles_against_the_runtime() {
 fn interface_fields_are_capability_indices() {
     let mut builder = Builder::new_default();
     let req = builder.init_root_struct(1, 4).unwrap();
-    let nodes = req.init_struct_list(builder.arena_mut(), 0, 1, 5, 4).unwrap();
+    let nodes = req
+        .init_struct_list(builder.arena_mut(), 0, 1, 5, 4)
+        .unwrap();
     let node = req.get_struct_element(nodes, 0).unwrap();
     node.set_u64(builder.arena_mut(), 0, 1).unwrap();
     node.set_text(builder.arena_mut(), 0, "x:Foo").unwrap();
@@ -170,7 +178,9 @@ fn interface_fields_are_capability_indices() {
     node.set_u16(builder.arena_mut(), 7, 0).unwrap();
     node.set_u16(builder.arena_mut(), 12, 1).unwrap();
     node.set_u16(builder.arena_mut(), 6, 1).unwrap(); // WHICH = struct
-    let fields = node.init_struct_list(builder.arena_mut(), 3, 1, 3, 3).unwrap();
+    let fields = node
+        .init_struct_list(builder.arena_mut(), 3, 1, 3, 3)
+        .unwrap();
     let f = node.get_struct_element(fields, 0).unwrap();
     f.set_text(builder.arena_mut(), 0, "iface").unwrap();
     f.set_u32(builder.arena_mut(), 1, 0).unwrap();
@@ -201,7 +211,9 @@ fn interface_fields_are_capability_indices() {
 fn rejects_unsupported_types_rather_than_emitting_broken_code() {
     let mut builder = Builder::new_default();
     let req = builder.init_root_struct(1, 4).unwrap();
-    let nodes = req.init_struct_list(builder.arena_mut(), 0, 1, 5, 4).unwrap();
+    let nodes = req
+        .init_struct_list(builder.arena_mut(), 0, 1, 5, 4)
+        .unwrap();
     let node = req.get_struct_element(nodes, 0).unwrap();
     node.set_u64(builder.arena_mut(), 0, 1).unwrap();
     node.set_text(builder.arena_mut(), 0, "x:Foo").unwrap();
@@ -209,7 +221,9 @@ fn rejects_unsupported_types_rather_than_emitting_broken_code() {
     node.set_u16(builder.arena_mut(), 7, 0).unwrap();
     node.set_u16(builder.arena_mut(), 12, 1).unwrap();
     node.set_u16(builder.arena_mut(), 6, 1).unwrap(); // WHICH = struct
-    let fields = node.init_struct_list(builder.arena_mut(), 3, 1, 3, 3).unwrap();
+    let fields = node
+        .init_struct_list(builder.arena_mut(), 3, 1, 3, 3)
+        .unwrap();
     let f = node.get_struct_element(fields, 0).unwrap();
     f.set_text(builder.arena_mut(), 0, "weird").unwrap();
     f.set_u32(builder.arena_mut(), 1, 0).unwrap();
@@ -298,7 +312,9 @@ fn generates_enum_from_a_self_built_request() {
     let mut builder = Builder::new_default();
     let req = builder.init_root_struct(1, 4).unwrap();
     // 5 pointer slots: displayName, nestedNodes, annotations, fields, enumerants.
-    let nodes = req.init_struct_list(builder.arena_mut(), 0, 1, 5, 5).unwrap();
+    let nodes = req
+        .init_struct_list(builder.arena_mut(), 0, 1, 5, 5)
+        .unwrap();
 
     let e = req.get_struct_element(nodes, 0).unwrap();
     e.set_u64(builder.arena_mut(), 0, 0xea7e_0001).unwrap();
@@ -333,7 +349,9 @@ fn generates_enum_from_a_self_built_request() {
 fn generated_enum_compiles_and_behaves() {
     let mut builder = Builder::new_default();
     let req = builder.init_root_struct(1, 4).unwrap();
-    let nodes = req.init_struct_list(builder.arena_mut(), 0, 1, 5, 5).unwrap();
+    let nodes = req
+        .init_struct_list(builder.arena_mut(), 0, 1, 5, 5)
+        .unwrap();
     let e = req.get_struct_element(nodes, 0).unwrap();
     e.set_u64(builder.arena_mut(), 0, 0xea7e_0002).unwrap();
     e.set_text(builder.arena_mut(), 0, "Shape").unwrap();
@@ -395,7 +413,9 @@ capnp = {{ path = "{}" }}
 fn generates_union_and_compiles() {
     let mut builder = Builder::new_default();
     let req = builder.init_root_struct(1, 4).unwrap();
-    let nodes = req.init_struct_list(builder.arena_mut(), 0, 1, 7, 5).unwrap();
+    let nodes = req
+        .init_struct_list(builder.arena_mut(), 0, 1, 7, 5)
+        .unwrap();
     let s = req.get_struct_element(nodes, 0).unwrap();
     s.set_u64(builder.arena_mut(), 0, 0xea7e_0003).unwrap();
     s.set_text(builder.arena_mut(), 0, "Choice").unwrap();

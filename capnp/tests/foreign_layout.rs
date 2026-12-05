@@ -325,9 +325,12 @@ fn a_foreign_bit_list_unpacks_bit_for_bit() {
 fn a_bit_list_we_write_packs_into_the_reference_word() {
     let mut builder = capnp::message::Builder::new_default();
     let root = builder.init_root_struct(0, 1).unwrap();
-    let list = root.init_list(builder.arena_mut(), 0, capnp::wire::ElementSize::Bit, 9).unwrap();
+    let list = root
+        .init_list(builder.arena_mut(), 0, capnp::wire::ElementSize::Bit, 9)
+        .unwrap();
     for index in [0, 2, 4, 5, 6, 8] {
-        root.set_bool_list_element(builder.arena_mut(), list, index, true).unwrap();
+        root.set_bool_list_element(builder.arena_mut(), list, index, true)
+            .unwrap();
     }
     let bytes = builder.to_bytes().unwrap();
 
@@ -455,7 +458,6 @@ fn a_foreign_union_list_member_carries_its_discriminant() {
     assert_eq!(root.get_u16(0), 2, "the discriminant names the list member");
     let counts = root.get_primitive_list(0, &mut budget).expect("the list");
     assert_eq!(counts.element_count, 3);
-    let values = capnp::wire::PrimitiveListReader::<u32>::new(counts, &reader)
-        .expect("a u32 list");
+    let values = capnp::wire::PrimitiveListReader::<u32>::new(counts, &reader).expect("a u32 list");
     assert_eq!([values.get(0), values.get(1), values.get(2)], [7, 8, 9]);
 }

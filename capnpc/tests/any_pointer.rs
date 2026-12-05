@@ -48,7 +48,10 @@ fn an_any_pointer_field_is_generated_and_round_trips() {
         source.contains("pub fn init_value_struct"),
         "struct initializer:\n{source}"
     );
-    assert!(source.contains("pub fn init_value_list"), "list initializer:\n{source}");
+    assert!(
+        source.contains("pub fn init_value_list"),
+        "list initializer:\n{source}"
+    );
     assert!(
         source.contains("pub fn init_value_struct_list"),
         "struct-list initializer:\n{source}"
@@ -59,8 +62,14 @@ fn an_any_pointer_field_is_generated_and_round_trips() {
 
     let project = dir.join("project");
     std::fs::create_dir_all(project.join("src")).unwrap();
-    let capnp = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("capnp");
-    let rpc = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("capnp-rpc");
+    let capnp = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("capnp");
+    let rpc = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("capnp-rpc");
     std::fs::write(
         project.join("Cargo.toml"),
         format!(

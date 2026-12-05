@@ -34,14 +34,12 @@ impl generated::callback::Server for MyCallback {
     async fn ping(
         self: &Arc<Self>,
         _params: capnp_rpc::Params,
-    ) -> capnp::error::Result<capnp_rpc::Results>
-    {
+    ) -> capnp::error::Result<capnp_rpc::Results> {
         *self.pings.lock().expect("pings") += 1;
         // An empty results message: `ping` declares no results.
         let mut builder = Builder::new_default();
         builder.init_root_struct(0, 0).expect("empty results");
         capnp_rpc::Results::new(Arc::new(builder.to_bytes().expect("serialize")))
-
     }
 }
 
@@ -59,8 +57,7 @@ impl generated::greeter::Server for Greeter {
     async fn greet(
         self: &Arc<Self>,
         params: capnp_rpc::Params,
-    ) -> capnp::error::Result<capnp_rpc::Results>
-    {
+    ) -> capnp::error::Result<capnp_rpc::Results> {
         // The callback is params table slot 0; the generated builder wrote index 0
         // into the `replyTo` pointer slot.
         let callback = params
@@ -74,9 +71,8 @@ impl generated::greeter::Server for Greeter {
         // `Callback` is not the interface this server implements.
         let mut builder = Builder::new_default();
         builder.init_root_struct(0, 0).expect("empty ping params");
-        let ping_params = capnp_rpc::Params::new(Arc::new(
-            builder.to_bytes().expect("serialize ping params"),
-        ))?;
+        let ping_params =
+            capnp_rpc::Params::new(Arc::new(builder.to_bytes().expect("serialize ping params")))?;
 
         // This parks until the caller answers, which the test's frame loop below
         // makes happen.
@@ -93,9 +89,10 @@ impl generated::greeter::Server for Greeter {
 
         let mut builder = Builder::new_default();
         let results = builder.init_root_struct(0, 1).expect("results root");
-        results.set_text(builder.arena_mut(), 0, "greeted").expect("message");
+        results
+            .set_text(builder.arena_mut(), 0, "greeted")
+            .expect("message");
         capnp_rpc::Results::new(Arc::new(builder.to_bytes().expect("serialize")))
-
     }
 }
 
@@ -140,26 +137,24 @@ async fn a_greeter_calls_the_callback_it_was_given() {
 
     // Bootstrap so the server has something to export.
     let (_, request) = client.start_bootstrap().expect("bootstrap");
-    let replies = server
-        .handle(&request)
-        .expect("server answers bootstrap");
+    let replies = server.handle(&request).expect("server answers bootstrap");
     assert_eq!(replies.len(), 1, "one bootstrap return");
     // The export id the *server* assigned; the client's own export table is a
     // different id space, so `client.capability(0)` would name the wrong object.
     let server_export = bootstrap_export(&replies[0]);
-    let finishes = client
-        .handle(&replies[0])
-        .expect("client reads return");
+    let finishes = client.handle(&replies[0]).expect("client reads return");
     assert_eq!(finishes.len(), 1, "one finish");
-    server
-        .handle(&finishes[0])
-        .expect("server reads finish");
+    server.handle(&finishes[0]).expect("server reads finish");
 
     // Build `greet`'s params with the callback at table index 0.
     let mut builder = Builder::new_default();
     let params_root = builder.init_root_struct(0, 2).expect("params root");
-    params_root.set_text(builder.arena_mut(), 0, "Ada").expect("name");
-    params_root.set_capability(builder.arena_mut(), 1, 0).expect("replyTo = table 0");
+    params_root
+        .set_text(builder.arena_mut(), 0, "Ada")
+        .expect("name");
+    params_root
+        .set_capability(builder.arena_mut(), 1, 0)
+        .expect("replyTo = table 0");
     let params_bytes = builder.to_bytes().expect("serialize params");
     // The table holds the capability itself, not a `Cap`: `Cap` means "an import of
     // the peer's object", while this one is implemented here. The descriptors are
@@ -179,9 +174,7 @@ async fn a_greeter_calls_the_callback_it_was_given() {
     // The server dispatches; its handler starts a call on the callback. The handler
     // parks on that call, so the frame it produced comes out of the connection's own
     // channel rather than from `handle`.
-    let during = server
-        .handle(&frames[0])
-        .expect("server handles greet");
+    let during = server.handle(&frames[0]).expect("server handles greet");
     assert!(
         during.is_empty(),
         "a call that waits answers nothing on its own frame"
@@ -215,9 +208,7 @@ async fn a_greeter_calls_the_callback_it_was_given() {
     // reply is also in `ping_replies`. Either way it is the same frame, and the queue
     // is the one channel that always has it.
     let _ = ping_replies;
-    server
-        .handle(&pong)
-        .expect("server reads ping's return");
+    server.handle(&pong).expect("server reads ping's return");
     let greet_reply =
         tokio::time::timeout(std::time::Duration::from_secs(5), server.next_outbound())
             .await
@@ -265,13 +256,11 @@ async fn many_calls_keep_one_connection_moving() {
             _interface_id: u64,
             _method: u16,
             _params: capnp_rpc::Params,
-        ) -> capnp::error::Result<capnp_rpc::Results>
-        {
+        ) -> capnp::error::Result<capnp_rpc::Results> {
             let mut builder = Builder::new_default();
             let root = builder.init_root_struct(1, 0)?;
             root.set_u32(builder.arena_mut(), 0, 0x600d)?;
             capnp_rpc::Results::new(Arc::new(builder.to_bytes()?))
-
         }
     }
 

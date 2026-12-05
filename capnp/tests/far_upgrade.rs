@@ -28,7 +28,9 @@ fn struct_upgrade_follows_far_pointer() {
 
     // Landing pad at segment 1 word 0: a struct pointer, offset 0 (body at
     // word 1), shape 1 data word + 2 pointers (the old version).
-    b.arena_mut().write_word(seg1, 0, ptr(0, 1 | (2 << 16))).unwrap();
+    b.arena_mut()
+        .write_word(seg1, 0, ptr(0, 1 | (2 << 16)))
+        .unwrap();
     b.arena_mut().reserve_until(seg1, 1).unwrap();
     // Old body at segment 1 word 1: old1 = 123 (data word 0); two null pointers.
     b.arena_mut().write_word(seg1, 1, 123).unwrap();
@@ -39,8 +41,16 @@ fn struct_upgrade_follows_far_pointer() {
     // Upgrade to 2 data words + 3 pointers.
     let new = root.get_struct_at(b.arena_mut(), 0, 2, 3).unwrap();
     assert_eq!(new.segment_id(), 1); // new body lives beside the old one
-    assert_eq!(new.get_u64(b.arena_mut(), 0).unwrap(), 123, "old field survives the far-pointer upgrade");
-    assert_eq!(new.get_u64(b.arena_mut(), 1).unwrap(), 0, "new field is zero (schema default)");
+    assert_eq!(
+        new.get_u64(b.arena_mut(), 0).unwrap(),
+        123,
+        "old field survives the far-pointer upgrade"
+    );
+    assert_eq!(
+        new.get_u64(b.arena_mut(), 1).unwrap(),
+        0,
+        "new field is zero (schema default)"
+    );
 
     // The old body in segment 1 must be zeroed.
     assert_eq!(b.arena_mut().read_word(seg1, 1).unwrap(), 0);
@@ -65,11 +75,15 @@ fn struct_upgrade_follows_double_far_pointer() {
     let seg2 = b.arena_mut().add_segment(3).unwrap();
 
     // Root's any pointer: far to segment 1 position 0, double-far.
-    b.arena_mut().write_word(0, 1, ptr((1 << 2) | 2, 1)).unwrap();
+    b.arena_mut()
+        .write_word(0, 1, ptr((1 << 2) | 2, 1))
+        .unwrap();
     // F2: far to segment 2 position 0.
     b.arena_mut().write_word(seg1, 0, ptr(2, 2)).unwrap();
     // Tag at segment 1 word 1: struct shape 1 data + 2 pointers (old version).
-    b.arena_mut().write_word(seg1, 1, ptr(0, 1 | (2 << 16))).unwrap();
+    b.arena_mut()
+        .write_word(seg1, 1, ptr(0, 1 | (2 << 16)))
+        .unwrap();
     b.arena_mut().reserve_until(seg1, 2).unwrap();
     // Old body at segment 2: old1 = 456.
     b.arena_mut().write_word(seg2, 0, 456).unwrap();
@@ -78,8 +92,16 @@ fn struct_upgrade_follows_double_far_pointer() {
     b.arena_mut().reserve_until(seg2, 3).unwrap();
 
     let new = root.get_struct_at(b.arena_mut(), 0, 2, 3).unwrap();
-    assert_eq!(new.get_u64(b.arena_mut(), 0).unwrap(), 456, "old field survives double-far upgrade");
-    assert_eq!(b.arena_mut().read_word(seg2, 0).unwrap(), 0, "old body zeroed");
+    assert_eq!(
+        new.get_u64(b.arena_mut(), 0).unwrap(),
+        456,
+        "old field survives double-far upgrade"
+    );
+    assert_eq!(
+        b.arena_mut().read_word(seg2, 0).unwrap(),
+        0,
+        "old body zeroed"
+    );
 
     let bytes = b.to_bytes().unwrap();
     let r = Reader::new(&bytes).unwrap();
@@ -99,15 +121,21 @@ fn struct_upgrade_preserves_near_pointer_in_cross_segment_body() {
     let seg1 = b.arena_mut().add_segment(6).unwrap();
     b.arena_mut().write_word(0, 1, ptr(2, 1)).unwrap(); // far -> seg1 pos 0
     // Landing pad at seg1 word 0: struct pointer, offset 0, shape (1 data, 1 ptr).
-    b.arena_mut().write_word(seg1, 0, ptr(0, 1 | (1 << 16))).unwrap();
+    b.arena_mut()
+        .write_word(seg1, 0, ptr(0, 1 | (1 << 16)))
+        .unwrap();
     b.arena_mut().reserve_until(seg1, 1).unwrap();
     // Old body at seg1 word 1: old1 = 789 (data), pointer at word 2 -> text at word 4.
     b.arena_mut().write_word(seg1, 1, 789).unwrap();
     // Near pointer at seg1 word 2: offset = target(4) - ptr(2) - 1 = 1, kind 1 (list).
     // Text "hi" = 3 bytes (including NUL) packed into one word, element size Byte.
-    b.arena_mut().write_word(seg1, 2, ptr((1 << 2) | 1, 2 | (3 << 3))).unwrap();
+    b.arena_mut()
+        .write_word(seg1, 2, ptr((1 << 2) | 1, 2 | (3 << 3)))
+        .unwrap();
     b.arena_mut().write_word(seg1, 3, 0).unwrap();
-    b.arena_mut().write_word(seg1, 4, u64::from_le_bytes([b'h', b'i', 0, 0, 0, 0, 0, 0])).unwrap();
+    b.arena_mut()
+        .write_word(seg1, 4, u64::from_le_bytes([b'h', b'i', 0, 0, 0, 0, 0, 0]))
+        .unwrap();
     b.arena_mut().write_word(seg1, 5, 0).unwrap();
     b.arena_mut().reserve_until(seg1, 6).unwrap();
 
@@ -133,8 +161,12 @@ fn struct_list_upgrade_follows_far_pointer() {
     let seg1 = b.arena_mut().add_segment(3).unwrap();
     b.arena_mut().write_word(0, 1, ptr(2, 1)).unwrap(); // far -> seg1 pos 0
     // Landing pad at seg1 word 0: list pointer, offset 0, size Byte, count 2.
-    b.arena_mut().write_word(seg1, 0, ptr(1, 2 | (2 << 3))).unwrap(); // list pointer: kind=1, Byte, count=2
-    b.arena_mut().write_word(seg1, 1, u64::from_le_bytes([0x11, 0x22, 0, 0, 0, 0, 0, 0])).unwrap();
+    b.arena_mut()
+        .write_word(seg1, 0, ptr(1, 2 | (2 << 3)))
+        .unwrap(); // list pointer: kind=1, Byte, count=2
+    b.arena_mut()
+        .write_word(seg1, 1, u64::from_le_bytes([0x11, 0x22, 0, 0, 0, 0, 0, 0]))
+        .unwrap();
     b.arena_mut().write_word(seg1, 2, 0).unwrap();
     b.arena_mut().reserve_until(seg1, 1).unwrap();
     b.arena_mut().reserve_until(seg1, 3).unwrap();
@@ -153,14 +185,20 @@ fn struct_list_upgrade_follows_double_far_pointer() {
     let seg1 = b.arena_mut().add_segment(2).unwrap();
     let seg2 = b.arena_mut().add_segment(2).unwrap();
     // Root any pointer: far double -> seg1 pos 0.
-    b.arena_mut().write_word(0, 1, ptr((1 << 2) | 2, 1)).unwrap();
+    b.arena_mut()
+        .write_word(0, 1, ptr((1 << 2) | 2, 1))
+        .unwrap();
     // F2 at seg1 word 0: far -> seg2 pos 0 (single far).
     b.arena_mut().write_word(seg1, 0, ptr(2, 2)).unwrap();
     // Tag at seg1 word 1: list pointer, Byte, count 2.
-    b.arena_mut().write_word(seg1, 1, ptr(1, 2 | (2 << 3))).unwrap();
+    b.arena_mut()
+        .write_word(seg1, 1, ptr(1, 2 | (2 << 3)))
+        .unwrap();
     b.arena_mut().reserve_until(seg1, 2).unwrap();
     // Byte list body at seg2 word 0: [0x33, 0x44].
-    b.arena_mut().write_word(seg2, 0, u64::from_le_bytes([0x33, 0x44, 0, 0, 0, 0, 0, 0])).unwrap();
+    b.arena_mut()
+        .write_word(seg2, 0, u64::from_le_bytes([0x33, 0x44, 0, 0, 0, 0, 0, 0]))
+        .unwrap();
     b.arena_mut().write_word(seg2, 1, 0).unwrap();
     b.arena_mut().reserve_until(seg2, 2).unwrap();
 
@@ -180,9 +218,13 @@ fn struct_list_upgrade_follows_far_pointer_to_inline_composite() {
     b.arena_mut().write_word(0, 1, ptr(2, 1)).unwrap(); // far -> seg1 pos 0
     // Landing pad at seg1 word 0: list pointer, InlineComposite, word count = 5
     // (tag word + 2 elements * 2 words).
-    b.arena_mut().write_word(seg1, 0, ptr(1, 7 | (5 << 3))).unwrap();
+    b.arena_mut()
+        .write_word(seg1, 0, ptr(1, 7 | (5 << 3)))
+        .unwrap();
     // Tag at seg1 word 1: struct shape 1 data + 1 pointer, count 2.
-    b.arena_mut().write_word(seg1, 1, ptr(2 << 2, 1 | (1 << 16))).unwrap();
+    b.arena_mut()
+        .write_word(seg1, 1, ptr(2 << 2, 1 | (1 << 16)))
+        .unwrap();
     // Elements: word 2 = old1=111, word 3 = null pointer; word 4 = old1=222, word 5 = null.
     b.arena_mut().write_word(seg1, 2, 111).unwrap();
     b.arena_mut().write_word(seg1, 3, 0).unwrap();
