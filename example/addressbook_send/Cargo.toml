@@ -1,0 +1,18 @@
+[package]
+name = "addressbook_send"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace root, like `../addressbook`: `build.rs` needs the `capnp`
+# compiler, which is not a build dependency of the workspace.
+[workspace]
+
+[dependencies]
+capnp = { path = "../../capnp" }
+
+[build-dependencies]
+capnpc = { path = "../../capnpc" }
+
+[lints.rust]
+unsafe_code = "forbid"

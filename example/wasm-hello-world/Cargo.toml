@@ -1,0 +1,20 @@
+[package]
+name = "wasm-hello-world"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace root: the example embeds a `.wasm` artifact that only exists after
+# building the sibling `wasm-app` crate for `wasm32-unknown-unknown`, which the parent
+# workspace build cannot assume.
+[workspace]
+
+[dependencies]
+capnp = { path = "../../capnp" }
+wasmer = "4.0"
+
+[build-dependencies]
+capnpc = { path = "../../capnpc" }
+
+[lints.rust]
+unsafe_code = "forbid"

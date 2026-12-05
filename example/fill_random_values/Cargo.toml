@@ -1,0 +1,28 @@
+[package]
+name = "fill_random_values"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Fills arbitrary Cap'n Proto messages with random data, driven by the schema."
+
+# Its own workspace root: `build.rs` needs the `capnp` compiler, which is not a build
+# dependency of the workspace.
+[workspace]
+
+[dependencies]
+capnp = { path = "../../capnp" }
+rand = "0.10"
+
+[build-dependencies]
+capnpc = { path = "../../capnpc" }
+
+[[bin]]
+name = "fill_addressbook"
+path = "fill_addressbook.rs"
+
+[[bin]]
+name = "fill_shapes"
+path = "fill_shapes.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
