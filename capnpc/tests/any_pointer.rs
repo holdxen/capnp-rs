@@ -19,6 +19,9 @@ struct Holder {
 ";
 
 #[test]
+// The assertions are the point: each names one accessor the generator must emit, so
+// splitting the list across helpers would separate a claim from its message.
+#[allow(clippy::too_many_lines)]
 fn an_any_pointer_field_is_generated_and_round_trips() {
     if !capnpc::command::capnp_available() {
         eprintln!("skipping: the `capnp` executable is not available");
