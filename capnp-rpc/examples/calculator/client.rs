@@ -33,16 +33,15 @@ impl calculator::function::Server for PowerFunction {
         params: calculator::function::CallParams,
         mut results: calculator::function::CallResults,
     ) -> Result<(), ::capnp::Error> {
-        let params = params
-            .get(&mut ::capnp::message::Budget::unbounded())?
-            .get_params(&mut ::capnp::message::Budget::unbounded())?;
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let params = params.get(&mut budget)?.get_params(&mut budget)?;
         if params.len() != 2 {
             Err(::capnp::Error::failed(
                 "Wrong number of parameters".to_string(),
             ))
         } else {
             results
-                .get(&mut ::capnp::message::Budget::unbounded())
+                .get(&mut budget)
                 .set_value(params.get(0).powf(params.get(1)));
             Ok(())
         }
@@ -55,7 +54,7 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("usage: {} client HOST:PORT", args[0]);
         return Ok(());
     }
-    tokio::task::LocalSet::new().run_until(try_main(args)).await
+    try_main(args).await
 }
 
 async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
@@ -78,7 +77,11 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut rpc_system = RpcSystem::new(network, None);
     let calculator: calculator::Client = rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
-    tokio::task::spawn_local(rpc_system);
+    tokio::task::spawn(rpc_system);
+    // One budget for every read below. A budget is cheap to copy and is the
+    // only thing that bounds how far a read may traverse, so declare it once
+    // and pass `&mut` to each read.
+    let mut budget = ::capnp::message::Budget::new(Some(4096));
 
     {
         // Make a request that just evaluates the literal value 123.
@@ -94,18 +97,13 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         println!("Evaluating a literal...");
         let mut eval_request = calculator.evaluate_request();
         eval_request
-            .get(&mut ::capnp::message::Budget::unbounded())
+            .get(&mut budget)
             .init_expression()
             .set_literal(123.0);
         let value = eval_request.send().pipeline.get_value();
         let read_request = value.read_request();
         let response = read_request.send().promise.await?;
-        assert_eq!(
-            response
-                .get(&mut ::capnp::message::Budget::unbounded(),)?
-                .get_value(),
-            123.0
-        );
+        assert_eq!(response.get(&mut budget,)?.get_value(), 123.0);
         println!("PASS");
     }
 
@@ -123,9 +121,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let add = {
             // Get the "add" function from the server.
             let mut request = calculator.get_operator_request();
-            request
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .set_op(calculator::Operator::Add);
+            request.get(&mut budget).set_op(calculator::Operator::Add);
             request.send().pipeline.get_func()
         };
 
@@ -133,7 +129,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             // Get the "subtract" function from the server.
             let mut request = calculator.get_operator_request();
             request
-                .get(&mut ::capnp::message::Budget::unbounded())
+                .get(&mut budget)
                 .set_op(calculator::Operator::Subtract);
             request.send().pipeline.get_func()
         };
@@ -142,10 +138,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let mut request = calculator.evaluate_request();
 
         {
-            let mut subtract_call = request
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .init_expression()
-                .init_call();
+            let mut subtract_call = request.get(&mut budget).init_expression().init_call();
             subtract_call.set_function(subtract);
             let mut subtract_params = subtract_call.init_params(2);
             subtract_params.reborrow().get(1).set_literal(67.0);
@@ -163,12 +156,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let read_promise = eval_promise.pipeline.get_value().read_request().send();
 
         let response = read_promise.promise.await?;
-        assert_eq!(
-            response
-                .get(&mut ::capnp::message::Budget::unbounded(),)?
-                .get_value(),
-            101.0
-        );
+        assert_eq!(response.get(&mut budget,)?.get_value(), 101.0);
 
         println!("PASS");
     }
@@ -187,9 +175,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let add = {
             // Get the "add" function from the server.
             let mut request = calculator.get_operator_request();
-            request
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .set_op(calculator::Operator::Add);
+            request.get(&mut budget).set_op(calculator::Operator::Add);
             request.send().pipeline.get_func()
         };
 
@@ -197,7 +183,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             // Get the "multiply" function from the server.
             let mut request = calculator.get_operator_request();
             request
-                .get(&mut ::capnp::message::Budget::unbounded())
+                .get(&mut budget)
                 .set_op(calculator::Operator::Multiply);
             request.send().pipeline.get_func()
         };
@@ -206,10 +192,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let mut request = calculator.evaluate_request();
 
         {
-            let mut multiply_call = request
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .init_expression()
-                .init_call();
+            let mut multiply_call = request.get(&mut budget).init_expression().init_call();
             multiply_call.set_function(multiply);
             let mut multiply_params = multiply_call.init_params(2);
             multiply_params.reborrow().get(0).set_literal(4.0);
@@ -221,10 +204,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         // Use the result in two calls that add 3 and add 5.
         let mut add3_request = calculator.evaluate_request();
         {
-            let mut add3_call = add3_request
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .init_expression()
-                .init_call();
+            let mut add3_call = add3_request.get(&mut budget).init_expression().init_call();
             add3_call.set_function(add.clone());
             let mut add3_params = add3_call.init_params(2);
             add3_params
@@ -243,10 +223,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
 
         let mut add5_request = calculator.evaluate_request();
         {
-            let mut add5_call = add5_request
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .init_expression()
-                .init_call();
+            let mut add5_call = add5_request.get(&mut budget).init_expression().init_call();
             add5_call.set_function(add);
             let mut add5_params = add5_call.init_params(2);
             add5_params
@@ -264,22 +241,8 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             .send();
 
         // Now wait for the results.
-        assert!(
-            add3_promise
-                .promise
-                .await?
-                .get(&mut ::capnp::message::Budget::unbounded(),)?
-                .get_value()
-                == 27.0
-        );
-        assert!(
-            add5_promise
-                .promise
-                .await?
-                .get(&mut ::capnp::message::Budget::unbounded(),)?
-                .get_value()
-                == 29.0
-        );
+        assert!(add3_promise.promise.await?.get(&mut budget,)?.get_value() == 27.0);
+        assert!(add5_promise.promise.await?.get(&mut budget,)?.get_value() == 29.0);
 
         println!("PASS")
     }
@@ -299,16 +262,14 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
 
         let add = {
             let mut request = calculator.get_operator_request();
-            request
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .set_op(calculator::Operator::Add);
+            request.get(&mut budget).set_op(calculator::Operator::Add);
             request.send().pipeline.get_func()
         };
 
         let multiply = {
             let mut request = calculator.get_operator_request();
             request
-                .get(&mut ::capnp::message::Budget::unbounded())
+                .get(&mut budget)
                 .set_op(calculator::Operator::Multiply);
             request.send().pipeline.get_func()
         };
@@ -316,8 +277,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let f = {
             let mut request = calculator.def_function_request();
             {
-                let mut def_function_params =
-                    request.get(&mut ::capnp::message::Budget::unbounded());
+                let mut def_function_params = request.get(&mut budget);
                 def_function_params.set_param_count(2);
                 {
                     let mut add_call = def_function_params.init_body().init_call();
@@ -338,8 +298,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let g = {
             let mut request = calculator.def_function_request();
             {
-                let mut def_function_params =
-                    request.get(&mut ::capnp::message::Budget::unbounded());
+                let mut def_function_params = request.get(&mut budget);
                 def_function_params.set_param_count(1);
                 {
                     let mut multiply_call = def_function_params.init_body().init_call();
@@ -365,7 +324,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let mut f_eval_request = calculator.evaluate_request();
         {
             let mut f_call = f_eval_request
-                .get(&mut ::capnp::message::Budget::unbounded())
+                .get(&mut budget)
                 .init_expression()
                 .init_call();
             f_call.set_function(f);
@@ -383,7 +342,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let mut g_eval_request = calculator.evaluate_request();
         {
             let mut g_call = g_eval_request
-                .get(&mut ::capnp::message::Budget::unbounded())
+                .get(&mut budget)
                 .init_expression()
                 .init_call();
             g_call.set_function(g);
@@ -396,22 +355,8 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             .read_request()
             .send();
 
-        assert!(
-            f_eval_promise
-                .promise
-                .await?
-                .get(&mut ::capnp::message::Budget::unbounded(),)?
-                .get_value()
-                == 1234.0
-        );
-        assert!(
-            g_eval_promise
-                .promise
-                .await?
-                .get(&mut ::capnp::message::Budget::unbounded(),)?
-                .get_value()
-                == 4244.0
-        );
+        assert!(f_eval_promise.promise.await?.get(&mut budget,)?.get_value() == 1234.0);
+        assert!(g_eval_promise.promise.await?.get(&mut budget,)?.get_value() == 4244.0);
 
         println!("PASS")
     }
@@ -435,18 +380,13 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
 
         let add = {
             let mut request = calculator.get_operator_request();
-            request
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .set_op(calculator::Operator::Add);
+            request.get(&mut budget).set_op(calculator::Operator::Add);
             request.send().pipeline.get_func()
         };
 
         let mut request = calculator.evaluate_request();
         {
-            let mut pow_call = request
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .init_expression()
-                .init_call();
+            let mut pow_call = request.get(&mut budget).init_expression().init_call();
             pow_call.set_function(capnp_rpc::new_client(PowerFunction));
             let mut pow_params = pow_call.init_params(2);
             pow_params.reborrow().get(0).set_literal(2.0);
@@ -464,7 +404,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             response_promise
                 .promise
                 .await?
-                .get(&mut ::capnp::message::Budget::unbounded(),)?
+                .get(&mut budget,)?
                 .get_value()
                 == 512.0
         );

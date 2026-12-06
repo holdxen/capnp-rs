@@ -39,41 +39,37 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let msg = args[3].to_string();
 
-    tokio::task::LocalSet::new()
-        .run_until(async move {
-            let stream = tokio::net::TcpStream::connect(&addr).await?;
-            stream.set_nodelay(true)?;
-            let (reader, writer) =
-                tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
-            let rpc_network = Box::new(twoparty::VatNetwork::new(
-                futures::io::BufReader::new(reader),
-                futures::io::BufWriter::new(writer),
-                rpc_twoparty_capnp::Side::Client,
-                Default::default(),
-            ));
-            let mut rpc_system = RpcSystem::new(rpc_network, None);
-            let hello_world: hello_world::Client =
-                rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
+    let stream = tokio::net::TcpStream::connect(&addr).await?;
+    stream.set_nodelay(true)?;
+    let (reader, writer) = tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
+    let rpc_network = Box::new(twoparty::VatNetwork::new(
+        futures::io::BufReader::new(reader),
+        futures::io::BufWriter::new(writer),
+        rpc_twoparty_capnp::Side::Client,
+        Default::default(),
+    ));
+    let mut rpc_system = RpcSystem::new(rpc_network, None);
+    let hello_world: hello_world::Client = rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
 
-            tokio::task::spawn_local(rpc_system);
+    tokio::task::spawn(rpc_system);
 
-            let mut request = hello_world.say_hello_request();
-            request
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .init_request()
-                .set_name(&msg[..]);
+    let mut request = hello_world.say_hello_request();
+    // One budget, shared by every read in this scope. A real message is
+    // bounded; `Budget::new(Some(n))` caps the words a read may traverse, so a
+    // peer cannot make us walk an unbounded message. `Budget::unbounded()`
+    // is the unbounded form, for when you have no reason to limit.
+    let mut budget = ::capnp::message::Budget::new(Some(1024));
+    request.get(&mut budget).init_request().set_name(&msg[..]);
 
-            let reply = request.send().promise.await?;
+    let reply = request.send().promise.await?;
 
-            println!(
-                "received: {}",
-                reply
-                    .get(&mut ::capnp::message::Budget::unbounded(),)?
-                    .get_reply(&mut ::capnp::message::Budget::unbounded(),)?
-                    .get_message(&mut ::capnp::message::Budget::unbounded(),)?
-                    .to_str()?
-            );
-            Ok(())
-        })
-        .await
+    println!(
+        "received: {}",
+        reply
+            .get(&mut budget)?
+            .get_reply(&mut budget)?
+            .get_message(&mut budget)?
+            .to_str()?
+    );
+    Ok(())
 }

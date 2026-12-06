@@ -34,17 +34,14 @@ impl hello_world::Server for HelloWorldImpl {
         params: hello_world::SayHelloParams,
         mut results: hello_world::SayHelloResults,
     ) -> Result<(), ::capnp::Error> {
-        let request = params
-            .get(&mut ::capnp::message::Budget::unbounded())?
-            .get_request(&mut ::capnp::message::Budget::unbounded())?;
-        let name = request
-            .get_name(&mut ::capnp::message::Budget::unbounded())?
-            .to_str()?;
+        // One budget for the whole call: `params` reads the incoming request,
+        // `results` reads the outgoing reply slot. Both are reads, so both charge
+        // the same budget.
+        let mut budget = ::capnp::message::Budget::new(Some(1024));
+        let request = params.get(&mut budget)?.get_request(&mut budget)?;
+        let name = request.get_name(&mut budget)?.to_str()?;
         let message = format!("Hello, {name}!");
-        results
-            .get(&mut ::capnp::message::Budget::unbounded())
-            .init_reply()
-            .set_message(message);
+        results.get(&mut budget).init_reply().set_message(message);
 
         Ok(())
     }
@@ -62,28 +59,22 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .next()
         .expect("could not parse address");
 
-    tokio::task::LocalSet::new()
-        .run_until(async move {
-            let listener = tokio::net::TcpListener::bind(&addr).await?;
-            let hello_world_client: hello_world::Client = capnp_rpc::new_client(HelloWorldImpl);
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let hello_world_client: hello_world::Client = capnp_rpc::new_client(HelloWorldImpl);
 
-            loop {
-                let (stream, _) = listener.accept().await?;
-                stream.set_nodelay(true)?;
-                let (reader, writer) =
-                    tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
-                let network = twoparty::VatNetwork::new(
-                    futures::io::BufReader::new(reader),
-                    futures::io::BufWriter::new(writer),
-                    rpc_twoparty_capnp::Side::Server,
-                    Default::default(),
-                );
+    loop {
+        let (stream, _) = listener.accept().await?;
+        stream.set_nodelay(true)?;
+        let (reader, writer) = tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
+        let network = twoparty::VatNetwork::new(
+            futures::io::BufReader::new(reader),
+            futures::io::BufWriter::new(writer),
+            rpc_twoparty_capnp::Side::Server,
+            Default::default(),
+        );
 
-                let rpc_system =
-                    RpcSystem::new(Box::new(network), Some(hello_world_client.clone().client));
+        let rpc_system = RpcSystem::new(Box::new(network), Some(hello_world_client.clone().client));
 
-                tokio::task::spawn_local(rpc_system);
-            }
-        })
-        .await
+        tokio::task::spawn(rpc_system);
+    }
 }

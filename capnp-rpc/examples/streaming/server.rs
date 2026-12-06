@@ -31,9 +31,11 @@ impl byte_stream::Server for ByteStreamImpl {
         self: std::sync::Arc<Self>,
         params: byte_stream::WriteParams,
     ) -> Result<(), Error> {
-        let bytes = params
-            .get(&mut ::capnp::message::Budget::unbounded())?
-            .get_bytes(&mut ::capnp::message::Budget::unbounded())?;
+        // One budget for every read below. A budget is cheap to copy and is the
+        // only thing that bounds how far a read may traverse, so declare it once
+        // and pass `&mut` to each read.
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let bytes = params.get(&mut budget)?.get_bytes(&mut budget)?;
         self.hasher.lock().unwrap().update(bytes);
         {
             let mut count = self.bytes_received.lock().unwrap();
@@ -75,18 +77,15 @@ impl receiver::Server for ReceiverImpl {
         _params: receiver::WriteStreamParams,
         mut results: receiver::WriteStreamResults,
     ) -> Result<(), Error> {
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
         let (snd, rcv) = oneshot::channel();
         let client: byte_stream::Client = capnp_rpc::new_client(ByteStreamImpl::new(snd));
-        results
-            .get(&mut ::capnp::message::Budget::unbounded())
-            .set_stream(client);
+        results.get(&mut budget).set_stream(client);
         results.set_pipeline()?;
 
         match rcv.await {
             Ok(v) => {
-                results
-                    .get(&mut ::capnp::message::Budget::unbounded())
-                    .set_sha256(&v[..]);
+                results.get(&mut budget).set_sha256(&v[..]);
                 Ok(())
             }
             Err(_) => Err(Error::failed("failed to get hash".into())),
@@ -106,27 +105,22 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .next()
         .expect("could not parse address");
 
-    tokio::task::LocalSet::new()
-        .run_until(async move {
-            let listener = tokio::net::TcpListener::bind(&addr).await?;
-            let client: receiver::Client = capnp_rpc::new_client(ReceiverImpl::new());
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let client: receiver::Client = capnp_rpc::new_client(ReceiverImpl::new());
 
-            loop {
-                let (stream, _) = listener.accept().await?;
-                stream.set_nodelay(true)?;
-                let (reader, writer) =
-                    tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
-                let network = twoparty::VatNetwork::new(
-                    futures::io::BufReader::new(reader),
-                    futures::io::BufWriter::new(writer),
-                    rpc_twoparty_capnp::Side::Server,
-                    Default::default(),
-                );
+    loop {
+        let (stream, _) = listener.accept().await?;
+        stream.set_nodelay(true)?;
+        let (reader, writer) = tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
+        let network = twoparty::VatNetwork::new(
+            futures::io::BufReader::new(reader),
+            futures::io::BufWriter::new(writer),
+            rpc_twoparty_capnp::Side::Server,
+            Default::default(),
+        );
 
-                let rpc_system = RpcSystem::new(Box::new(network), Some(client.clone().client));
+        let rpc_system = RpcSystem::new(Box::new(network), Some(client.clone().client));
 
-                tokio::task::spawn_local(rpc_system);
-            }
-        })
-        .await
+        tokio::task::spawn(rpc_system);
+    }
 }

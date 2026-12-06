@@ -32,11 +32,12 @@ impl subscriber::Server<::capnp::text::Owned> for SubscriberImpl {
         params: subscriber::PushMessageParams<::capnp::text::Owned>,
         _results: subscriber::PushMessageResults<::capnp::text::Owned>,
     ) -> Result<(), ::capnp::Error> {
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
         println!(
             "message from publisher: {}",
             params
-                .get(&mut ::capnp::message::Budget::unbounded(),)?
-                .get_message(&mut ::capnp::message::Budget::unbounded(),)?
+                .get(&mut budget,)?
+                .get_message(&mut budget,)?
                 .to_str()?
         );
         Ok(())
@@ -51,36 +52,34 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    // One budget for every read below. A budget is cheap to copy and is the
+    // only thing that bounds how far a read may traverse, so declare it once
+    // and pass `&mut` to each read.
+    let mut budget = ::capnp::message::Budget::new(Some(4096));
+
     let addr = args[2]
         .to_socket_addrs()?
         .next()
         .expect("could not parse address");
 
-    tokio::task::LocalSet::new()
-        .run_until(async move {
-            let stream = tokio::net::TcpStream::connect(&addr).await?;
-            stream.set_nodelay(true)?;
-            let (reader, writer) =
-                tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
-            let rpc_network = Box::new(twoparty::VatNetwork::new(
-                futures::io::BufReader::new(reader),
-                futures::io::BufWriter::new(writer),
-                rpc_twoparty_capnp::Side::Client,
-                Default::default(),
-            ));
-            let mut rpc_system = RpcSystem::new(rpc_network, None);
-            let publisher: publisher::Client<::capnp::text::Owned> =
-                rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
-            let sub = capnp_rpc::new_client(SubscriberImpl);
+    let stream = tokio::net::TcpStream::connect(&addr).await?;
+    stream.set_nodelay(true)?;
+    let (reader, writer) = tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
+    let rpc_network = Box::new(twoparty::VatNetwork::new(
+        futures::io::BufReader::new(reader),
+        futures::io::BufWriter::new(writer),
+        rpc_twoparty_capnp::Side::Client,
+        Default::default(),
+    ));
+    let mut rpc_system = RpcSystem::new(rpc_network, None);
+    let publisher: publisher::Client<::capnp::text::Owned> =
+        rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
+    let sub = capnp_rpc::new_client(SubscriberImpl);
 
-            let mut request = publisher.subscribe_request();
-            request
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .set_subscriber(sub);
+    let mut request = publisher.subscribe_request();
+    request.get(&mut budget).set_subscriber(sub);
 
-            // Need to make sure not to drop the returned subscription object.
-            futures::future::try_join(rpc_system, request.send().promise).await?;
-            Ok(())
-        })
-        .await
+    // Need to make sure not to drop the returned subscription object.
+    futures::future::try_join(rpc_system, request.send().promise).await?;
+    Ok(())
 }

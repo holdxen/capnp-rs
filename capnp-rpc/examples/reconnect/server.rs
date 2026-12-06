@@ -48,12 +48,9 @@ impl foo::Server for FooImpl {
         params: foo::IdentityParams,
         mut results: foo::IdentityResults,
     ) -> Result<(), ::capnp::Error> {
-        let x = params
-            .get(&mut ::capnp::message::Budget::unbounded())?
-            .get_x();
-        results
-            .get(&mut ::capnp::message::Budget::unbounded())
-            .set_y(x);
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let x = params.get(&mut budget)?.get_x();
+        results.get(&mut budget).set_y(x);
         Ok(())
     }
 
@@ -75,7 +72,7 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("usage: {} server ADDRESS[:PORT]", args[0]);
         return Ok(());
     }
-    tokio::task::LocalSet::new().run_until(try_main(args)).await
+    try_main(args).await
 }
 
 async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
@@ -101,7 +98,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
 
         let rpc_system = RpcSystem::new(Box::new(network), Some(foo_client.clone().client));
         let disconnector = rpc_system.get_disconnector();
-        tokio::task::spawn_local(async move {
+        tokio::task::spawn(async move {
             if crashed.await.is_ok() {
                 eprintln!("We were told to crash!")
             } else {
@@ -111,6 +108,6 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("error shutting down: {err:#?}");
             }
         });
-        tokio::task::spawn_local(rpc_system.map_err(|e| eprintln!("error: {e:?}")));
+        tokio::task::spawn(rpc_system.map_err(|e| eprintln!("error: {e:?}")));
     }
 }

@@ -49,9 +49,8 @@ impl calculator::value::Server for ValueImpl {
         _params: calculator::value::ReadParams,
         mut results: calculator::value::ReadResults,
     ) -> Result<(), Error> {
-        results
-            .get(&mut ::capnp::message::Budget::unbounded())
-            .set_value(self.value);
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        results.get(&mut budget).set_value(self.value);
         Ok(())
     }
 }
@@ -63,51 +62,47 @@ fn evaluate_impl(
     expression: calculator::expression::Reader<'_>,
     params: Option<primitive_list::Reader<'_, f64>>,
 ) -> Result<Promise<f64, Error>, Error> {
-    Ok(
-        match expression.which(&mut ::capnp::message::Budget::unbounded())? {
-            calculator::expression::Literal(v) => Promise::ok(v),
-            calculator::expression::PreviousResult(p) => {
-                Promise::from_future(p?.read_request().send().promise.map(|v| {
-                    Ok(v?
-                        .get(&mut ::capnp::message::Budget::unbounded())?
-                        .get_value())
-                }))
-            }
+    let mut budget = ::capnp::message::Budget::new(Some(4096));
+    Ok(match expression.which(&mut budget)? {
+        calculator::expression::Literal(v) => Promise::ok(v),
+        calculator::expression::PreviousResult(p) => {
+            // This read happens inside a future that may outlive the
+            // function, so it cannot borrow `budget`: it copies one. A budget
+            // is `Copy`, and reads through separate budgets are independent.
+            Promise::from_future(p?.read_request().send().promise.map(move |v| {
+                let mut budget = ::capnp::message::Budget::new(Some(4096));
+                Ok(v?.get(&mut budget)?.get_value())
+            }))
+        }
 
-            calculator::expression::Parameter(p) => match params {
-                Some(params) if p < params.len() => Promise::ok(params.get(p)),
-                _ => return Err(Error::failed(format!("bad parameter: {p}"))),
-            },
-
-            calculator::expression::Call(call) => {
-                let func = call.get_function()?;
-                let eval_params = future::try_join_all(
-                    call.get_params(&mut ::capnp::message::Budget::unbounded())?
-                        .iter()
-                        .map(|p| evaluate_impl(p, params))
-                        .collect::<Result<Vec<_>, _>>()?,
-                );
-                Promise::from_future(async move {
-                    let param_values = eval_params.await?;
-                    let mut request = func.call_request();
-                    {
-                        let mut params = request
-                            .get(&mut ::capnp::message::Budget::unbounded())
-                            .init_params(param_values.len() as u32);
-                        for (ii, value) in param_values.iter().enumerate() {
-                            params.set(ii as u32, *value);
-                        }
-                    }
-                    Ok(request
-                        .send()
-                        .promise
-                        .await?
-                        .get(&mut ::capnp::message::Budget::unbounded())?
-                        .get_value())
-                })
-            }
+        calculator::expression::Parameter(p) => match params {
+            Some(params) if p < params.len() => Promise::ok(params.get(p)),
+            _ => return Err(Error::failed(format!("bad parameter: {p}"))),
         },
-    )
+
+        calculator::expression::Call(call) => {
+            let func = call.get_function()?;
+            let eval_params = future::try_join_all(
+                call.get_params(&mut budget)?
+                    .iter()
+                    .map(|p| evaluate_impl(p, params))
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+            Promise::from_future(async move {
+                let param_values = eval_params.await?;
+                let mut request = func.call_request();
+                {
+                    let mut params = request
+                        .get(&mut budget)
+                        .init_params(param_values.len() as u32);
+                    for (ii, value) in param_values.iter().enumerate() {
+                        params.set(ii as u32, *value);
+                    }
+                }
+                Ok(request.send().promise.await?.get(&mut budget)?.get_value())
+            })
+        }
+    })
 }
 
 struct FunctionImpl {
@@ -132,9 +127,8 @@ impl calculator::function::Server for FunctionImpl {
         params: calculator::function::CallParams,
         mut results: calculator::function::CallResults,
     ) -> Result<(), Error> {
-        let params = params
-            .get(&mut ::capnp::message::Budget::unbounded())?
-            .get_params(&mut ::capnp::message::Budget::unbounded())?;
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let params = params.get(&mut budget)?.get_params(&mut budget)?;
         if params.len() != self.param_count {
             return Err(Error::failed(format!(
                 "Expected {} parameters but got {}.",
@@ -152,9 +146,7 @@ impl calculator::function::Server for FunctionImpl {
             Some(params),
         )?;
 
-        results
-            .get(&mut ::capnp::message::Budget::unbounded())
-            .set_value(eval.await?);
+        results.get(&mut budget).set_value(eval.await?);
         Ok(())
     }
 }
@@ -170,9 +162,8 @@ impl calculator::function::Server for OperatorImpl {
         params: calculator::function::CallParams,
         mut results: calculator::function::CallResults,
     ) -> Result<(), Error> {
-        let params = params
-            .get(&mut ::capnp::message::Budget::unbounded())?
-            .get_params(&mut ::capnp::message::Budget::unbounded())?;
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let params = params.get(&mut budget)?.get_params(&mut budget)?;
         if params.len() != 2 {
             Err(Error::failed("Wrong number of parameters.".to_string()))
         } else {
@@ -182,9 +173,7 @@ impl calculator::function::Server for OperatorImpl {
                 calculator::Operator::Multiply => params.get(0) * params.get(1),
                 calculator::Operator::Divide => params.get(0) / params.get(1),
             };
-            results
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .set_value(v);
+            results.get(&mut budget).set_value(v);
             Ok(())
         }
     }
@@ -198,15 +187,10 @@ impl calculator::Server for CalculatorImpl {
         params: calculator::EvaluateParams,
         mut results: calculator::EvaluateResults,
     ) -> Result<(), Error> {
-        let v = evaluate_impl(
-            params
-                .get(&mut ::capnp::message::Budget::unbounded())?
-                .get_expression(&mut ::capnp::message::Budget::unbounded())?,
-            None,
-        )?
-        .await?;
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let v = evaluate_impl(params.get(&mut budget)?.get_expression(&mut budget)?, None)?.await?;
         results
-            .get(&mut ::capnp::message::Budget::unbounded())
+            .get(&mut budget)
             .set_value(capnp_rpc::new_client(ValueImpl::new(v)));
         Ok(())
     }
@@ -216,15 +200,12 @@ impl calculator::Server for CalculatorImpl {
         params: calculator::DefFunctionParams,
         mut results: calculator::DefFunctionResults,
     ) -> Result<(), Error> {
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
         results
-            .get(&mut ::capnp::message::Budget::unbounded())
+            .get(&mut budget)
             .set_func(capnp_rpc::new_client(FunctionImpl::new(
-                params
-                    .get(&mut ::capnp::message::Budget::unbounded())?
-                    .get_param_count() as u32,
-                params
-                    .get(&mut ::capnp::message::Budget::unbounded())?
-                    .get_body(&mut ::capnp::message::Budget::unbounded())?,
+                params.get(&mut budget)?.get_param_count() as u32,
+                params.get(&mut budget)?.get_body(&mut budget)?,
             )?));
         Ok(())
     }
@@ -234,11 +215,10 @@ impl calculator::Server for CalculatorImpl {
         params: calculator::GetOperatorParams,
         mut results: calculator::GetOperatorResults,
     ) -> Result<(), Error> {
-        let op = params
-            .get(&mut ::capnp::message::Budget::unbounded())?
-            .get_op()?;
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let op = params.get(&mut budget)?.get_op()?;
         results
-            .get(&mut ::capnp::message::Budget::unbounded())
+            .get(&mut budget)
             .set_func(capnp_rpc::new_client(OperatorImpl { op }));
         Ok(())
     }
@@ -257,26 +237,21 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .next()
         .expect("could not parse address");
 
-    tokio::task::LocalSet::new()
-        .run_until(async move {
-            let listener = tokio::net::TcpListener::bind(&addr).await?;
-            let calc: calculator::Client = capnp_rpc::new_client(CalculatorImpl);
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let calc: calculator::Client = capnp_rpc::new_client(CalculatorImpl);
 
-            loop {
-                let (stream, _) = listener.accept().await?;
-                stream.set_nodelay(true)?;
-                let (reader, writer) =
-                    tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
-                let network = twoparty::VatNetwork::new(
-                    futures::io::BufReader::new(reader),
-                    futures::io::BufWriter::new(writer),
-                    rpc_twoparty_capnp::Side::Server,
-                    Default::default(),
-                );
+    loop {
+        let (stream, _) = listener.accept().await?;
+        stream.set_nodelay(true)?;
+        let (reader, writer) = tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
+        let network = twoparty::VatNetwork::new(
+            futures::io::BufReader::new(reader),
+            futures::io::BufWriter::new(writer),
+            rpc_twoparty_capnp::Side::Server,
+            Default::default(),
+        );
 
-                let rpc_system = RpcSystem::new(Box::new(network), Some(calc.clone().client));
-                tokio::task::spawn_local(rpc_system.map_err(|e| println!("error: {e:?}")));
-            }
-        })
-        .await
+        let rpc_system = RpcSystem::new(Box::new(network), Some(calc.clone().client));
+        tokio::task::spawn(rpc_system.map_err(|e| println!("error: {e:?}")));
+    }
 }

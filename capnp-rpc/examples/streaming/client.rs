@@ -24,54 +24,51 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .next()
         .expect("could not parse address");
 
-    tokio::task::LocalSet::new()
-        .run_until(async move {
-            let stream = tokio::net::TcpStream::connect(&addr).await?;
-            stream.set_nodelay(true)?;
-            let (reader, writer) =
-                tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
-            let mut rpc_network = Box::new(twoparty::VatNetwork::new(
-                futures::io::BufReader::new(reader),
-                futures::io::BufWriter::new(writer),
-                rpc_twoparty_capnp::Side::Client,
-                Default::default(),
-            ));
-            rpc_network.set_window_size(window_size as usize);
-            let mut rpc_system = RpcSystem::new(rpc_network, None);
-            let receiver: receiver::Client = rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
-            tokio::task::spawn_local(rpc_system);
+    let stream = tokio::net::TcpStream::connect(&addr).await?;
+    stream.set_nodelay(true)?;
+    let (reader, writer) = tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
+    let mut rpc_network = Box::new(twoparty::VatNetwork::new(
+        futures::io::BufReader::new(reader),
+        futures::io::BufWriter::new(writer),
+        rpc_twoparty_capnp::Side::Client,
+        Default::default(),
+    ));
+    rpc_network.set_window_size(window_size as usize);
+    let mut rpc_system = RpcSystem::new(rpc_network, None);
+    let receiver: receiver::Client = rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
+    tokio::task::spawn(rpc_system);
+    // One budget for every read below. A budget is cheap to copy and is the
+    // only thing that bounds how far a read may traverse, so declare it once
+    // and pass `&mut` to each read.
+    let mut budget = ::capnp::message::Budget::new(Some(4096));
 
-            let capnp::capability::RemotePromise { promise, pipeline } =
-                receiver.write_stream_request().send();
+    let capnp::capability::RemotePromise { promise, pipeline } =
+        receiver.write_stream_request().send();
 
-            let mut rng = rand::rng();
-            let mut hasher = Sha256::new();
-            let bytestream = pipeline.get_stream();
-            let mut bytes_written: u64 = 0;
-            const CHUNK_SIZE: u32 = 4096;
-            while bytes_written < stream_size {
-                let mut request = bytestream.write_request();
-                let body = request.get(&mut ::capnp::message::Budget::unbounded());
-                let this_chunk_size = u64::min(CHUNK_SIZE as u64, stream_size - bytes_written);
-                let buf = body.init_bytes(this_chunk_size as u32);
-                rng.fill(buf);
-                hasher.update(buf);
-                request.send().await?;
-                bytes_written += this_chunk_size;
-            }
-            let local_sha256 = hasher.finalize();
-            println!(
-                "wrote {bytes_written} bytes with hash {}",
-                base16::encode_lower(&local_sha256[..])
-            );
-            bytestream.end_request().send().promise.await?;
-            let response = promise.await?;
+    let mut rng = rand::rng();
+    let mut hasher = Sha256::new();
+    let bytestream = pipeline.get_stream();
+    let mut bytes_written: u64 = 0;
+    const CHUNK_SIZE: u32 = 4096;
+    while bytes_written < stream_size {
+        let mut request = bytestream.write_request();
+        let body = request.get(&mut budget);
+        let this_chunk_size = u64::min(CHUNK_SIZE as u64, stream_size - bytes_written);
+        let buf = body.init_bytes(this_chunk_size as u32);
+        rng.fill(buf);
+        hasher.update(buf);
+        request.send().await?;
+        bytes_written += this_chunk_size;
+    }
+    let local_sha256 = hasher.finalize();
+    println!(
+        "wrote {bytes_written} bytes with hash {}",
+        base16::encode_lower(&local_sha256[..])
+    );
+    bytestream.end_request().send().promise.await?;
+    let response = promise.await?;
 
-            let sha256 = response
-                .get(&mut ::capnp::message::Budget::unbounded())?
-                .get_sha256(&mut ::capnp::message::Budget::unbounded())?;
-            assert_eq!(sha256, &local_sha256[..]);
-            Ok(())
-        })
-        .await
+    let sha256 = response.get(&mut budget)?.get_sha256(&mut budget)?;
+    assert_eq!(sha256, &local_sha256[..]);
+    Ok(())
 }

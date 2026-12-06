@@ -10,11 +10,16 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("usage: {} client HOST:PORT", args[0]);
         return Ok(());
     }
-    tokio::task::LocalSet::new().run_until(try_main(args)).await
+    try_main(args).await
 }
 
 async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     use std::net::ToSocketAddrs;
+
+    // One budget for every read below. A budget is cheap to copy and is the
+    // only thing that bounds how far a read may traverse, so declare it once
+    // and pass `&mut` to each read.
+    let mut budget = ::capnp::message::Budget::new(Some(4096));
 
     let addr = args[2]
         .to_socket_addrs()?
@@ -24,25 +29,16 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         auto_reconnect(move || Ok(new_future_client(connect(addr, false))))?;
 
     let mut request = foo_client.identity_request();
-    request
-        .get(&mut ::capnp::message::Budget::unbounded())
-        .set_x(123);
+    request.get(&mut budget).set_x(123);
     let response = request.send().promise.await?;
-    println!(
-        "results = {}",
-        response
-            .get(&mut ::capnp::message::Budget::unbounded(),)?
-            .get_y()
-    );
+    println!("results = {}", response.get(&mut budget,)?.get_y());
 
     // Tell server to crash
     foo_client.crash_request().send().promise.await?;
 
     // Client is now disconnected and should return ErrorKind::Disconnected
     let mut request = foo_client.identity_request();
-    request
-        .get(&mut ::capnp::message::Budget::unbounded())
-        .set_x(124);
+    request.get(&mut budget).set_x(124);
     let err = request
         .send()
         .promise
@@ -54,16 +50,9 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     }
     // Retry failed request because auto_reconnect will make the connection again
     let mut request = foo_client.identity_request();
-    request
-        .get(&mut ::capnp::message::Budget::unbounded())
-        .set_x(124);
+    request.get(&mut budget).set_x(124);
     let response = request.send().promise.await?;
-    println!(
-        "results = {}",
-        response
-            .get(&mut ::capnp::message::Budget::unbounded(),)?
-            .get_y()
-    );
+    println!("results = {}", response.get(&mut budget,)?.get_y());
 
     // Tell server to crash again
     foo_client.crash_request().send().promise.await?;
@@ -72,16 +61,9 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
 
     // Send request that uses the new target
     let mut request = foo_client.identity_request();
-    request
-        .get(&mut ::capnp::message::Budget::unbounded())
-        .set_x(125);
+    request.get(&mut budget).set_x(125);
     let response = request.send().promise.await?;
-    println!(
-        "results = {}",
-        response
-            .get(&mut ::capnp::message::Budget::unbounded(),)?
-            .get_y()
-    );
+    println!("results = {}", response.get(&mut budget,)?.get_y());
 
     Ok(())
 }
@@ -100,7 +82,8 @@ async fn connect<A: ToSocketAddrs>(addr: A, manual: bool) -> capnp::Result<foo::
 
     let mut rpc_system = RpcSystem::new(network, None);
     let calculator: foo::Client = rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
-    tokio::task::spawn_local(rpc_system);
+    tokio::task::spawn(rpc_system);
+
     eprintln!("Connected (manual={manual})");
     Ok(calculator)
 }

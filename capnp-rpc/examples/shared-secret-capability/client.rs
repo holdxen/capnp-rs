@@ -40,41 +40,37 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let secret = &args[3];
     let message = &args[4];
 
-    tokio::task::LocalSet::new()
-        .run_until(async move {
-            let stream = tokio::net::TcpStream::connect(&addr).await?;
-            stream.set_nodelay(true)?;
-            let (reader, writer) =
-                tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
-            let rpc_network = Box::new(twoparty::VatNetwork::new(
-                futures::io::BufReader::new(reader),
-                futures::io::BufWriter::new(writer),
-                rpc_twoparty_capnp::Side::Client,
-                Default::default(),
-            ));
+    let stream = tokio::net::TcpStream::connect(&addr).await?;
+    stream.set_nodelay(true)?;
+    let (reader, writer) = tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
+    let rpc_network = Box::new(twoparty::VatNetwork::new(
+        futures::io::BufReader::new(reader),
+        futures::io::BufWriter::new(writer),
+        rpc_twoparty_capnp::Side::Client,
+        Default::default(),
+    ));
 
-            let mut rpc_system = RpcSystem::new(rpc_network, None);
-            let shared_secret_client: shared_secret_authenticated::Client<echo::Owned> =
-                rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
+    let mut rpc_system = RpcSystem::new(rpc_network, None);
+    let shared_secret_client: shared_secret_authenticated::Client<echo::Owned> =
+        rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
 
-            tokio::task::spawn_local(rpc_system);
-            let mut request = shared_secret_client.authenticate_request();
-            request
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .set_shared_secret(secret);
-            let authed_echo = request.send().pipeline.get_authenticated();
-            let mut echo_request = authed_echo.echo_request();
-            echo_request
-                .get(&mut ::capnp::message::Budget::unbounded())
-                .set_message(message);
-            let resp = echo_request.send().promise.await?;
-            let msg = resp
-                .get(&mut ::capnp::message::Budget::unbounded())?
-                .get_response_message(&mut ::capnp::message::Budget::unbounded())?
-                .to_str()?;
-            println!("Received message: {}", msg);
+    tokio::task::spawn(rpc_system);
+    // One budget for every read below. A budget is cheap to copy and is the
+    // only thing that bounds how far a read may traverse, so declare it once
+    // and pass `&mut` to each read.
+    let mut budget = ::capnp::message::Budget::new(Some(4096));
 
-            Ok(())
-        })
-        .await
+    let mut request = shared_secret_client.authenticate_request();
+    request.get(&mut budget).set_shared_secret(secret);
+    let authed_echo = request.send().pipeline.get_authenticated();
+    let mut echo_request = authed_echo.echo_request();
+    echo_request.get(&mut budget).set_message(message);
+    let resp = echo_request.send().promise.await?;
+    let msg = resp
+        .get(&mut budget)?
+        .get_response_message(&mut budget)?
+        .to_str()?;
+    println!("Received message: {}", msg);
+
+    Ok(())
 }

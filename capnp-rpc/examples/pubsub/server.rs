@@ -92,19 +92,18 @@ impl publisher::Server<::capnp::text::Owned> for PublisherImpl {
         params: publisher::SubscribeParams<::capnp::text::Owned>,
         mut results: publisher::SubscribeResults<::capnp::text::Owned>,
     ) -> Result<(), ::capnp::Error> {
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
         println!("subscribe");
         self.subscribers.lock().unwrap().subscribers.insert(
             *self.next_id.lock().unwrap(),
             SubscriberHandle {
-                client: params
-                    .get(&mut ::capnp::message::Budget::unbounded())?
-                    .get_subscriber()?,
+                client: params.get(&mut budget)?.get_subscriber()?,
                 requests_in_flight: 0,
             },
         );
 
         results
-            .get(&mut ::capnp::message::Budget::unbounded())
+            .get(&mut budget)
             .set_subscription(capnp_rpc::new_client(SubscriptionImpl::new(
                 *self.next_id.lock().unwrap(),
                 self.subscribers.clone(),
@@ -128,78 +127,69 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .next()
         .expect("could not parse address");
 
-    tokio::task::LocalSet::new()
-        .run_until(async move {
-            let listener = tokio::net::TcpListener::bind(&addr).await?;
-            let (publisher_impl, subscribers) = PublisherImpl::new();
-            let publisher: publisher::Client<_> = capnp_rpc::new_client(publisher_impl);
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let (publisher_impl, subscribers) = PublisherImpl::new();
+    let publisher: publisher::Client<_> = capnp_rpc::new_client(publisher_impl);
 
-            let handle_incoming = async move {
-                loop {
-                    let (stream, _) = listener.accept().await?;
-                    stream.set_nodelay(true)?;
-                    let (reader, writer) =
-                        tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
-                    let network = twoparty::VatNetwork::new(
-                        futures::io::BufReader::new(reader),
-                        futures::io::BufWriter::new(writer),
-                        rpc_twoparty_capnp::Side::Server,
-                        Default::default(),
-                    );
-                    let rpc_system =
-                        RpcSystem::new(Box::new(network), Some(publisher.clone().client));
+    let handle_incoming = async move {
+        loop {
+            let (stream, _) = listener.accept().await?;
+            stream.set_nodelay(true)?;
+            let (reader, writer) =
+                tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
+            let network = twoparty::VatNetwork::new(
+                futures::io::BufReader::new(reader),
+                futures::io::BufWriter::new(writer),
+                rpc_twoparty_capnp::Side::Server,
+                Default::default(),
+            );
+            let rpc_system = RpcSystem::new(Box::new(network), Some(publisher.clone().client));
 
-                    tokio::task::spawn_local(rpc_system);
-                }
-            };
+            tokio::task::spawn(rpc_system);
+        }
+    };
 
-            // Trigger sending approximately once per second.
-            let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
-            std::thread::spawn(move || {
-                while let Ok(()) = tx.unbounded_send(()) {
-                    std::thread::sleep(std::time::Duration::from_millis(1000));
-                }
-            });
+    // Trigger sending approximately once per second.
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+    std::thread::spawn(move || {
+        while let Ok(()) = tx.unbounded_send(()) {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+        }
+    });
 
-            let send_to_subscribers = async move {
-                while let Some(()) = rx.next().await {
-                    let subscribers1 = subscribers.clone();
-                    let subs = &mut subscribers.lock().unwrap().subscribers;
-                    for (&idx, subscriber) in subs.iter_mut() {
-                        if subscriber.requests_in_flight < 5 {
-                            subscriber.requests_in_flight += 1;
-                            let mut request = subscriber.client.push_message_request();
-                            request
-                                .get(&mut ::capnp::message::Budget::unbounded())
-                                .set_message(format!(
-                                    "system time is: {:?}",
-                                    ::std::time::SystemTime::now()
-                                ))?;
-                            let subscribers2 = subscribers1.clone();
-                            tokio::task::spawn_local(request.send().promise.map(
-                                move |r| match r {
-                                    Ok(_) => {
-                                        if let Some(ref mut s) =
-                                            subscribers2.lock().unwrap().subscribers.get_mut(&idx)
-                                        {
-                                            s.requests_in_flight -= 1;
-                                        }
-                                    }
-                                    Err(e) => {
-                                        println!("Got error: {e:?}. Dropping subscriber.");
-                                        subscribers2.lock().unwrap().subscribers.remove(&idx);
-                                    }
-                                },
-                            ));
+    let send_to_subscribers = async move {
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        while let Some(()) = rx.next().await {
+            let subscribers1 = subscribers.clone();
+            let subs = &mut subscribers.lock().unwrap().subscribers;
+            for (&idx, subscriber) in subs.iter_mut() {
+                if subscriber.requests_in_flight < 5 {
+                    subscriber.requests_in_flight += 1;
+                    let mut request = subscriber.client.push_message_request();
+                    request.get(&mut budget).set_message(format!(
+                        "system time is: {:?}",
+                        ::std::time::SystemTime::now()
+                    ))?;
+                    let subscribers2 = subscribers1.clone();
+                    tokio::task::spawn(request.send().promise.map(move |r| match r {
+                        Ok(_) => {
+                            if let Some(ref mut s) =
+                                subscribers2.lock().unwrap().subscribers.get_mut(&idx)
+                            {
+                                s.requests_in_flight -= 1;
+                            }
                         }
-                    }
+                        Err(e) => {
+                            println!("Got error: {e:?}. Dropping subscriber.");
+                            subscribers2.lock().unwrap().subscribers.remove(&idx);
+                        }
+                    }));
                 }
-                Ok::<(), Box<dyn std::error::Error>>(())
-            };
+            }
+        }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    };
 
-            let _: ((), ()) =
-                futures::future::try_join(handle_incoming, send_to_subscribers).await?;
-            Ok(())
-        })
-        .await
+    let _: ((), ()) = futures::future::try_join(handle_incoming, send_to_subscribers).await?;
+    Ok(())
 }

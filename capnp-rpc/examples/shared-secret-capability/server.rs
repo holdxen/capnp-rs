@@ -51,16 +51,17 @@ impl<T: Owned + 'static + Send + Sync, C: SetterInput<T> + Clone + 'static + Sen
         params: AuthenticateParams<T>,
         mut results: AuthenticateResults<T>,
     ) -> Result<(), Error> {
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
         let secret = params
-            .get(&mut ::capnp::message::Budget::unbounded())?
-            .get_shared_secret(&mut ::capnp::message::Budget::unbounded())?
+            .get(&mut budget)?
+            .get_shared_secret(&mut budget)?
             .to_str()?;
         if secret != self.secret {
             return Err(Error::failed("Auth failed".to_owned()));
         }
 
         results
-            .get(&mut ::capnp::message::Budget::unbounded())
+            .get(&mut budget)
             .set_authenticated(self.inner_cap.clone())?;
         Ok(())
     }
@@ -74,10 +75,9 @@ impl echo::Server for EchoImpl {
         params: EchoParams,
         mut results: EchoResults,
     ) -> Result<(), Error> {
-        let msg = params
-            .get(&mut ::capnp::message::Budget::unbounded())?
-            .get_message(&mut ::capnp::message::Budget::unbounded())?;
-        let mut response = results.get(&mut ::capnp::message::Budget::unbounded());
+        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let msg = params.get(&mut budget)?.get_message(&mut budget)?;
+        let mut response = results.get(&mut budget);
         response.set_response_message(msg);
         Ok(())
     }
@@ -96,36 +96,31 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .expect("could not parse address");
     let secret = &args[3];
 
-    tokio::task::LocalSet::new()
-        .run_until(async move {
-            let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
 
-            let echo_impl = EchoImpl {};
-            let echo: echo::Client = capnp_rpc::new_client(echo_impl);
+    let echo_impl = EchoImpl {};
+    let echo: echo::Client = capnp_rpc::new_client(echo_impl);
 
-            let shared_secret_impl = SharedSecretImpl {
-                secret: secret.to_owned(),
-                inner_cap: echo,
-            };
-            let client: shared_secret_authenticated::Client<echo::Owned> =
-                capnp_rpc::new_client(shared_secret_impl);
+    let shared_secret_impl = SharedSecretImpl {
+        secret: secret.to_owned(),
+        inner_cap: echo,
+    };
+    let client: shared_secret_authenticated::Client<echo::Owned> =
+        capnp_rpc::new_client(shared_secret_impl);
 
-            loop {
-                let (stream, _) = listener.accept().await?;
-                stream.set_nodelay(true)?;
-                let (reader, writer) =
-                    tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
-                let network = twoparty::VatNetwork::new(
-                    futures::io::BufReader::new(reader),
-                    futures::io::BufWriter::new(writer),
-                    rpc_twoparty_capnp::Side::Server,
-                    Default::default(),
-                );
+    loop {
+        let (stream, _) = listener.accept().await?;
+        stream.set_nodelay(true)?;
+        let (reader, writer) = tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
+        let network = twoparty::VatNetwork::new(
+            futures::io::BufReader::new(reader),
+            futures::io::BufWriter::new(writer),
+            rpc_twoparty_capnp::Side::Server,
+            Default::default(),
+        );
 
-                let rpc_system = RpcSystem::new(Box::new(network), Some(client.clone().client));
+        let rpc_system = RpcSystem::new(Box::new(network), Some(client.clone().client));
 
-                tokio::task::spawn_local(rpc_system);
-            }
-        })
-        .await
+        tokio::task::spawn(rpc_system);
+    }
 }
