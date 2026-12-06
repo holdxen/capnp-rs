@@ -33,7 +33,7 @@ impl calculator::function::Server for PowerFunction {
         params: calculator::function::CallParams,
         mut results: calculator::function::CallResults,
     ) -> Result<(), ::capnp::Error> {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         let params = params.get(&mut budget)?.get_params(&mut budget)?;
         if params.len() != 2 {
             Err(::capnp::Error::failed(
@@ -81,7 +81,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     // One budget for every read below. A budget is cheap to copy and is the
     // only thing that bounds how far a read may traverse, so declare it once
     // and pass `&mut` to each read.
-    let mut budget = ::capnp::message::Budget::new(Some(4096));
+    let mut budget = ::capnp::message::Budget::default();
 
     {
         // Make a request that just evaluates the literal value 123.

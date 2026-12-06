@@ -54,11 +54,12 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::task::spawn(rpc_system);
 
     let mut request = hello_world.say_hello_request();
-    // One budget, shared by every read in this scope. A real message is
-    // bounded; `Budget::new(Some(n))` caps the words a read may traverse, so a
-    // peer cannot make us walk an unbounded message. `Budget::unbounded()`
-    // is the unbounded form, for when you have no reason to limit.
-    let mut budget = ::capnp::message::Budget::new(Some(1024));
+    // One budget, shared by every read in this scope. `Budget::default()` is
+    // the limit we recommend: 8 MiB of words and a nesting depth of 64, which
+    // is bounded enough to stop a peer from making us walk an unbounded
+    // message, and loose enough never to matter in practice. Reach for
+    // `Budget::unbounded()` only when you have no reason to limit at all.
+    let mut budget = ::capnp::message::Budget::default();
     request.get(&mut budget).init_request().set_name(&msg[..]);
 
     let reply = request.send().promise.await?;

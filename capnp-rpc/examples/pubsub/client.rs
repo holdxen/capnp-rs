@@ -32,7 +32,7 @@ impl subscriber::Server<::capnp::text::Owned> for SubscriberImpl {
         params: subscriber::PushMessageParams<::capnp::text::Owned>,
         _results: subscriber::PushMessageResults<::capnp::text::Owned>,
     ) -> Result<(), ::capnp::Error> {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         println!(
             "message from publisher: {}",
             params
@@ -55,7 +55,7 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // One budget for every read below. A budget is cheap to copy and is the
     // only thing that bounds how far a read may traverse, so declare it once
     // and pass `&mut` to each read.
-    let mut budget = ::capnp::message::Budget::new(Some(4096));
+    let mut budget = ::capnp::message::Budget::default();
 
     let addr = args[2]
         .to_socket_addrs()?

@@ -34,7 +34,7 @@ impl byte_stream::Server for ByteStreamImpl {
         // One budget for every read below. A budget is cheap to copy and is the
         // only thing that bounds how far a read may traverse, so declare it once
         // and pass `&mut` to each read.
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         let bytes = params.get(&mut budget)?.get_bytes(&mut budget)?;
         self.hasher.lock().unwrap().update(bytes);
         {
@@ -77,7 +77,7 @@ impl receiver::Server for ReceiverImpl {
         _params: receiver::WriteStreamParams,
         mut results: receiver::WriteStreamResults,
     ) -> Result<(), Error> {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         let (snd, rcv) = oneshot::channel();
         let client: byte_stream::Client = capnp_rpc::new_client(ByteStreamImpl::new(snd));
         results.get(&mut budget).set_stream(client);

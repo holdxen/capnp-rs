@@ -48,7 +48,7 @@ impl foo::Server for FooImpl {
         params: foo::IdentityParams,
         mut results: foo::IdentityResults,
     ) -> Result<(), ::capnp::Error> {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         let x = params.get(&mut budget)?.get_x();
         results.get(&mut budget).set_y(x);
         Ok(())

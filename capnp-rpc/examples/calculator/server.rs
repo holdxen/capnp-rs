@@ -49,7 +49,7 @@ impl calculator::value::Server for ValueImpl {
         _params: calculator::value::ReadParams,
         mut results: calculator::value::ReadResults,
     ) -> Result<(), Error> {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         results.get(&mut budget).set_value(self.value);
         Ok(())
     }
@@ -62,7 +62,7 @@ fn evaluate_impl(
     expression: calculator::expression::Reader<'_>,
     params: Option<primitive_list::Reader<'_, f64>>,
 ) -> Result<Promise<f64, Error>, Error> {
-    let mut budget = ::capnp::message::Budget::new(Some(4096));
+    let mut budget = ::capnp::message::Budget::default();
     Ok(match expression.which(&mut budget)? {
         calculator::expression::Literal(v) => Promise::ok(v),
         calculator::expression::PreviousResult(p) => {
@@ -70,7 +70,7 @@ fn evaluate_impl(
             // function, so it cannot borrow `budget`: it copies one. A budget
             // is `Copy`, and reads through separate budgets are independent.
             Promise::from_future(p?.read_request().send().promise.map(move |v| {
-                let mut budget = ::capnp::message::Budget::new(Some(4096));
+                let mut budget = ::capnp::message::Budget::default();
                 Ok(v?.get(&mut budget)?.get_value())
             }))
         }
@@ -127,7 +127,7 @@ impl calculator::function::Server for FunctionImpl {
         params: calculator::function::CallParams,
         mut results: calculator::function::CallResults,
     ) -> Result<(), Error> {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         let params = params.get(&mut budget)?.get_params(&mut budget)?;
         if params.len() != self.param_count {
             return Err(Error::failed(format!(
@@ -162,7 +162,7 @@ impl calculator::function::Server for OperatorImpl {
         params: calculator::function::CallParams,
         mut results: calculator::function::CallResults,
     ) -> Result<(), Error> {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         let params = params.get(&mut budget)?.get_params(&mut budget)?;
         if params.len() != 2 {
             Err(Error::failed("Wrong number of parameters.".to_string()))
@@ -187,7 +187,7 @@ impl calculator::Server for CalculatorImpl {
         params: calculator::EvaluateParams,
         mut results: calculator::EvaluateResults,
     ) -> Result<(), Error> {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         let v = evaluate_impl(params.get(&mut budget)?.get_expression(&mut budget)?, None)?.await?;
         results
             .get(&mut budget)
@@ -200,7 +200,7 @@ impl calculator::Server for CalculatorImpl {
         params: calculator::DefFunctionParams,
         mut results: calculator::DefFunctionResults,
     ) -> Result<(), Error> {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         results
             .get(&mut budget)
             .set_func(capnp_rpc::new_client(FunctionImpl::new(
@@ -215,7 +215,7 @@ impl calculator::Server for CalculatorImpl {
         params: calculator::GetOperatorParams,
         mut results: calculator::GetOperatorResults,
     ) -> Result<(), Error> {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         let op = params.get(&mut budget)?.get_op()?;
         results
             .get(&mut budget)

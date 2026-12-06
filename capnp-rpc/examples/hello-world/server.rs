@@ -37,7 +37,7 @@ impl hello_world::Server for HelloWorldImpl {
         // One budget for the whole call: `params` reads the incoming request,
         // `results` reads the outgoing reply slot. Both are reads, so both charge
         // the same budget.
-        let mut budget = ::capnp::message::Budget::new(Some(1024));
+        let mut budget = ::capnp::message::Budget::default();
         let request = params.get(&mut budget)?.get_request(&mut budget)?;
         let name = request.get_name(&mut budget)?.to_str()?;
         let message = format!("Hello, {name}!");

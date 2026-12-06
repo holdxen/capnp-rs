@@ -92,7 +92,7 @@ impl publisher::Server<::capnp::text::Owned> for PublisherImpl {
         params: publisher::SubscribeParams<::capnp::text::Owned>,
         mut results: publisher::SubscribeResults<::capnp::text::Owned>,
     ) -> Result<(), ::capnp::Error> {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         println!("subscribe");
         self.subscribers.lock().unwrap().subscribers.insert(
             *self.next_id.lock().unwrap(),
@@ -158,7 +158,7 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let send_to_subscribers = async move {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         while let Some(()) = rx.next().await {
             let subscribers1 = subscribers.clone();
             let subs = &mut subscribers.lock().unwrap().subscribers;

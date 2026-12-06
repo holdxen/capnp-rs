@@ -19,7 +19,7 @@ async fn try_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     // One budget for every read below. A budget is cheap to copy and is the
     // only thing that bounds how far a read may traverse, so declare it once
     // and pass `&mut` to each read.
-    let mut budget = ::capnp::message::Budget::new(Some(4096));
+    let mut budget = ::capnp::message::Budget::default();
 
     let addr = args[2]
         .to_socket_addrs()?

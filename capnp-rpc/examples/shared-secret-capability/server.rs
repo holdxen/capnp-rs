@@ -51,7 +51,7 @@ impl<T: Owned + 'static + Send + Sync, C: SetterInput<T> + Clone + 'static + Sen
         params: AuthenticateParams<T>,
         mut results: AuthenticateResults<T>,
     ) -> Result<(), Error> {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         let secret = params
             .get(&mut budget)?
             .get_shared_secret(&mut budget)?
@@ -75,7 +75,7 @@ impl echo::Server for EchoImpl {
         params: EchoParams,
         mut results: EchoResults,
     ) -> Result<(), Error> {
-        let mut budget = ::capnp::message::Budget::new(Some(4096));
+        let mut budget = ::capnp::message::Budget::default();
         let msg = params.get(&mut budget)?.get_message(&mut budget)?;
         let mut response = results.get(&mut budget);
         response.set_response_message(msg);
