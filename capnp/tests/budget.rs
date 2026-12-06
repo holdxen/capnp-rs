@@ -157,6 +157,27 @@ fn builder_which_reads_only_the_discriminant() {
 fn assert_send<T: Send>() {}
 fn assert_sync<T: Sync>() {}
 
+/// The general constructor sets both limits: the word limit is charged by
+/// `can_read`, and the nesting limit is readable.
+#[test]
+fn new_with_nesting_sets_both_limits() {
+    let mut budget = capnp::message::Budget::new_with_nesting(Some(16), 8);
+    assert_eq!(budget.get_nesting_limit(), 8, "the nesting limit is set");
+    assert!(budget.can_read(16).is_ok(), "16 words fit");
+    assert!(
+        budget.can_read(1).is_err(),
+        "the budget is spent, so one more word is over the limit"
+    );
+}
+
+/// `default()` is the general limit: the documented defaults, which mirror
+/// `DEFAULT_READER_OPTIONS`.
+#[test]
+fn default_is_the_documented_limit() {
+    let budget = capnp::message::Budget::default();
+    assert_eq!(budget.get_nesting_limit(), 64);
+}
+
 #[test]
 fn readers_are_send_and_sync() {
     assert_send::<capnp::message::Reader<capnp::message::SegmentArray>>();

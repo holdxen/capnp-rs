@@ -176,10 +176,34 @@ pub struct Budget {
 
 impl Budget {
     /// A budget with the given limit, and nesting depth 64.
+    ///
+    /// Use [`Budget::new_with_nesting`] when the nesting depth is not 64.
     pub const fn new(traversal_limit_in_words: Option<usize>) -> Self {
         Self {
             remaining_words: traversal_limit_in_words,
             nesting_limit: 64,
+        }
+    }
+
+    /// A budget with both limits set: how many words may be traversed, and how
+    /// deeply nested a message may be.
+    ///
+    /// This is the general constructor. The common cases are covered by the
+    /// others: [`Budget::default`] for the documented defaults (8 MiB of words
+    /// and nesting depth 64 on a 32/64-bit target), [`Budget::new`] when only
+    /// the word limit differs, and [`Budget::unbounded`] for no limit at all.
+    ///
+    /// Both limits exist for security: a peer can send a message that is small
+    /// on the wire but expands when traversed (amplification), or one that is
+    /// very deeply nested (stack overflow in recursive traversal code). See
+    /// [`ReaderOptions`] for the full rationale.
+    pub const fn new_with_nesting(
+        traversal_limit_in_words: Option<usize>,
+        nesting_limit: i32,
+    ) -> Self {
+        Self {
+            remaining_words: traversal_limit_in_words,
+            nesting_limit,
         }
     }
 

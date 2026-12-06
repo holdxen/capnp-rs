@@ -132,6 +132,7 @@ The limiter module is deleted.
 | `Reader::get_root()` | `get_root()` (fresh budget from the reader's options), `get_root_with_budget(&mut Budget)` |
 | `Builder::get_root_as_reader()` | same pair, `get_root_as_reader_with_budget` |
 | `get_name()` on a pointer field | `get_name(&mut budget)` |
+| building a budget | `Budget::new_with_nesting(words, nesting)` is the general constructor; `default()` is the documented limit (8 MiB words, nesting 64), `new(words)` when only the word limit differs, `unbounded()` for none |
 | `set_people(value)` copying a struct/list | `set_people(&mut budget, value)` (plan A2) |
 | `Builder::set_root(value)` | `set_root(&mut budget, value)`, because a copy reads |
 | `Builder::set_root_canonical(value)` | `set_root_canonical(&mut budget, value)` |
@@ -321,7 +322,10 @@ let name = root.get_name()?;
 let people = root.get_people()?;
 
 // fork
-let mut budget = message::Budget::unbounded();
+// One budget, shared by every read below. `new_with_nesting` is the general
+// constructor; `default()` is the documented limit (8 MiB of words, nesting
+// depth 64), `new` when only the word limit differs, `unbounded` for no limit.
+let mut budget = message::Budget::new_with_nesting(Some(1024), 64);
 let name = root.get_name(&mut budget)?;
 let people = root.get_people(&mut budget)?;
 ```
