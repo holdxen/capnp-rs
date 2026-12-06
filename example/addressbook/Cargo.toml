@@ -1,21 +1,21 @@
 [package]
+
 name = "addressbook"
 version = "0.0.0"
+authors = [ "David Renshaw <dwrenshaw@gmail.com>"  ]
 edition = "2024"
-publish = false
+build = "build.rs"
 
-# Its own workspace root: this example runs a `build.rs` that invokes the `capnp`
-# compiler, which a CI image may not have. Keeping it out of the parent workspace means
-# `cargo test --workspace` does not fail on a machine without the compiler.
-[workspace]
+[[bin]]
 
-[dependencies]
-capnp = { path = "../../capnp" }
+name = "addressbook"
+path = "addressbook.rs"
 
-[build-dependencies]
-capnpc = { path = "../../capnpc" }
+[build-dependencies.capnpc]
+path = "../../capnpc"
 
-# Its own workspace root means `workspace = true` cannot be inherited, so the
-# contract is restated: no unsafe, and the same warning set.
-[lints.rust]
-unsafe_code = "forbid"
+[dependencies.capnp]
+path = "../../capnp"
+
+[lints]
+workspace = true

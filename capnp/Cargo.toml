@@ -1,30 +1,36 @@
 [package]
+
 name = "capnp"
-description = "Runtime library for reading and writing Cap'n Proto messages in 100% safe Rust."
-readme = "README.md"
-keywords = ["encoding", "protocol", "serialization"]
-categories = ["encoding"]
-version.workspace = true
-edition.workspace = true
+version = "0.28.3"
+authors = [ "David Renshaw <dwrenshaw@gmail.com>" ]
+license = "MIT"
+description = "runtime library for Cap'n Proto data encoding"
+repository = "https://github.com/capnproto/capnproto-rust"
+documentation = "https://docs.rs/capnp/"
+edition = "2024"
 rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
-authors.workspace = true
+
+readme = "README.md"
+
+keywords = ["encoding", "protocol", "serialization"]
 
 [dependencies]
+quickcheck = { version = "1", optional = true }
+
+embedded-io = { version = "0.7.1", default-features = false, optional = true }
 
 [dev-dependencies]
+quickcheck = "=1.0"
 
 [features]
-default = ["std"]
+alloc = ["embedded-io?/alloc"]
+default = ["std", "alloc"]
 
-# `std` implies a heap: messages, decoded buffers and generated code all live in
-# `Vec`s, so the runtime cannot run without one.
-std = ["alloc"]
+rpc_try = []
 
-# Heap available but no standard library (`no_std` + `alloc`).
-alloc = []
-
+# If disabled, turns on no_std, which tells rustc to not link
+# with the Rust standard library.
+std = ["embedded-io?/std"]
 
 [lints]
 workspace = true

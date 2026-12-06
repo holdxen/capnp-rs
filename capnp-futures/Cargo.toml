@@ -1,19 +1,39 @@
 [package]
+
 name = "capnp-futures"
-description = "Asynchronous reading and writing of Cap'n Proto messages."
-readme = "README.md"
-keywords = ["async", "encoding", "protocol"]
-version.workspace = true
-edition.workspace = true
+version = "0.28.0"
+authors = [ "David Renshaw <drenshaw@gmail.com>" ]
+license = "MIT"
+
+description = "async serialization for Cap'n Proto messages"
+repository = "https://github.com/dwrensha/capnproto-rust"
+documentation = "https://docs.rs/capnp-futures/"
+edition = "2024"
 rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
-authors.workspace = true
+
+keywords = ["async"]
 
 [dependencies]
-capnp.workspace = true
-futures-channel = { version = "0.3", default-features = false, features = ["std"] }
-futures-util = { version = "0.3", default-features = false, features = ["io", "std"] }
+capnp = { version = "0.28.0-alpha", path = "../capnp" }
+
+[dependencies.futures-channel]
+version = "0.3.0"
+default-features = false
+features = ["std"]
+
+[dependencies.futures-util]
+version = "0.3.0"
+default-features = false
+features = ["io", "std"]
+
+[dev-dependencies.futures]
+version = "0.3.0"
+default-features = false
+features = ["executor"]
+
+[dev-dependencies]
+capnp = { version = "0.28.0", path = "../capnp", features = ["quickcheck"] }
+quickcheck = "1"
 
 [lints]
 workspace = true

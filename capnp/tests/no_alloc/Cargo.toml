@@ -5,12 +5,11 @@ edition = "2024"
 publish = false
 
 # Standalone on purpose: Cargo unifies features across a workspace, so including this
-# crate would let `std` leak in from another member and the `no_alloc` path would never
+# crate would let `std` leak in from another member and the no-alloc path would never
 # actually be compiled. CI builds it with `--manifest-path` instead.
 
 [dependencies]
 capnp = { path = "../../", default-features = false }
-
 
 [workspace]
 # Its own workspace root: that is what keeps this crate out of the parent workspace's

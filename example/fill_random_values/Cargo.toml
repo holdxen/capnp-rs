@@ -1,20 +1,23 @@
 [package]
+
 name = "fill_random_values"
 version = "0.0.0"
+license = "MIT"
+description = "library for generating random capnp data"
 edition = "2024"
-publish = false
-description = "Fills arbitrary Cap'n Proto messages with random data, driven by the schema."
 
-# Its own workspace root: `build.rs` needs the `capnp` compiler, which is not a build
-# dependency of the workspace.
-[workspace]
+readme = "README.md"
+
+keywords = ["encoding", "protocol", "serialization"]
 
 [dependencies]
-capnp = { path = "../../capnp" }
-rand = "0.10"
+rand = "0.10.1"
 
-[build-dependencies]
-capnpc = { path = "../../capnpc" }
+[dependencies.capnp]
+path = "../../capnp"
+
+[build-dependencies.capnpc]
+path = "../../capnpc"
 
 [[bin]]
 name = "fill_addressbook"
@@ -24,5 +27,5 @@ path = "fill_addressbook.rs"
 name = "fill_shapes"
 path = "fill_shapes.rs"
 
-[lints.rust]
-unsafe_code = "forbid"
+[lints]
+workspace = true

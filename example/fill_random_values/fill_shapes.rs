@@ -1,27 +1,15 @@
-//! Fills a random `Canvas` and renders it as SVG.
-//!
-//! Ported from upstream `example/fill_random_values/fill_shapes.rs`. The schema is
-//! recursive (`Canvas` holds `Subcanvas`es, which hold a `Canvas`), so the filler's
-//! recursion limit is what makes the output finite; the renderer uses the same limit's
-//! effect rather than assuming a depth.
-//!
-//! The output is SVG on stdout, so it can be written to a file and opened:
-//!
-//! ```sh
-//! cargo run --bin fill_shapes > shapes.svg
-//! ```
-
-use capnp::message::{Budget, Builder};
-use capnp::schema::DynamicStructBuilder;
+use capnp::dynamic_value;
 use fill_random_values::Filler;
 
-capnp::generated_code!(mod shapes_capnp);
+capnp::generated_code!(pub mod shapes_capnp);
+capnp::generated_code!(pub mod fill_capnp);
 
-/// A sub-rectangle of the viewport being drawn into.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Viewport {
+    // center
     x: f64,
     y: f64,
+
     width: f64,
     height: f64,
 }
@@ -37,148 +25,30 @@ impl Viewport {
     }
 
     fn upper_left(&self) -> (f64, f64) {
-        (self.x - self.width / 2.0, self.y - self.height / 2.0)
+        (self.x - (self.width / 2.0), self.y - (self.height / 2.0))
     }
 
-    /// Maps normalized coordinates into this viewport's pixel space.
     fn denormalize(&self, x: f64, y: f64) -> (f64, f64) {
-        let (left, top) = self.upper_left();
-        (left + x * self.width, top + y * self.height)
+        let (ulx, uly) = self.upper_left();
+        (ulx + (x * self.width), uly + (y * self.height))
     }
 
-    /// The sub-viewport a `Subcanvas` occupies.
-    fn subview(&self, x: f64, y: f64, width: f64, height: f64) -> Self {
-        let (left, top) = self.upper_left();
+    fn subview(&self, x: f64, y: f64, w: f64, h: f64) -> Self {
+        let (ulx, uly) = self.upper_left();
         Self {
-            x: left + x * self.width,
-            y: top + y * self.height,
-            width: width * self.width,
-            height: height * self.height,
+            x: ulx + (x * self.width),
+            y: uly + (y * self.height),
+            width: w * self.width,
+            height: h * self.height,
         }
     }
 
-    fn diagonal(&self) -> f64 {
-        self.width.hypot(self.height)
-    }
-}
-
-struct SvgBuilder {
-    /// Distinguishes clip-path ids: every subcanvas needs its own, and reusing one id
-    /// would clip every shape to the first subcanvas's rectangle.
-    clip_counter: u32,
-}
-
-impl SvgBuilder {
-    fn new() -> Self {
-        Self { clip_counter: 0 }
-    }
-
-    fn write_canvas(
-        &mut self,
-        out: &mut String,
-        view: Viewport,
-        canvas: shapes_capnp::canvas::Reader<'_>,
-        budget: &mut Budget,
-    ) -> capnp::error::Result<()> {
-        if !canvas.has_background_color() {
-            // A canvas with no background is one the filler did not reach — either the
-            // recursion limit or an empty choice list. Drawing nothing is correct.
-            return Ok(());
-        }
-        let background = color_to_svg(canvas.get_background_color(budget)?);
-        let (left, top) = view.upper_left();
-        out.push_str(&format!(
-            "<rect x=\"{left}\" y=\"{top}\" width=\"{}\" height=\"{}\" fill=\"{background}\" />\n",
-            view.width, view.height
-        ));
-
-        let clip = format!("clip-{}", self.clip_counter);
-        self.clip_counter += 1;
-        out.push_str(&format!(
-            "<defs><clipPath id=\"{clip}\"><rect x=\"{left}\" y=\"{top}\" width=\"{}\" height=\"{}\"/></clipPath></defs>\n",
-            view.width, view.height
-        ));
-        out.push_str(&format!("<g clip-path=\"url(#{clip})\">\n"));
-
-        let lines = canvas.get_lines(budget)?;
-        for index in 0..lines.len() {
-            let line = lines.get(index, budget)?;
-            if !line.has_start() || !line.has_end() {
-                continue;
-            }
-            let start = line.get_start(budget)?;
-            let end = line.get_end(budget)?;
-            let (x1, y1) = view.denormalize(start.get_x(), start.get_y());
-            let (x2, y2) = view.denormalize(end.get_x(), end.get_y());
-            let stroke = color_to_svg(line.get_color(budget)?);
-            // Thickness is a fraction of the subcanvas's diagonal, which is what makes
-            // the same schema render at any size.
-            let width = line.get_thickness() * view.diagonal() / 100.0;
-            out.push_str(&format!(
-                "<line x1=\"{x1}\" y1=\"{y1}\" x2=\"{x2}\" y2=\"{y2}\" stroke=\"{stroke}\" stroke-width=\"{width}\" stroke-linecap=\"round\" clip-path=\"url(#{clip})\"/>\n"
-            ));
-        }
-
-        let circles = canvas.get_circles(budget)?;
-        for index in 0..circles.len() {
-            let circle = circles.get(index, budget)?;
-            if !circle.has_center() {
-                continue;
-            }
-            let center = circle.get_center(budget)?;
-            let (cx, cy) = view.denormalize(center.get_x(), center.get_y());
-            let radius = circle.get_radius() * view.diagonal();
-            let fill = color_to_svg(circle.get_fill_color(budget)?);
-            out.push_str(&format!(
-                "<circle cx=\"{cx}\" cy=\"{cy}\" r=\"{radius}\" fill=\"{fill}\" clip-path=\"url(#{clip})\"/>\n"
-            ));
-        }
-
-        let subcanvases = canvas.get_subcanvases(budget)?;
-        for index in 0..subcanvases.len() {
-            let sub = subcanvases.get(index, budget)?;
-            let center = sub.get_center(budget)?;
-            let view = view.subview(
-                center.get_x(),
-                center.get_y(),
-                sub.get_width(),
-                sub.get_height(),
-            );
-            if sub.has_canvas() {
-                let inner = sub.get_canvas(budget)?;
-                self.write_canvas(out, view, inner, budget)?;
-            }
-        }
-        out.push_str("</g>\n");
-        Ok(())
-    }
-
-    fn document(
-        &mut self,
-        canvas: shapes_capnp::canvas::Reader<'_>,
-    ) -> capnp::error::Result<String> {
-        let mut budget = Budget::new(1 << 20);
-        let mut body = String::new();
-        self.write_canvas(
-            &mut body,
-            Viewport::new(256.0, 256.0, 512.0, 512.0),
-            canvas,
-            &mut budget,
-        )?;
-        Ok(format!(
-            r#"<svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-{body}
-</svg>"#
-        ))
+    fn diag_len(&self) -> f64 {
+        (self.width * self.width + self.height * self.height).sqrt()
     }
 }
 
-/// A colour as an SVG `rgb(...)` string.
-///
-/// The three components are data-section reads, which need no budget: only following a
-/// pointer does. Keeping the signature free of one states that rather than accepting an
-/// argument it would never use.
-fn color_to_svg(color: shapes_capnp::color::Reader<'_>) -> String {
+fn color_to_svg(color: shapes_capnp::color::Reader) -> String {
     format!(
         "rgb({}, {}, {})",
         color.get_red(),
@@ -187,22 +57,104 @@ fn color_to_svg(color: shapes_capnp::color::Reader<'_>) -> String {
     )
 }
 
-fn main() -> capnp::error::Result<()> {
-    let mut message = Builder::new_default();
-    let root = shapes_capnp::canvas::Builder::new_root(&mut message)?;
+struct SvgBuilder {
+    counter: u32,
+}
 
-    let dynamic = DynamicStructBuilder::new(root.builder, &shapes_capnp::canvas::CANVAS_SCHEMA);
-    let mut filler = Filler::new(rand::rng(), 10);
-    // `Builder` dereferences to `Arena`, which is what every write takes.
-    filler.fill(&mut message, dynamic)?;
+impl SvgBuilder {
+    fn new() -> Self {
+        Self { counter: 0 }
+    }
 
-    // Render from the serialized bytes so the SVG reflects what a receiver would read,
-    // not what the builder happens to still hold in its arena.
-    let bytes = message.to_bytes()?;
-    let reader = capnp::message::Reader::new(&bytes)?;
-    let mut budget = Budget::new(1 << 20);
-    let canvas = shapes_capnp::canvas::Reader::read(&reader, &mut budget)?;
-    let svg = SvgBuilder::new().document(canvas)?;
-    println!("{svg}");
-    Ok(())
+    fn canvas_to_svg(
+        &mut self,
+        view: Viewport,
+        canvas: shapes_capnp::canvas::Reader,
+    ) -> ::capnp::Result<String> {
+        if !canvas.has_background_color() {
+            // probably recursion depth was exceeded
+            return Ok("".into());
+        }
+        let bc =
+            color_to_svg(canvas.get_background_color(&mut ::capnp::message::Budget::unbounded())?);
+        let (vx, vy) = view.upper_left();
+        let mut result = format!(
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{bc}\" />\n",
+            vx, vy, view.width, view.height
+        );
+        let clipr = format!("clip-{}", self.counter);
+        self.counter += 1;
+        result += &format!(
+            "<defs><clipPath id=\"{clipr}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/></clipPath></defs>\n",
+            vx, vy, view.width, view.height
+        );
+        result += &format!("<g clip-path=\"url(#{clipr})\">\n");
+        for line in canvas.get_lines(&mut ::capnp::message::Budget::unbounded())? {
+            if line.has_start() {
+                let start = line.get_start(&mut ::capnp::message::Budget::unbounded())?;
+                let (x1, y1) = view.denormalize(start.get_x(), start.get_y());
+                let end = line.get_end(&mut ::capnp::message::Budget::unbounded())?;
+                let (x2, y2) = view.denormalize(end.get_x(), end.get_y());
+                let c = color_to_svg(line.get_color(&mut ::capnp::message::Budget::unbounded())?);
+                let sw = line.get_thickness() * view.diag_len() / 100.0;
+                result += &format!(
+                    "<line x1=\"{x1}\" y1=\"{y1}\" x2=\"{x2}\" y2=\"{y2}\" stroke=\"{c}\" stroke-width=\"{sw}\" stroke-linecap=\"round\" clip-path=\"url(#{clipr})\"/>\n"
+                );
+            }
+        }
+
+        for circ in canvas.get_circles(&mut ::capnp::message::Budget::unbounded())? {
+            if circ.has_center() {
+                let center = circ.get_center(&mut ::capnp::message::Budget::unbounded())?;
+                let (cx, cy) = view.denormalize(center.get_x(), center.get_y());
+                let r = circ.get_radius() * view.diag_len();
+                let c =
+                    color_to_svg(circ.get_fill_color(&mut ::capnp::message::Budget::unbounded())?);
+                result += &format!(
+                    "<circle cx=\"{cx}\" cy=\"{cy}\" r=\"{r}\" fill=\"{c}\" clip-path=\"url(#{clipr})\"/>\n"
+                );
+            }
+        }
+
+        for sc in canvas.get_subcanvases(&mut ::capnp::message::Budget::unbounded())? {
+            let center = sc.get_center(&mut ::capnp::message::Budget::unbounded())?;
+            let v1 = view.subview(
+                center.get_x(),
+                center.get_y(),
+                sc.get_width(),
+                sc.get_height(),
+            );
+            if sc.has_canvas() {
+                result += &self.canvas_to_svg(
+                    v1,
+                    sc.get_canvas(&mut ::capnp::message::Budget::unbounded())?,
+                )?;
+            }
+        }
+        result += "</g>\n";
+        Ok(result)
+    }
+
+    fn base_to_svg(&mut self, canvas: shapes_capnp::canvas::Reader) -> ::capnp::Result<String> {
+        let view = Viewport::new(256.0, 256.0, 512.0, 512.0);
+        let c = self.canvas_to_svg(view, canvas)?;
+        Ok(format!(
+            r#"<svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+        {c}
+       </svg>"#
+        ))
+    }
+}
+
+pub fn main() {
+    let mut message = ::capnp::message::Builder::new_default();
+    let mut canvas = message.init_root::<shapes_capnp::canvas::Builder>();
+
+    let mut filler = Filler::new(::rand::rng(), 10);
+    let dynamic: dynamic_value::Builder = canvas.reborrow().into();
+    filler.fill(dynamic.downcast()).unwrap();
+
+    let reader = canvas.into_reader();
+    let mut svg_builder = SvgBuilder::new();
+    println!("{}", svg_builder.base_to_svg(reader).unwrap());
 }

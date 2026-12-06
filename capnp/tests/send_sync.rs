@@ -1,128 +1,88 @@
-//! Proves the core promise: reader types are `Send + Sync` with no atomics, no locks
-//! and no `unsafe`, and that a single message can be read from many threads at once.
+//! Readers are `Send + Sync`, and one message can be read from many threads.
+//!
+//! This is the property the whole fork exists for: with the traversal budget passed
+//! as `&mut Budget` instead of held in a `Cell`, a reader handle holds no
+//! single-threaded state. Upstream never asserts `Send` or `Sync` for any reader type,
+//! so nothing there would catch a `Rc` or `Cell` creeping back in at the type level.
+//!
+//! Ported from `capnp-rs`'s `send_sync.rs`. Its `Cursor`/`Handle` cases are omitted:
+//! those are capnp-rs-only types, not part of this API.
 
-use capnp::message::{Budget, Reader};
+#![cfg(feature = "alloc")]
 
-mod support;
-use support::build_message;
+use capnp::message::{Budget, Reader, ReaderOptions, SegmentArray};
+use capnp::schema_capnp::node;
 
 fn assert_send<T: Send>() {}
 fn assert_sync<T: Sync>() {}
 
-#[test]
-fn reader_and_handles_are_send_and_sync() {
-    assert_send::<Reader<'static>>();
-    assert_sync::<Reader<'static>>();
-    assert_send::<Budget>();
-    // Budget is deliberately not Sync: a traversal budget is single-threaded state.
-    // assert_sync::<Budget>(); // <- would fail to compile, which is correct
+/// Builds a single segment holding a `Node` with an id and a display name.
+fn message_with_text() -> Vec<u8> {
+    let mut message = capnp::message::Builder::new_default();
+    {
+        let mut root: node::Builder = message.init_root();
+        root.set_id(7);
+        root.set_display_name("shared");
+    }
+    let segments = message.get_segments_for_output();
+    assert_eq!(segments.len(), 1);
+    segments[0].to_vec()
 }
 
 #[test]
-fn shared_message_read_from_many_threads() {
-    let bytes = build_message(7, "shared");
+fn reader_types_are_send_and_sync() {
+    assert_send::<Reader<SegmentArray<'_>>>();
+    assert_sync::<Reader<SegmentArray<'_>>>();
+    assert_send::<node::Reader<'_>>();
+    assert_sync::<node::Reader<'_>>();
+    // A budget is a plain `Option<usize>` and an `i32`, so it is `Send + Sync` by
+    // auto traits. It is still not shared concurrently in practice: every read takes
+    // `&mut Budget`.
+    assert_send::<Budget>();
+    assert_sync::<Budget>();
+}
 
-    // One parsed message, borrowed by every thread. No locks, no atomics, no unsafe.
-    let reader = Reader::new(&bytes).unwrap();
-    std::thread::scope(|s| {
+/// One parsed message, borrowed by every thread; each thread reads through its own
+/// budget. Nothing is shared mutably, so no lock is involved.
+#[test]
+fn one_message_is_read_from_many_threads() {
+    let bytes = message_with_text();
+    let segments: &[&[u8]] = &[bytes.as_slice()];
+    let reader = Reader::new(SegmentArray::new(segments), ReaderOptions::new());
+
+    std::thread::scope(|scope| {
         for _ in 0..8 {
             let reader = &reader;
-            s.spawn(move || {
-                let mut budget = Budget::new(64);
-                let root = reader.root(&mut budget).unwrap();
-                assert_eq!(root.get_u32(0), 7);
-                assert_eq!(root.get_text(0, &mut budget).unwrap(), b"shared");
+            scope.spawn(move || {
+                // A fresh budget per thread: two threads cannot share one anyway,
+                // because using a budget takes `&mut`.
+                let mut budget = Budget::new(Some(256));
+                let root = reader
+                    .get_root_with_budget::<node::Reader<'_>>(&mut budget)
+                    .unwrap();
+                assert_eq!(root.get_id(), 7);
+                assert_eq!(root.get_display_name(&mut budget).unwrap(), "shared");
             });
         }
     });
 }
 
+/// The message outlives every handle taken from it, and handles are `Copy`.
 #[test]
-fn the_message_outlives_the_handle() {
-    // A struct handle is Copy and borrows only the message, so it can be passed
-    // around freely, which raw-pointer-based readers cannot guarantee as cheaply.
-    let bytes = build_message(9, "x");
-    let reader = Reader::new(&bytes).unwrap();
-    let mut budget = Budget::new(8);
-    let root = reader.root(&mut budget).unwrap();
+fn a_handle_is_copy_and_borrows_only_the_message() {
+    let bytes = message_with_text();
+    let segments: &[&[u8]] = &[bytes.as_slice()];
+    let reader = Reader::new(SegmentArray::new(segments), ReaderOptions::new());
+    let mut budget = Budget::new(Some(256));
+    let root = reader
+        .get_root_with_budget::<node::Reader<'_>>(&mut budget)
+        .unwrap();
     let copy = root;
-    assert_eq!(copy.get_u32(0), 9);
-    assert_eq!(root.get_u32(0), 9);
-}
-
-/// The D2 decision from PLAN.md §5.2, as executable assertions.
-mod cursor_thread_safety {
-    use capnp::error::Result;
-    use capnp::message::{Budget, Cursor, Reader};
-
-    fn assert_send<T: Send>() {}
-    fn assert_sync<T: Sync>() {}
-
-    /// The shape D2 actually adopts: the budget travels as a parameter, so the
-    /// handle stays a plain `(message, index)` pair and remains `Send + Sync`.
-    #[derive(Clone, Copy)]
-    struct Handle<'m, 'a> {
-        msg: &'m Reader<'a>,
-        word: usize,
-    }
-
-    impl<'m, 'a> Handle<'m, 'a> {
-        /// Follows one pointer. Takes `&mut Budget` explicitly; this is what keeps
-        /// the handle itself free of interior mutability.
-        fn follow(&self, budget: &mut Budget) -> Result<Handle<'m, 'a>> {
-            budget.charge(1)?;
-            Ok(Handle {
-                msg: self.msg,
-                word: self.word + 1,
-            })
-        }
-    }
-
-    #[test]
-    fn cursor_and_handle_are_send_and_sync() {
-        assert_send::<Cursor<'static, 'static>>();
-        assert_sync::<Cursor<'static, 'static>>();
-        assert_send::<Handle<'static, 'static>>();
-        assert_sync::<Handle<'static, 'static>>();
-    }
-
-    /// The pitfall documented in PLAN.md §5.2.2: a handle storing `&Cursor` is
-    /// `Send + Sync` too, but `follow()` through `&self` cannot charge the budget.
-    /// The negative case is shown as a comment so it stays documented:
-    ///
-    /// ```ignore
-    /// struct BadHandle<'m, 'a, 'c> { cx: &'c Cursor<'m, 'a>, word: usize }
-    /// impl BadHandle<'_> {
-    ///     fn follow(&self) -> Result<Self> {
-    ///         self.cx.budget_mut().charge(1)?; // E0596: behind a `&` reference
-    ///     }
-    /// }
-    /// ```
-    #[test]
-    fn cursor_traverses_and_charges_budget() {
-        let bytes = super::build_message(1, "x");
-        let reader = Reader::new(&bytes).unwrap();
-        let mut budget = Budget::new(8);
-        let mut cursor = Cursor::new(&reader, &mut budget);
-        let root = cursor.root().unwrap();
-        assert_eq!(root.get_u32(0), 1);
-        assert_eq!(cursor.budget_mut().remaining(), 6);
-    }
-
-    #[test]
-    fn handles_at_different_depths_coexist() {
-        let bytes = super::build_message(1, "x");
-        let reader = Reader::new(&bytes).unwrap();
-        let mut budget = Budget::new(8);
-        let root = Handle {
-            msg: &reader,
-            word: 0,
-        };
-        // A child handle and its parent can be alive at the same time, because the
-        // budget is passed separately rather than borrowed through the handle.
-        let child = root.follow(&mut budget).unwrap();
-        assert_eq!(root.word, 0);
-        assert_eq!(child.word, 1);
-        assert_eq!(budget.remaining(), 7);
-    }
+    // Both handles remain usable; neither consumed the other, and they see the same
+    // message. The point is that a handle carries no per-read state of its own.
+    assert_eq!(copy.get_id(), 7);
+    assert_eq!(root.get_id(), 7);
+    let mut budget = Budget::new(Some(256));
+    assert_eq!(copy.get_display_name(&mut budget).unwrap(), "shared");
+    assert_eq!(root.get_display_name(&mut budget).unwrap(), "shared");
 }

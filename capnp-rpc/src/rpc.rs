@@ -1,0 +1,4387 @@
+// Copyright (c) 2013-2015 Sandstorm Development Group, Inc. and contributors
+// Licensed under the MIT License:
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use capnp::Error;
+use capnp::any_pointer;
+use capnp::capability::Promise;
+use capnp::private::capability::{
+    ClientHook, ParamsHook, PipelineHook, PipelineOp, RequestHook, ResponseHook, ResultsHook,
+};
+use capnp::traits::HasStructSize;
+
+use futures::channel::oneshot;
+use futures::{Future, FutureExt, TryFutureExt, future};
+
+use crate::lock::Lock;
+use std::cmp::Reverse;
+use std::collections::binary_heap::BinaryHeap;
+use std::collections::hash_map::{self, HashMap};
+use std::mem;
+use std::sync::Arc;
+use std::sync::Weak;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::attach::Attach;
+use crate::local::ResultsDoneHook;
+use crate::rpc_capnp::{
+    bootstrap, call, cap_descriptor, disembargo, exception, finish, message, message_target,
+    payload, promised_answer, resolve, return_,
+};
+use crate::task_set::TaskSet;
+use crate::{broken, local, queued};
+
+pub(crate) type QuestionId = u32;
+pub(crate) type AnswerId = QuestionId;
+pub(crate) type ExportId = u32;
+pub(crate) type ImportId = ExportId;
+
+pub(crate) struct ImportTable<T> {
+    slots: HashMap<u32, T>,
+}
+
+impl<T> ImportTable<T> {
+    pub(crate) fn new() -> Self {
+        Self {
+            slots: HashMap::new(),
+        }
+    }
+}
+
+struct ExportTable<T> {
+    slots: Vec<Option<T>>,
+
+    // prioritize lower values
+    free_ids: BinaryHeap<Reverse<u32>>,
+}
+
+struct ExportTableIter<'a, T>
+where
+    T: 'a,
+{
+    table: &'a ExportTable<T>,
+    idx: usize,
+}
+
+impl<'a, T> ::std::iter::Iterator for ExportTableIter<'a, T>
+where
+    T: 'a,
+{
+    type Item = &'a T;
+    fn next(&mut self) -> Option<&'a T> {
+        while self.idx < self.table.slots.len() {
+            let idx = self.idx;
+            self.idx += 1;
+            if let Some(v) = &self.table.slots[idx] {
+                return Some(v);
+            }
+        }
+        None
+    }
+}
+
+impl<T> ExportTable<T> {
+    pub(crate) fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            free_ids: BinaryHeap::new(),
+        }
+    }
+
+    pub(crate) fn erase(&mut self, id: u32) {
+        self.slots[id as usize] = None;
+        self.free_ids.push(Reverse(id));
+    }
+
+    pub(crate) fn push(&mut self, val: T) -> u32 {
+        match self.free_ids.pop() {
+            Some(Reverse(id)) => {
+                self.slots[id as usize] = Some(val);
+                id
+            }
+            None => {
+                self.slots.push(Some(val));
+                self.slots.len() as u32 - 1
+            }
+        }
+    }
+
+    pub(crate) fn find(&mut self, id: u32) -> Option<&mut T> {
+        let idx = id as usize;
+        if idx < self.slots.len() {
+            self.slots[idx].as_mut()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn iter(&self) -> ExportTableIter<'_, T> {
+        ExportTableIter {
+            table: self,
+            idx: 0,
+        }
+    }
+}
+
+struct Question<VatId>
+where
+    VatId: 'static,
+{
+    is_awaiting_return: bool,
+
+    #[allow(dead_code)]
+    param_exports: Vec<ExportId>,
+
+    #[allow(dead_code)]
+    is_tail_call: bool,
+
+    /// The local QuestionRef, set to None when it is destroyed.
+    self_ref: Option<Weak<Lock<QuestionRef<VatId>>>>,
+
+    /// If true, don't send a Finish message.
+    skip_finish: bool,
+}
+
+impl<VatId> Question<VatId> {
+    fn new() -> Self {
+        Self {
+            is_awaiting_return: true,
+            param_exports: Vec::new(),
+            is_tail_call: false,
+            self_ref: None,
+            skip_finish: false,
+        }
+    }
+}
+
+/// A reference to an entry on the question table.  Used to detect when the `Finish` message
+/// can be sent.
+struct QuestionRef<VatId>
+where
+    VatId: 'static,
+{
+    connection_state: Arc<ConnectionState<VatId>>,
+    id: QuestionId,
+    fulfiller: Option<oneshot::Sender<Promise<Response<VatId>, Error>>>,
+}
+
+impl<VatId> QuestionRef<VatId> {
+    fn new(
+        state: Arc<ConnectionState<VatId>>,
+        id: QuestionId,
+        fulfiller: oneshot::Sender<Promise<Response<VatId>, Error>>,
+    ) -> Self {
+        Self {
+            connection_state: state,
+            id,
+            fulfiller: Some(fulfiller),
+        }
+    }
+    fn fulfill(&mut self, response: Promise<Response<VatId>, Error>) {
+        if let Some(fulfiller) = self.fulfiller.take() {
+            let _ = fulfiller.send(response);
+        }
+    }
+
+    fn reject(&mut self, err: Error) {
+        if let Some(fulfiller) = self.fulfiller.take() {
+            let _ = fulfiller.send(Promise::err(err));
+        }
+    }
+}
+
+impl<VatId> Drop for QuestionRef<VatId> {
+    fn drop(&mut self) {
+        let mut questions = self.connection_state.questions.borrow_mut();
+        let Some(q) = &mut questions.slots[self.id as usize] else {
+            unreachable!()
+        };
+        if let Ok(ref mut c) = *self.connection_state.connection.borrow_mut() {
+            if !q.skip_finish {
+                let mut message = c.new_outgoing_message(5);
+                {
+                    let root: message::Builder = message.get_body().unwrap().init_as();
+                    let mut builder = root.init_finish();
+                    builder.set_question_id(self.id);
+
+                    // If we're still awaiting a return, then this request is being
+                    // canceled, and we're going to ignore any capabilities in the return
+                    // message, so set releaseResultCaps true. If we already received the
+                    // return, then we've already built local proxies for the caps and will
+                    // send Release messages when those are destroyed.
+                    builder.set_release_result_caps(q.is_awaiting_return);
+                }
+                let _ = message.send();
+            }
+        }
+
+        if q.is_awaiting_return {
+            // Still waiting for return, so just remove the QuestionRef pointer from the table.
+            q.self_ref = None;
+        } else {
+            // Call has already returned, so we can now remove it from the table.
+            questions.erase(self.id)
+        }
+    }
+}
+
+struct Answer<VatId>
+where
+    VatId: 'static,
+{
+    return_has_been_sent: bool,
+
+    // Send pipelined calls here.  Becomes null as soon as a `Finish` is received.
+    pipeline: Option<Box<dyn PipelineHook>>,
+
+    // For locally-redirected calls (Call.sendResultsTo.yourself), this is a promise for the call
+    // result, to be picked up by a subsequent `Return`.
+    redirected_results: Option<Promise<Response<VatId>, Error>>,
+
+    received_finish: Arc<AtomicBool>,
+    call_completion_promise: Option<Promise<(), Error>>,
+
+    // List of exports that were sent in the results.  If the finish has `releaseResultCaps` these
+    // will need to be released.
+    result_exports: Vec<ExportId>,
+}
+
+impl<VatId> Answer<VatId> {
+    fn new() -> Self {
+        Self {
+            return_has_been_sent: false,
+            pipeline: None,
+            redirected_results: None,
+            received_finish: Arc::new(AtomicBool::new(false)),
+            call_completion_promise: None,
+            result_exports: Vec::new(),
+        }
+    }
+}
+
+pub(crate) struct Export {
+    refcount: u32,
+
+    /// If true, this is the canonical export entry for this clientHook, that is,
+    /// `exports_by_cap[clientHook]` points to this entry.
+    canonical: bool,
+
+    client_hook: Box<dyn ClientHook>,
+
+    // If this export is a promise (not a settled capability), the `resolve_op` represents the
+    // ongoing operation to wait for that promise to resolve and then send a `Resolve` message.
+    resolve_op: Promise<(), Error>,
+}
+
+impl Export {
+    fn new(client_hook: Box<dyn ClientHook>) -> Self {
+        Self {
+            refcount: 1,
+            canonical: false,
+            client_hook,
+            resolve_op: Promise::err(Error::failed("no resolve op".to_string())),
+        }
+    }
+}
+
+pub(crate) struct Import<VatId>
+where
+    VatId: 'static,
+{
+    import_client: Weak<Lock<ImportClient<VatId>>>,
+
+    // Either a copy of importClient, or, in the case of promises, the wrapping PromiseClient.
+    // Becomes null when it is discarded *or* when the import is destroyed (e.g. the promise is
+    // resolved and the import is no longer needed).
+    app_client: Option<WeakClient<VatId>>,
+
+    // If non-null, the import is a promise.
+    promise_client_to_resolve: Option<Weak<Lock<PromiseClient<VatId>>>>,
+}
+
+impl<VatId> Import<VatId> {
+    fn new(import_client: &Arc<Lock<ImportClient<VatId>>>) -> Self {
+        Self {
+            import_client: Arc::downgrade(import_client),
+            app_client: None,
+            promise_client_to_resolve: None,
+        }
+    }
+}
+
+struct Embargo {
+    fulfiller: Option<oneshot::Sender<Result<(), Error>>>,
+}
+
+impl Embargo {
+    fn new(fulfiller: oneshot::Sender<Result<(), Error>>) -> Self {
+        Self {
+            fulfiller: Some(fulfiller),
+        }
+    }
+}
+
+fn to_pipeline_ops(
+    ops: ::capnp::struct_list::Reader<promised_answer::op::Owned>,
+) -> ::capnp::Result<Vec<PipelineOp>> {
+    let mut result = Vec::new();
+    for op in ops {
+        match op.which(&mut ::capnp::message::Budget::unbounded())? {
+            promised_answer::op::Noop(()) => {
+                result.push(PipelineOp::Noop);
+            }
+            promised_answer::op::GetPointerField(idx) => {
+                result.push(PipelineOp::GetPointerField(idx));
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn from_error(error: &Error, mut builder: exception::Builder) {
+    let typ = match error.kind {
+        ::capnp::ErrorKind::Failed => exception::Type::Failed,
+        ::capnp::ErrorKind::Overloaded => exception::Type::Overloaded,
+        ::capnp::ErrorKind::Disconnected => exception::Type::Disconnected,
+        ::capnp::ErrorKind::Unimplemented => exception::Type::Unimplemented,
+        ::capnp::ErrorKind::SettingDynamicCapabilitiesIsUnsupported => {
+            exception::Type::Unimplemented
+        }
+        _ => exception::Type::Failed,
+    };
+    builder.set_type(typ);
+    match error.kind {
+        ::capnp::ErrorKind::Failed
+        | ::capnp::ErrorKind::Overloaded
+        | ::capnp::ErrorKind::Disconnected
+        | ::capnp::ErrorKind::Unimplemented => {
+            builder.set_reason(error.extra());
+        }
+        _ => {
+            // There is extra information in `error.kind` that is not
+            // captured by `typ`. We call `error.to_string()` to allow that
+            // information to be recorded in the `reason` field.
+            builder.set_reason(error.to_string());
+        }
+    }
+
+    let details = error.get_details();
+    if let Ok(len) = u32::try_from(details.len()) {
+        if len > 0 {
+            let mut details_builder = builder.init_details(len);
+            for (idx, detail) in (0..len).zip(details.iter()) {
+                let mut detail_builder = details_builder.reborrow().get(idx);
+                detail_builder.set_detail_id(detail.id);
+                detail_builder.set_data(&detail.data);
+            }
+        }
+    }
+}
+
+fn remote_exception_to_error(exception: exception::Reader) -> Error {
+    let (kind, reason) = match (
+        exception.get_type(),
+        exception.get_reason(&mut ::capnp::message::Budget::unbounded()),
+    ) {
+        (Ok(exception::Type::Failed), Ok(reason)) => (::capnp::ErrorKind::Failed, reason),
+        (Ok(exception::Type::Overloaded), Ok(reason)) => (::capnp::ErrorKind::Overloaded, reason),
+        (Ok(exception::Type::Disconnected), Ok(reason)) => {
+            (::capnp::ErrorKind::Disconnected, reason)
+        }
+        (Ok(exception::Type::Unimplemented), Ok(reason)) => {
+            (::capnp::ErrorKind::Unimplemented, reason)
+        }
+        _ => return Error::failed("remote exception: (malformed error)".into()),
+    };
+    let reason_str = reason
+        .to_str()
+        .unwrap_or("<malformed utf-8 in error reason>");
+    let mut err = Error::new(kind, format!("remote exception: {reason_str}"));
+    if exception.has_details() {
+        let Ok(details_reader) = exception.get_details(&mut ::capnp::message::Budget::unbounded())
+        else {
+            return Error::failed("remote exception: (malformed error)".into());
+        };
+        for detail in details_reader {
+            if detail.has_data() {
+                let Ok(data) = detail.get_data(&mut ::capnp::message::Budget::unbounded()) else {
+                    return Error::failed("remote exception: (malformed error)".into());
+                };
+                err.set_detail(detail.get_detail_id(), data.to_vec());
+            }
+        }
+    }
+    err
+}
+
+pub(crate) struct ConnectionErrorHandler<VatId>
+where
+    VatId: 'static,
+{
+    weak_state: Weak<ConnectionState<VatId>>,
+}
+
+impl<VatId> ConnectionErrorHandler<VatId> {
+    fn new(weak_state: Weak<ConnectionState<VatId>>) -> Self {
+        Self { weak_state }
+    }
+}
+
+impl<VatId> crate::task_set::TaskReaper<capnp::Error> for ConnectionErrorHandler<VatId> {
+    fn task_failed(&mut self, error: ::capnp::Error) {
+        if let Some(state) = self.weak_state.upgrade() {
+            state.disconnect(error)
+        }
+    }
+}
+
+pub struct ConnectionState<VatId>
+where
+    VatId: 'static,
+{
+    bootstrap_cap: Box<dyn ClientHook>,
+    exports: Lock<ExportTable<Export>>,
+    questions: Lock<ExportTable<Question<VatId>>>,
+    answers: Lock<ImportTable<Answer<VatId>>>,
+    imports: Lock<ImportTable<Import<VatId>>>,
+
+    /// Exports keyed by ClientHook::get_ptr().
+    exports_by_cap: Lock<HashMap<usize, ExportId>>,
+
+    embargoes: Lock<ExportTable<Embargo>>,
+
+    tasks: Lock<Option<crate::task_set::TaskSetHandle<capnp::Error>>>,
+    connection: Lock<::std::result::Result<Box<dyn crate::Connection<VatId>>, ::capnp::Error>>,
+    disconnect_fulfiller: Lock<Option<oneshot::Sender<Promise<(), Error>>>>,
+
+    // Set when `disconnect()` is called. Resolves once the connection's `shutdown()`
+    // has completed. `Disconnector` futures wait on a clone of this.
+    disconnect_promise: Lock<Option<future::Shared<Promise<(), Error>>>>,
+
+    client_downcast_map: Lock<HashMap<usize, WeakClient<VatId>>>,
+}
+
+impl<VatId> ConnectionState<VatId> {
+    pub fn new(
+        bootstrap_cap: Box<dyn ClientHook>,
+        connection: Box<dyn crate::Connection<VatId>>,
+        disconnect_fulfiller: oneshot::Sender<Promise<(), Error>>,
+    ) -> (TaskSet<Error>, Arc<Self>) {
+        let state = Arc::new(Self {
+            bootstrap_cap,
+            exports: Lock::new(ExportTable::new()),
+            questions: Lock::new(ExportTable::new()),
+            answers: Lock::new(ImportTable::new()),
+            imports: Lock::new(ImportTable::new()),
+            exports_by_cap: Lock::new(HashMap::new()),
+            embargoes: Lock::new(ExportTable::new()),
+            tasks: Lock::new(None),
+            connection: Lock::new(Ok(connection)),
+            disconnect_fulfiller: Lock::new(Some(disconnect_fulfiller)),
+            disconnect_promise: Lock::new(None),
+            client_downcast_map: Lock::new(HashMap::new()),
+        });
+        let (mut handle, tasks) = TaskSet::new(Box::new(ConnectionErrorHandler::new(
+            Arc::downgrade(&state),
+        )));
+
+        handle.add(Self::message_loop(Arc::downgrade(&state)));
+        *state.tasks.borrow_mut() = Some(handle);
+        (tasks, state)
+    }
+
+    fn new_outgoing_message(
+        &self,
+        first_segment_words: u32,
+    ) -> capnp::Result<Box<dyn crate::OutgoingMessage>> {
+        match self.connection.borrow_mut().as_mut() {
+            Err(e) => Err(e.clone()),
+            Ok(c) => Ok(c.new_outgoing_message(first_segment_words)),
+        }
+    }
+
+    fn disconnect(&self, error: ::capnp::Error) {
+        // Set our connection state to Err now so that no one tries to write any messages to it in
+        // their destructors, and so that any reentrant call to disconnect() returns early.
+        let mut connection = {
+            let mut slot = self.connection.borrow_mut();
+            if slot.is_err() {
+                // Already disconnected.
+                return;
+            }
+            let Ok(c) = mem::replace(&mut *slot, Err(error.clone())) else {
+                unreachable!()
+            };
+            c
+        };
+
+        // Carefully pull all the objects out of the tables prior to releasing them because their
+        // destructors could come back and mess with the tables.
+        let mut pipelines_to_release = Vec::new();
+        let mut clients_to_release = Vec::new();
+        //let mut tail_calls_to_release = Vec::new();
+        let mut resolve_ops_to_release = Vec::new();
+
+        for q in self.questions.borrow().iter() {
+            if let Some(ref weak_question_ref) = q.self_ref {
+                if let Some(question_ref) = weak_question_ref.upgrade() {
+                    question_ref.borrow_mut().reject(error.clone());
+                }
+            }
+        }
+
+        {
+            let answer_slots = &mut self.answers.borrow_mut().slots;
+            for ref mut answer in answer_slots.values_mut() {
+                // TODO tail call
+                pipelines_to_release.push(answer.pipeline.take())
+            }
+        }
+
+        let len = self.exports.borrow().slots.len();
+        for idx in 0..len {
+            if let Some(exp) = self.exports.borrow_mut().slots[idx].take() {
+                let Export {
+                    client_hook,
+                    resolve_op,
+                    ..
+                } = exp;
+                clients_to_release.push(client_hook);
+                resolve_ops_to_release.push(resolve_op);
+            }
+        }
+        *self.exports.borrow_mut() = ExportTable::new();
+        self.exports_by_cap.borrow_mut().clear();
+
+        {
+            let import_slots = &mut self.imports.borrow_mut().slots;
+            for ref mut import in import_slots.values_mut() {
+                if let Some(f) = import.promise_client_to_resolve.take() {
+                    if let Some(promise_client) = f.upgrade() {
+                        promise_client.borrow_mut().resolve(Err(error.clone()));
+                    }
+                }
+            }
+        }
+
+        let len = self.embargoes.borrow().slots.len();
+        for idx in 0..len {
+            if let Some(ref mut emb) = self.embargoes.borrow_mut().slots[idx] {
+                if let Some(f) = emb.fulfiller.take() {
+                    let _ = f.send(Err(error.clone()));
+                }
+            }
+        }
+        *self.embargoes.borrow_mut() = ExportTable::new();
+
+        drop(pipelines_to_release);
+        drop(clients_to_release);
+        drop(resolve_ops_to_release);
+        // TODO drop tail calls
+
+        let mut message = connection.new_outgoing_message(100); // TODO estimate size
+        {
+            let builder = message
+                .get_body()
+                .unwrap()
+                .init_as::<message::Builder>()
+                .init_abort();
+            from_error(&error, builder);
+        }
+        let _ = message.send();
+
+        let promise = connection.shutdown(Err(error)).then(|r| match r {
+            Ok(()) => Promise::ok(()),
+            Err(e) => {
+                if e.kind != ::capnp::ErrorKind::Disconnected {
+                    // Don't report disconnects as an error.
+                    Promise::err(e)
+                } else {
+                    Promise::ok(())
+                }
+            }
+        });
+        let shutdown_promise = Promise::from_future(promise.attach(connection)).shared();
+        *self.disconnect_promise.borrow_mut() = Some(shutdown_promise.clone());
+        let Some(fulfiller) = self.disconnect_fulfiller.borrow_mut().take() else {
+            unreachable!()
+        };
+        let _ = fulfiller.send(Promise::from_future(shutdown_promise));
+    }
+
+    // Transform a future into a promise that gets executed even if it is never polled.
+    // Dropping the returned promise cancels the computation.
+    fn eagerly_evaluate<T, F>(&self, task: F) -> Promise<T, Error>
+    where
+        F: Future<Output = Result<T, Error>> + 'static + Unpin + Send,
+        T: 'static + Send,
+    {
+        let (tx, rx) = oneshot::channel::<Result<T, Error>>();
+        let (tx2, rx2) = oneshot::channel::<()>();
+        let f1 = Box::pin(task.map(move |r| {
+            let _ = tx.send(r);
+        })) as Pin<Box<dyn Future<Output = ()> + Unpin + Send>>;
+        let f2 = Box::pin(rx2.map(drop)) as Pin<Box<dyn Future<Output = ()> + Unpin + Send>>;
+
+        // Cancellation must win when both futures are ready. An export may have
+        // been released and its ID reused before this task is polled again;
+        // running its resolution then would send Resolve for the new export.
+        self.add_task(future::select(f2, f1).map(|_| Ok(())));
+        Promise::from_future(rx.map_err(crate::canceled_to_error).map(|r| {
+            drop(tx2);
+            r?
+        }))
+    }
+
+    fn add_task<F>(&self, task: F)
+    where
+        F: Future<Output = Result<(), Error>> + 'static + Send,
+    {
+        if let Some(ref mut tasks) = *self.tasks.borrow_mut() {
+            tasks.add(task);
+        }
+    }
+
+    pub fn bootstrap(state: &Arc<Self>) -> Box<dyn ClientHook> {
+        if let Err(e) = &*state.connection.borrow() {
+            return broken::new_cap(e.clone());
+        }
+        let question_id = state.questions.borrow_mut().push(Question::new());
+
+        let (fulfiller, promise) = oneshot::channel();
+        let promise = promise.map_err(crate::canceled_to_error);
+        let promise = promise.and_then(|response_promise| response_promise);
+        let question_ref = Arc::new(Lock::new(QuestionRef::new(
+            state.clone(),
+            question_id,
+            fulfiller,
+        )));
+        let promise = promise.attach(question_ref.clone());
+        match state.questions.borrow_mut().slots[question_id as usize] {
+            Some(ref mut q) => {
+                q.self_ref = Some(Arc::downgrade(&question_ref));
+            }
+            None => unreachable!(),
+        }
+        match *state.connection.borrow_mut() {
+            Ok(ref mut c) => {
+                let mut message = c.new_outgoing_message(5);
+                {
+                    let mut builder = message
+                        .get_body()
+                        .unwrap()
+                        .init_as::<message::Builder>()
+                        .init_bootstrap();
+                    builder.set_question_id(question_id);
+                }
+                let _ = message.send();
+            }
+            Err(_) => panic!(),
+        }
+
+        let pipeline = Pipeline::new(state, question_ref, Some(Promise::from_future(promise)));
+        pipeline.get_pipelined_cap_move(Vec::new())
+    }
+
+    fn message_loop(weak_state: Weak<Self>) -> Promise<(), capnp::Error> {
+        let Some(state) = weak_state.upgrade() else {
+            return Promise::err(Error::disconnected(
+                "message loop cannot continue without a connection".into(),
+            ));
+        };
+
+        let promise = match *state.connection.borrow_mut() {
+            Err(_) => return Promise::ok(()),
+            Ok(ref mut connection) => connection.receive_incoming_message(),
+        };
+
+        // The connection state can be dropped while the receive is pending: disconnect() clears
+        // the RpcSystem's reference, but this task keeps running in the RpcSystem's task set.
+        // The connection is then already torn down, so the loop just ends.
+        Promise::from_future(async move {
+            match promise.await? {
+                Some(m) => {
+                    Self::handle_message(&weak_state, m)?;
+                    if let Some(state) = weak_state.upgrade() {
+                        state.add_task(Self::message_loop(weak_state));
+                    }
+                }
+                None => {
+                    if let Some(state) = weak_state.upgrade() {
+                        state.disconnect(Error::disconnected("Peer disconnected.".to_string()));
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn send_unimplemented(
+        connection_state: &Arc<Self>,
+        message: &dyn crate::IncomingMessage,
+    ) -> capnp::Result<()> {
+        let mut out_message = connection_state.new_outgoing_message(50)?; // XXX size hint
+        {
+            let mut root: message::Builder = out_message
+                .get_body()?
+                .get_as(&mut ::capnp::message::Budget::unbounded())?;
+            root.set_unimplemented(
+                message
+                    .get_body()?
+                    .get_as(&mut ::capnp::message::Budget::unbounded())?,
+            )?;
+        }
+        let _ = out_message.send();
+        Ok(())
+    }
+
+    fn handle_unimplemented(
+        connection_state: &Arc<Self>,
+        message: message::Reader,
+    ) -> capnp::Result<()> {
+        match message.which(&mut ::capnp::message::Budget::unbounded())? {
+            message::Resolve(resolve) => {
+                let resolve = resolve?;
+                match resolve.which(&mut ::capnp::message::Budget::unbounded())? {
+                    resolve::Cap(c) => {
+                        match c?.which(&mut ::capnp::message::Budget::unbounded())? {
+                            cap_descriptor::None(()) => (),
+                            cap_descriptor::SenderHosted(export_id) => {
+                                connection_state.release_export(export_id, 1)?;
+                            }
+                            cap_descriptor::SenderPromise(export_id) => {
+                                connection_state.release_export(export_id, 1)?;
+                            }
+                            cap_descriptor::ReceiverAnswer(_)
+                            | cap_descriptor::ReceiverHosted(_) => (),
+                            cap_descriptor::ThirdPartyHosted(_) => {
+                                return Err(Error::failed(
+                                    "Peer claims we resolved a ThirdPartyHosted cap.".to_string(),
+                                ));
+                            }
+                        }
+                    }
+                    resolve::Exception(_) => (),
+                }
+            }
+            _ => {
+                return Err(Error::failed(
+                    "Peer did not implement required RPC message type.".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_bootstrap(
+        connection_state: &Arc<Self>,
+        bootstrap: bootstrap::Reader,
+    ) -> capnp::Result<()> {
+        use ::capnp::traits::ImbueMut;
+
+        let answer_id = bootstrap.get_question_id();
+        if connection_state.connection.borrow().is_err() {
+            // Disconnected; ignore.
+            return Ok(());
+        }
+
+        let mut response = connection_state.new_outgoing_message(10)?;
+
+        let result_exports = {
+            let mut ret = response
+                .get_body()?
+                .init_as::<message::Builder>()
+                .init_return();
+            ret.set_answer_id(answer_id);
+
+            let cap = connection_state.bootstrap_cap.clone();
+            let mut cap_table = Vec::new();
+            let mut payload = ret.init_results();
+            {
+                let mut content = payload.reborrow().get_content();
+                content.imbue_mut(&mut cap_table);
+                content.set_as_capability(cap);
+            }
+            assert_eq!(cap_table.len(), 1);
+
+            Self::write_descriptors(connection_state, &cap_table, payload)?
+        };
+
+        let slots = &mut connection_state.answers.borrow_mut().slots;
+        let hash_map::Entry::Vacant(slot) = slots.entry(answer_id) else {
+            connection_state.release_exports(&result_exports)?;
+            return Err(Error::failed("questionId is already in use".to_string()));
+        };
+        let mut answer = Answer::new();
+        answer.return_has_been_sent = true;
+        answer.result_exports = result_exports;
+        answer.pipeline = Some(Box::new(SingleCapPipeline::new(
+            connection_state.bootstrap_cap.clone(),
+        )));
+        slot.insert(answer);
+
+        let _ = response.send();
+        Ok(())
+    }
+
+    fn handle_finish(connection_state: &Arc<Self>, finish: finish::Reader) -> capnp::Result<()> {
+        let mut exports_to_release = Vec::new();
+        let answer_id = finish.get_question_id();
+
+        let answers_slots = &mut connection_state.answers.borrow_mut().slots;
+        match answers_slots.entry(answer_id) {
+            hash_map::Entry::Vacant(_) => {
+                // The `Finish` message targets a question ID that isn't present in our answer table.
+                // Probably, we sent a `Return` with `noFinishNeeded = true`, but the other side didn't
+                // recognize this hint and sent a `Finish` anyway, or the `Finish` was already in-flight at
+                // the time we sent the `Return`. We can silently ignore this.
+            }
+            hash_map::Entry::Occupied(mut entry) => {
+                let answer = entry.get_mut();
+                answer.received_finish.store(true, Ordering::Relaxed);
+
+                if finish.get_release_result_caps() {
+                    exports_to_release = ::std::mem::take(&mut answer.result_exports);
+                }
+
+                // If the pipeline has not been cloned, the following two lines cancel the call.
+                answer.pipeline.take();
+                answer.call_completion_promise.take();
+
+                if answer.return_has_been_sent {
+                    entry.remove();
+                }
+            }
+        }
+
+        connection_state.release_exports(&exports_to_release)?;
+        Ok(())
+    }
+
+    fn handle_resolve(connection_state: &Arc<Self>, resolve: resolve::Reader) -> capnp::Result<()> {
+        let replacement_or_error = match resolve.which(&mut ::capnp::message::Budget::unbounded())?
+        {
+            resolve::Cap(c) => match Self::receive_cap(connection_state, c?)? {
+                Some(cap) => Ok(cap),
+                None => {
+                    return Err(Error::failed(
+                        "'Resolve' contained 'CapDescriptor.none'.".to_string(),
+                    ));
+                }
+            },
+            resolve::Exception(e) => {
+                // We can't set `replacement` to a new broken cap here because this will
+                // confuse PromiseClient::Resolve() into thinking that the remote
+                // promise resolved to a local capability and therefore a Disembargo is
+                // needed. We must actually reject the promise.
+                Err(remote_exception_to_error(e?))
+            }
+        };
+
+        // If the import is in the table, fulfill it.
+        let slots = &mut connection_state.imports.borrow_mut().slots;
+        if let Some(import) = slots.get_mut(&resolve.get_promise_id()) {
+            match import.promise_client_to_resolve.take() {
+                Some(weak_promise_client) => {
+                    if let Some(promise_client) = weak_promise_client.upgrade() {
+                        promise_client.borrow_mut().resolve(replacement_or_error);
+                    }
+                }
+                None => {
+                    return Err(Error::failed(
+                        "Got 'Resolve' for a non-promise import.".to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_disembargo(
+        connection_state: &Arc<Self>,
+        disembargo: disembargo::Reader,
+    ) -> capnp::Result<()> {
+        let context = disembargo.get_context();
+        match context.which(&mut ::capnp::message::Budget::unbounded())? {
+            disembargo::context::SenderLoopback(embargo_id) => {
+                let mut target = connection_state.get_message_target(
+                    disembargo.get_target(&mut ::capnp::message::Budget::unbounded())?,
+                )?;
+                while let Some(resolved) = target.get_resolved() {
+                    target = resolved;
+                }
+
+                if target.get_brand() != connection_state.get_brand() {
+                    return Err(Error::failed(
+                        "'Disembargo' of type 'senderLoopback' sent to an object that does not point \
+                         back to the sender.".to_string()));
+                }
+
+                let connection_state_ref = connection_state.clone();
+                let connection_state_ref1 = connection_state.clone();
+                let task = async move {
+                    if let Ok(ref mut c) = *connection_state_ref.connection.borrow_mut() {
+                        let mut message = c.new_outgoing_message(100); // TODO estimate size
+                        {
+                            let root: message::Builder = message.get_body()?.init_as();
+                            let mut disembargo = root.init_disembargo();
+                            disembargo
+                                .reborrow()
+                                .init_context()
+                                .set_receiver_loopback(embargo_id);
+
+                            let redirect =
+                                match Client::from_ptr(target.get_ptr(), &connection_state_ref1) {
+                                    Some(c) => c.write_target(disembargo.init_target()),
+                                    None => unreachable!(),
+                                };
+                            if redirect.is_some() {
+                                return Err(Error::failed(
+                                    "'Disembargo' of type 'senderLoopback' sent to an object that \
+                                     does not appear to have been the subject of a previous \
+                                     'Resolve' message."
+                                        .to_string(),
+                                ));
+                            }
+                        }
+                        let _ = message.send();
+                    }
+                    Ok(())
+                };
+                connection_state.add_task(task);
+            }
+            disembargo::context::ReceiverLoopback(embargo_id) => {
+                if let Some(embargo) = connection_state.embargoes.borrow_mut().find(embargo_id) {
+                    let fulfiller = embargo.fulfiller.take().unwrap();
+                    let _ = fulfiller.send(Ok(()));
+                } else {
+                    return Err(Error::failed(
+                        "Invalid embargo ID in `Disembargo.context.receiverLoopback".to_string(),
+                    ));
+                }
+                connection_state.embargoes.borrow_mut().erase(embargo_id);
+            }
+            disembargo::context::Accept(_) => {
+                return Err(Error::unimplemented(
+                    "Disembargo::Context::Accept not implemented".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_message(
+        weak_state: &Weak<Self>,
+        message: Box<dyn crate::IncomingMessage>,
+    ) -> ::capnp::Result<()> {
+        let Some(connection_state) = weak_state.upgrade() else {
+            return Err(Error::disconnected(
+                "handle_message() cannot continue without a connection".into(),
+            ));
+        };
+
+        let reader = message
+            .get_body()?
+            .get_as::<message::Reader>(&mut ::capnp::message::Budget::unbounded())?;
+        match reader.which(&mut ::capnp::message::Budget::unbounded()) {
+            Ok(message::Unimplemented(message)) => {
+                Self::handle_unimplemented(&connection_state, message?)?
+            }
+            Ok(message::Abort(abort)) => return Err(remote_exception_to_error(abort?)),
+            Ok(message::Bootstrap(bootstrap)) => {
+                Self::handle_bootstrap(&connection_state, bootstrap?)?
+            }
+            Ok(message::Call(call)) => {
+                let call = call?;
+                let capability = connection_state.get_message_target(
+                    call.get_target(&mut ::capnp::message::Budget::unbounded())?,
+                )?;
+                let (interface_id, method_id, question_id, cap_table_array, redirect_results) = {
+                    let redirect_results = match call
+                        .get_send_results_to()
+                        .which(&mut ::capnp::message::Budget::unbounded())?
+                    {
+                        call::send_results_to::Caller(()) => false,
+                        call::send_results_to::Yourself(()) => true,
+                        call::send_results_to::ThirdParty(_) => {
+                            return Err(Error::failed(
+                                "Unsupported `Call.sendResultsTo`.".to_string(),
+                            ));
+                        }
+                    };
+                    let payload = call.get_params(&mut ::capnp::message::Budget::unbounded())?;
+
+                    (
+                        call.get_interface_id(),
+                        call.get_method_id(),
+                        call.get_question_id(),
+                        Self::receive_caps(
+                            &connection_state,
+                            payload.get_cap_table(&mut ::capnp::message::Budget::unbounded())?,
+                        )?,
+                        redirect_results,
+                    )
+                };
+
+                if connection_state
+                    .answers
+                    .borrow()
+                    .slots
+                    .contains_key(&question_id)
+                {
+                    return Err(Error::failed(format!(
+                        "Received a new call on in-use question id {question_id}"
+                    )));
+                }
+
+                let params = Params::new(message, cap_table_array);
+
+                let answer = Answer::new();
+
+                let (results_inner_fulfiller, results_inner_promise) = oneshot::channel();
+                let results_inner_promise = results_inner_promise.map_err(crate::canceled_to_error);
+
+                let (pipeline_sender, mut pipeline) = queued::Pipeline::new();
+                let results = Results::new(
+                    &connection_state,
+                    question_id,
+                    redirect_results,
+                    results_inner_fulfiller,
+                    answer.received_finish.clone(),
+                    Some(pipeline_sender.weak_clone()),
+                );
+
+                let (redirected_results_done_promise, redirected_results_done_fulfiller) =
+                    if redirect_results {
+                        let (f, p) = oneshot::channel::<Result<Response<VatId>, Error>>();
+                        let p = p.map_err(crate::canceled_to_error).and_then(future::ready);
+                        (Some(Promise::from_future(p)), Some(f))
+                    } else {
+                        (None, None)
+                    };
+
+                {
+                    let slots = &mut connection_state.answers.borrow_mut().slots;
+                    let hash_map::Entry::Vacant(slot) = slots.entry(question_id) else {
+                        return Err(Error::failed("questionId is already in use".to_string()));
+                    };
+                    slot.insert(answer);
+                }
+
+                let call_promise =
+                    capability.call(interface_id, method_id, Box::new(params), Box::new(results));
+
+                let promise = call_promise
+                    .then(move |call_result| {
+                        results_inner_promise.then(move |result| {
+                            future::ready(ResultsDone::from_results_inner(
+                                result,
+                                call_result,
+                                pipeline_sender,
+                            ))
+                        })
+                    })
+                    .then(move |v| {
+                        if let Some(f) = redirected_results_done_fulfiller {
+                            match v {
+                                Ok(r) => drop(f.send(Ok(Response::redirected(r.clone())))),
+                                Err(e) => drop(f.send(Err(e))),
+                            }
+                        }
+                        Promise::ok(())
+                    });
+
+                let fork = promise.shared();
+                pipeline.drive(fork.clone());
+
+                {
+                    let slots = &mut connection_state.answers.borrow_mut().slots;
+                    let Some(answer) = slots.get_mut(&question_id) else {
+                        unreachable!()
+                    };
+                    answer.pipeline = Some(Box::new(pipeline));
+                    if redirect_results {
+                        answer.redirected_results = redirected_results_done_promise;
+                        // More to do here?
+                    } else {
+                        answer.call_completion_promise =
+                            Some(connection_state.eagerly_evaluate(fork));
+                    }
+                }
+            }
+            Ok(message::Return(oret)) => {
+                let ret = oret?;
+                let question_id = ret.get_answer_id();
+
+                let mut questions = connection_state.questions.borrow_mut();
+                match questions.find(question_id) {
+                    Some(ref mut question) => {
+                        question.is_awaiting_return = false;
+                        if ret.get_no_finish_needed() {
+                            question.skip_finish = true;
+                        }
+                        match question.self_ref {
+                            Some(ref question_ref) => match ret
+                                .which(&mut ::capnp::message::Budget::unbounded())?
+                            {
+                                return_::Results(results) => {
+                                    let cap_table = Self::receive_caps(
+                                        &connection_state,
+                                        results?.get_cap_table(
+                                            &mut ::capnp::message::Budget::unbounded(),
+                                        )?,
+                                    )?;
+
+                                    let question_ref =
+                                        question_ref.upgrade().expect("dangling question ref?");
+                                    let response = Response::new(
+                                        connection_state.clone(),
+                                        question_ref.clone(),
+                                        message,
+                                        cap_table,
+                                    );
+                                    question_ref.borrow_mut().fulfill(Promise::ok(response));
+                                }
+                                return_::Exception(e) => {
+                                    let tmp =
+                                        question_ref.upgrade().expect("dangling question ref?");
+                                    tmp.borrow_mut().reject(remote_exception_to_error(e?));
+                                }
+                                return_::Canceled(_) => {
+                                    Self::send_unimplemented(&connection_state, message.as_ref())?;
+                                }
+                                return_::ResultsSentElsewhere(_) => {
+                                    Self::send_unimplemented(&connection_state, message.as_ref())?;
+                                }
+                                return_::TakeFromOtherQuestion(id) => {
+                                    match connection_state.answers.borrow_mut().slots.get_mut(&id) {
+                                        Some(answer) => match answer.redirected_results.take() {
+                                            Some(res) => {
+                                                let tmp = question_ref
+                                                    .upgrade()
+                                                    .expect("dangling question ref?");
+                                                tmp.borrow_mut().fulfill(res);
+                                            }
+                                            _ => {
+                                                return Err(Error::failed("return.takeFromOtherQuestion referenced a call that \
+                                                     did not use sendResultsTo.yourself.".to_string()));
+                                            }
+                                        },
+                                        _ => {
+                                            return Err(Error::failed(
+                                            "return.takeFromOtherQuestion had invalid answer ID."
+                                                .to_string(),
+                                        ));
+                                        }
+                                    }
+                                }
+                                return_::AwaitFromThirdParty(_) => {
+                                    drop(questions);
+                                    Self::send_unimplemented(&connection_state, message.as_ref())?;
+                                }
+                            },
+                            None => {
+                                if let return_::TakeFromOtherQuestion(_) =
+                                    ret.which(&mut ::capnp::message::Budget::unbounded())?
+                                {
+                                    return Self::send_unimplemented(
+                                        &connection_state,
+                                        message.as_ref(),
+                                    );
+                                }
+                                // Looks like this question was canceled earlier, so `Finish`
+                                // was already sent, with `releaseResultCaps` set true so that
+                                // we don't have to release them here. We can go ahead and
+                                // delete it from the table.
+                                questions.erase(question_id);
+                            }
+                        }
+                    }
+                    None => {
+                        return Err(Error::failed(format!(
+                            "Invalid question ID in Return message: {question_id}"
+                        )));
+                    }
+                }
+            }
+            Ok(message::Finish(finish)) => Self::handle_finish(&connection_state, finish?)?,
+            Ok(message::Resolve(resolve)) => Self::handle_resolve(&connection_state, resolve?)?,
+            Ok(message::Release(release)) => {
+                let release = release?;
+                connection_state.release_export(release.get_id(), release.get_reference_count())?;
+            }
+            Ok(message::Disembargo(disembargo)) => {
+                Self::handle_disembargo(&connection_state, disembargo?)?
+            }
+            Ok(
+                message::Provide(_)
+                | message::Accept(_)
+                | message::ThirdPartyAnswer(_)
+                | message::Join(_)
+                | message::ObsoleteSave(_)
+                | message::ObsoleteDelete(_),
+            )
+            | Err(::capnp::NotInSchema(_)) => {
+                Self::send_unimplemented(&connection_state, message.as_ref())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn answer_has_sent_return(&self, id: AnswerId, result_exports: Vec<ExportId>) {
+        let answers_slots = &mut self.answers.borrow_mut().slots;
+        let hash_map::Entry::Occupied(mut entry) = answers_slots.entry(id) else {
+            unreachable!()
+        };
+        let a = entry.get_mut();
+        a.return_has_been_sent = true;
+        if a.received_finish.load(Ordering::Relaxed) {
+            entry.remove();
+        } else {
+            a.result_exports = result_exports;
+        }
+    }
+
+    fn release_export(&self, id: ExportId, refcount: u32) -> ::capnp::Result<()> {
+        let mut exports = self.exports.borrow_mut();
+        let Some(e) = exports.find(id) else {
+            return Err(Error::failed(
+                "Tried to release invalid export ID.".to_string(),
+            ));
+        };
+        if refcount > e.refcount {
+            return Err(Error::failed(
+                "Tried to drop export's refcount below zero.".to_string(),
+            ));
+        }
+        e.refcount -= refcount;
+        if e.refcount == 0 {
+            let client_ptr = e.client_hook.get_ptr();
+            if e.canonical {
+                self.exports_by_cap.borrow_mut().remove(&client_ptr);
+            }
+            exports.erase(id);
+        }
+        Ok(())
+    }
+
+    fn release_exports(&self, exports: &[ExportId]) -> ::capnp::Result<()> {
+        for &export_id in exports {
+            self.release_export(export_id, 1)?;
+        }
+        Ok(())
+    }
+
+    fn get_brand(&self) -> usize {
+        self as *const _ as usize
+    }
+
+    fn get_message_target(
+        &self,
+        target: message_target::Reader,
+    ) -> ::capnp::Result<Box<dyn ClientHook>> {
+        match target.which(&mut ::capnp::message::Budget::unbounded())? {
+            message_target::ImportedCap(export_id) => {
+                match self.exports.borrow().slots.get(export_id as usize) {
+                    Some(Some(exp)) => Ok(exp.client_hook.clone()),
+                    _ => Err(Error::failed(
+                        "Message target is not a current export ID.".to_string(),
+                    )),
+                }
+            }
+            message_target::PromisedAnswer(promised_answer) => {
+                let promised_answer = promised_answer?;
+                let question_id = promised_answer.get_question_id();
+
+                let pipeline = match self.answers.borrow().slots.get(&question_id) {
+                    None => Box::new(broken::Pipeline::new(Error::failed(
+                        "Pipeline call on a request that returned no capabilities or was already closed.".to_string(),
+                    ))) as Box<dyn PipelineHook>,
+                    Some(base) => {
+                        match base.pipeline {
+                            Some(ref pipeline) => pipeline.add_ref(),
+                            None => Box::new(broken::Pipeline::new(Error::failed(
+                                "Pipeline call on a request that returned not capabilities or was \
+                                 already closed."
+                                    .to_string(),
+                            ))) as Box<dyn PipelineHook>,
+                        }
+                    }
+                };
+                let ops = to_pipeline_ops(
+                    promised_answer.get_transform(&mut ::capnp::message::Budget::unbounded())?,
+                )?;
+                Ok(pipeline.get_pipelined_cap(&ops))
+            }
+        }
+    }
+
+    /// If calls to the given capability should pass over this connection, fill in `target`
+    /// appropriately for such a call and return None. Otherwise, return a `ClientHook` to which
+    /// the call should be forwarded; the caller should then delegate the call to that `ClientHook`.
+    ///
+    /// The main case where this ends up returning Some(_) is if `cap` is a promise that has
+    /// recently resolved. The application might have started building a request before the promise
+    /// resolved, and so the request may have been built on the assumption that it would be sent over
+    /// this network connection, but then the promise resolved to point somewhere else before the
+    /// request was sent. Now the request has to be redirected to the new target instead.
+    fn write_target(
+        &self,
+        cap: &dyn ClientHook,
+        target: message_target::Builder,
+    ) -> Option<Box<dyn ClientHook>> {
+        if cap.get_brand() == self.get_brand() {
+            match Client::from_ptr(cap.get_ptr(), self) {
+                Some(c) => c.write_target(target),
+                None => unreachable!(),
+            }
+        } else {
+            Some(cap.add_ref())
+        }
+    }
+
+    /// If the given client just wraps some other client -- even if it is only *temporarily*
+    /// wrapping that other client -- returns a reference to the other client, transitively.
+    /// Otherwise, returns a new reference to *this.
+    fn get_innermost_client(&self, mut client: Box<dyn ClientHook>) -> Box<dyn ClientHook> {
+        while let Some(inner) = client.get_resolved() {
+            client = inner;
+        }
+        if client.get_brand() == self.get_brand() {
+            match self.client_downcast_map.borrow().get(&client.get_ptr()) {
+                Some(c) => Box::new(c.upgrade().expect("dangling client?")),
+                None => unreachable!(),
+            }
+        } else {
+            client
+        }
+    }
+
+    /// Implements exporting of a promise.  The promise has been exported under the given ID, and is
+    /// to eventually resolve to the ClientHook produced by `promise`.  This method waits for that
+    /// resolve to happen and then sends the appropriate `Resolve` message to the peer.
+    #[allow(clippy::await_holding_refcell_ref)] // https://github.com/rust-lang/rust-clippy/issues/6353
+    fn resolve_exported_promise(
+        state: &Arc<Self>,
+        export_id: ExportId,
+        promise: Promise<Box<dyn ClientHook>, Error>,
+    ) -> Promise<(), Error> {
+        let weak_connection_state = Arc::downgrade(state);
+        state.eagerly_evaluate(Promise::from_future(async move {
+            let resolution_result = promise.await;
+            let connection_state = weak_connection_state
+                .upgrade()
+                .expect("dangling connection state?");
+
+            match resolution_result {
+                Ok(resolution) => {
+                    let resolution = connection_state.get_innermost_client(resolution.clone());
+
+                    let brand = resolution.get_brand();
+
+                    // Update the export table to point at this object instead. We know that our
+                    // entry in the export table is still live because when it is destroyed the
+                    // asynchronous resolution task (i.e. this code) is canceled.
+                    // The bookkeeping below and the recursive `await` must not overlap:
+                    // a `LockGuard` is `!Send`, and the resolver future has to be. So the
+                    // decision is made under the locks and acted on after they are
+                    // dropped.
+                    let next_promise = {
+                        let mut next_promise = None;
+                        let mut exports = connection_state.exports.borrow_mut();
+                        let Some(exp) = exports.find(export_id) else {
+                            return Err(Error::failed("export table entry not found".to_string()));
+                        };
+
+                        if exp.canonical {
+                            connection_state
+                                .exports_by_cap
+                                .borrow_mut()
+                                .remove(&exp.client_hook.get_ptr());
+                        }
+                        exp.client_hook = resolution.clone();
+
+                        // The export now points to `resolution`, but it is not necessarily the
+                        // canonical export for `resolution`. The export itself still represents
+                        // the promise that ended up resolving to `resolution`, but `resolution`
+                        // itself also needs to be exported under a separate export ID to
+                        // distinguish from the promise. (Unless it's also a promise, see the next
+                        // bit...)
+                        exp.canonical = false;
+
+                        if brand != connection_state.get_brand() {
+                            // We're resolving to a local capability. If we're resolving to a promise,
+                            // we might be able to reuse our export table entry and avoid sending a
+                            // message.
+                            if let Some(promise) = resolution.when_more_resolved() {
+                                // We're replacing a promise with another local promise. In this case,
+                                // we might actually be able to just reuse the existing export table
+                                // entry to represent the new promise -- unless it already has an entry.
+                                // Let's check.
+
+                                let mut exports_by_cap =
+                                    connection_state.exports_by_cap.borrow_mut();
+
+                                let replacement_export_id =
+                                    match exports_by_cap.entry(exp.client_hook.get_ptr()) {
+                                        hash_map::Entry::Occupied(occ) => *occ.get(),
+                                        hash_map::Entry::Vacant(vac) => {
+                                            // The replacement capability isn't previously exported,
+                                            // so assign it to the existing table entry.
+                                            vac.insert(export_id);
+                                            export_id
+                                        }
+                                    };
+                                if replacement_export_id == export_id {
+                                    // The new promise was not already in the table, therefore the existing
+                                    // export table entry has now been repurposed to represent it. There is
+                                    // no need to send a resolve message at all. We do, however, have to
+                                    // start resolving the next promise.
+                                    exp.canonical = true;
+                                    next_promise = Some(promise);
+                                }
+                            }
+                        }
+                        // Prevent a double borrow in write_descriptor() below.
+                        drop(exports);
+                        next_promise
+                    };
+
+                    if let Some(promise) = next_promise {
+                        return Self::resolve_exported_promise(
+                            &connection_state,
+                            export_id,
+                            promise,
+                        )
+                        .await;
+                    }
+
+                    // OK, we have to send a `Resolve` message.
+                    let mut message = connection_state.new_outgoing_message(15)?;
+                    {
+                        let root: message::Builder = message
+                            .get_body()?
+                            .get_as(&mut ::capnp::message::Budget::unbounded())?;
+                        let mut resolve = root.init_resolve();
+                        resolve.set_promise_id(export_id);
+                        let _export = Self::write_descriptor(
+                            &connection_state,
+                            resolution,
+                            resolve.init_cap(),
+                        )?;
+                    }
+                    let _ = message.send();
+                    Ok(())
+                }
+                Err(e) => {
+                    // send error resolution
+                    let mut message = connection_state.new_outgoing_message(15)?;
+                    {
+                        let root: message::Builder = message
+                            .get_body()?
+                            .get_as(&mut ::capnp::message::Budget::unbounded())?;
+                        let mut resolve = root.init_resolve();
+                        resolve.set_promise_id(export_id);
+                        from_error(&e, resolve.init_exception());
+                    }
+                    let _ = message.send();
+                    Ok(())
+                }
+            }
+        }))
+    }
+
+    fn write_descriptor(
+        state: &Arc<Self>,
+        mut inner: Box<dyn ClientHook>,
+        mut descriptor: cap_descriptor::Builder,
+    ) -> ::capnp::Result<Option<ExportId>> {
+        // Find the innermost wrapped capability.
+        while let Some(resolved) = inner.get_resolved() {
+            inner = resolved;
+        }
+        if inner.get_brand() == state.get_brand() {
+            if let Some(c) = Client::from_ptr(inner.get_ptr(), state) {
+                return c.write_descriptor(descriptor);
+            }
+            // The hook claims to belong to this connection but the downcast
+            // map has no live entry for it (e.g. a stale entry left by a
+            // since-dropped duplicate wrapper — see the reuse logic in
+            // `import()`). The hook itself still works for calls, so fall
+            // through and export it as if it were foreign: the receiver gets
+            // a functioning capability (at the cost of an extra round-trip)
+            // instead of the event loop panicking.
+        }
+        {
+            let ptr = inner.get_ptr();
+            // The capability hooks above may have disconnected us.
+            if let Err(e) = &*state.connection.borrow() {
+                return Err(e.clone());
+            }
+            let contains_key = state.exports_by_cap.borrow().contains_key(&ptr);
+            if contains_key {
+                // We've already seen and exported this capability before.  Just up the refcount.
+                let export_id = state.exports_by_cap.borrow()[&ptr];
+                descriptor.set_sender_hosted(export_id);
+                // Should never fail because exports_by_cap should match exports.
+                state.exports.borrow_mut().find(export_id).unwrap().refcount += 1;
+                Ok(Some(export_id))
+            } else {
+                // This is the first time we've seen this capability.
+
+                let mut exp = Export::new(inner.clone());
+                // add_ref() can also call back into the connection.
+                if let Err(e) = &*state.connection.borrow() {
+                    return Err(e.clone());
+                }
+                exp.canonical = true;
+                let export_id = state.exports.borrow_mut().push(exp);
+                state.exports_by_cap.borrow_mut().insert(ptr, export_id);
+                match inner.when_more_resolved() {
+                    Some(wrapped) => {
+                        // This is a promise.  Arrange for the `Resolve` message to be sent later.
+                        if let Some(exp) = state.exports.borrow_mut().find(export_id) {
+                            exp.resolve_op =
+                                Self::resolve_exported_promise(state, export_id, wrapped);
+                        }
+                        descriptor.set_sender_promise(export_id);
+                    }
+                    None => {
+                        descriptor.set_sender_hosted(export_id);
+                    }
+                }
+                Ok(Some(export_id))
+            }
+        }
+    }
+
+    fn write_descriptors(
+        state: &Arc<Self>,
+        cap_table: &[Option<Box<dyn ClientHook>>],
+        payload: payload::Builder,
+    ) -> capnp::Result<Vec<ExportId>> {
+        let mut cap_table_builder = payload.init_cap_table(cap_table.len() as u32);
+        let mut exports = Vec::new();
+        for (idx, value) in cap_table.iter().enumerate() {
+            match value {
+                Some(cap) => {
+                    if let Some(export_id) = Self::write_descriptor(
+                        state,
+                        cap.clone(),
+                        cap_table_builder.reborrow().get(idx as u32),
+                    )? {
+                        exports.push(export_id);
+                    }
+                }
+                None => {
+                    cap_table_builder.reborrow().get(idx as u32).set_none(());
+                }
+            }
+        }
+        // Releasing temporary capability hooks can disconnect us, including
+        // after the last descriptor was written. Do not admit a new question
+        // (or return exports that disconnect() has already released).
+        match &*state.connection.borrow() {
+            Ok(_) => Ok(exports),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
+    fn import(state: &Arc<Self>, import_id: ImportId, is_promise: bool) -> Box<dyn ClientHook> {
+        let import_client = {
+            match state.imports.borrow_mut().slots.entry(import_id) {
+                hash_map::Entry::Occupied(occ) => occ
+                    .get()
+                    .import_client
+                    .upgrade()
+                    .expect("dangling ref to import client?"),
+                hash_map::Entry::Vacant(v) => {
+                    let import_client = ImportClient::new(state, import_id);
+                    v.insert(Import::new(&import_client));
+                    import_client
+                }
+            }
+        };
+
+        // We just received a copy of this import ID, so the remote refcount has gone up.
+        import_client.borrow_mut().add_remote_ref();
+
+        let mut tmp = state.imports.borrow_mut();
+        let Some(import) = tmp.slots.get_mut(&import_id) else {
+            unreachable!()
+        };
+
+        if is_promise {
+            // We need to construct a PromiseClient around this import, if we haven't already.
+            match &import.app_client {
+                Some(c) => {
+                    // Use the existing one.
+                    Box::new(c.upgrade().expect("dangling client ref?"))
+                }
+                None => {
+                    // Create a promise for this import's resolution.
+
+                    let client: Box<Client<VatId>> = Box::new(import_client.into());
+                    let client: Box<dyn ClientHook> = client;
+
+                    // Here the C++ implementation does something like:
+                    // ```
+                    //   // Make sure the import is not destroyed while this promise exists.
+                    //   let promise = promise.attach(client.add_ref());
+                    // ```
+                    // However, as far as I can tell that is unnecessary, because the
+                    // PromiseClient holds `client` until it resolves, after which point
+                    // there is no reason to keep the import alive.
+
+                    let client = PromiseClient::new(state, client, Some(import_id));
+
+                    import.promise_client_to_resolve = Some(Arc::downgrade(&client));
+                    let client: Box<Client<VatId>> = Box::new(client.into());
+                    import.app_client = Some(client.downgrade());
+                    client
+                }
+            }
+        } else {
+            // Reuse the existing wrapper `Client` if one is still alive,
+            // mirroring the promise branch above. Unconditionally creating a
+            // new wrapper for an already-imported cap overwrites the
+            // `client_downcast_map` entry (keyed by the shared inner
+            // `ImportClient` pointer); when the newer wrapper is dropped
+            // while an older one is still held by the application, the map's
+            // weak reference dies and a later `write_descriptor` of the older
+            // wrapper hits `Client::from_ptr() == None`.
+            match import.app_client.as_ref().and_then(|c| c.upgrade()) {
+                Some(c) => Box::new(c),
+                None => {
+                    let client: Box<Client<VatId>> = Box::new(import_client.into());
+                    import.app_client = Some(client.downgrade());
+                    client
+                }
+            }
+        }
+    }
+
+    fn receive_cap(
+        state: &Arc<Self>,
+        descriptor: cap_descriptor::Reader,
+    ) -> ::capnp::Result<Option<Box<dyn ClientHook>>> {
+        match descriptor.which(&mut ::capnp::message::Budget::unbounded())? {
+            cap_descriptor::None(()) => Ok(None),
+            cap_descriptor::SenderHosted(sender_hosted) => {
+                Ok(Some(Self::import(state, sender_hosted, false)))
+            }
+            cap_descriptor::SenderPromise(sender_promise) => {
+                Ok(Some(Self::import(state, sender_promise, true)))
+            }
+            cap_descriptor::ReceiverHosted(receiver_hosted) => {
+                if let Some(exp) = state.exports.borrow_mut().find(receiver_hosted) {
+                    Ok(Some(exp.client_hook.add_ref()))
+                } else {
+                    Ok(Some(broken::new_cap(Error::failed(
+                        "invalid 'receiverHosted' export ID".to_string(),
+                    ))))
+                }
+            }
+            cap_descriptor::ReceiverAnswer(receiver_answer) => {
+                let promised_answer = receiver_answer?;
+                let question_id = promised_answer.get_question_id();
+                if let Some(answer) = state.answers.borrow().slots.get(&question_id) {
+                    if let Some(ref pipeline) = answer.pipeline {
+                        let ops = to_pipeline_ops(
+                            promised_answer
+                                .get_transform(&mut ::capnp::message::Budget::unbounded())?,
+                        )?;
+                        return Ok(Some(pipeline.get_pipelined_cap(&ops)));
+                    }
+                }
+                Ok(Some(broken::new_cap(Error::failed(
+                    "invalid 'receiver answer'".to_string(),
+                ))))
+            }
+            cap_descriptor::ThirdPartyHosted(_third_party_hosted) => Err(Error::unimplemented(
+                "ThirdPartyHosted caps are not supported.".to_string(),
+            )),
+        }
+    }
+
+    fn receive_caps(
+        state: &Arc<Self>,
+        cap_table: ::capnp::struct_list::Reader<cap_descriptor::Owned>,
+    ) -> ::capnp::Result<Vec<Option<Box<dyn ClientHook>>>> {
+        let mut result = Vec::new();
+        for idx in 0..cap_table.len() {
+            result.push(Self::receive_cap(state, cap_table.get(idx))?);
+        }
+        Ok(result)
+    }
+}
+
+enum DisconnectorState {
+    New,
+    Disconnecting(future::Shared<Promise<(), Error>>),
+    Disconnected,
+}
+
+/// A `Future` that can be run to disconnect an `RpcSystem`'s ConnectionState and wait for it to be closed.
+pub struct Disconnector<VatId>
+where
+    VatId: 'static,
+{
+    connection_state: Arc<Lock<Option<Arc<ConnectionState<VatId>>>>>,
+    state: DisconnectorState,
+}
+
+impl<VatId> Disconnector<VatId> {
+    pub(crate) fn new(connection_state: Arc<Lock<Option<Arc<ConnectionState<VatId>>>>>) -> Self {
+        Self {
+            connection_state,
+            state: DisconnectorState::New,
+        }
+    }
+    fn disconnect(&self) -> Option<future::Shared<Promise<(), Error>>> {
+        match *(self.connection_state.borrow()) {
+            Some(ref state) => {
+                state.disconnect(::capnp::Error::disconnected(
+                    "client requested disconnect".to_owned(),
+                ));
+                state.disconnect_promise.borrow().clone()
+            }
+            _ => None,
+        }
+    }
+}
+
+impl<VatId> Future for Disconnector<VatId>
+where
+    VatId: 'static,
+{
+    type Output = Result<(), capnp::Error>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
+        let this = &mut *self;
+        loop {
+            match this.state {
+                DisconnectorState::New => {
+                    this.state = match this.disconnect() {
+                        Some(shutdown_promise) => {
+                            DisconnectorState::Disconnecting(shutdown_promise)
+                        }
+                        None => DisconnectorState::Disconnected,
+                    };
+                }
+                DisconnectorState::Disconnecting(ref mut shutdown_promise) => {
+                    let result = futures::ready!(Pin::new(shutdown_promise).poll(cx));
+                    this.state = DisconnectorState::Disconnected;
+                    return Poll::Ready(result);
+                }
+                DisconnectorState::Disconnected => return Poll::Ready(Ok(())),
+            }
+        }
+    }
+}
+
+struct ResponseState<VatId>
+where
+    VatId: 'static,
+{
+    _connection_state: Arc<ConnectionState<VatId>>,
+    message: Box<dyn crate::IncomingMessage>,
+    cap_table: Vec<Option<Box<dyn ClientHook>>>,
+    _question_ref: Arc<Lock<QuestionRef<VatId>>>,
+}
+
+enum ResponseVariant<VatId>
+where
+    VatId: 'static,
+{
+    Rpc(ResponseState<VatId>),
+    LocallyRedirected(Box<dyn ResultsDoneHook>),
+}
+
+struct Response<VatId>
+where
+    VatId: 'static,
+{
+    variant: Arc<ResponseVariant<VatId>>,
+}
+
+impl<VatId> Response<VatId> {
+    fn new(
+        connection_state: Arc<ConnectionState<VatId>>,
+        question_ref: Arc<Lock<QuestionRef<VatId>>>,
+        message: Box<dyn crate::IncomingMessage>,
+        cap_table_array: Vec<Option<Box<dyn ClientHook>>>,
+    ) -> Self {
+        Self {
+            variant: Arc::new(ResponseVariant::Rpc(ResponseState {
+                _connection_state: connection_state,
+                message,
+                cap_table: cap_table_array,
+                _question_ref: question_ref,
+            })),
+        }
+    }
+    fn redirected(results_done: Box<dyn ResultsDoneHook>) -> Self {
+        Self {
+            variant: Arc::new(ResponseVariant::LocallyRedirected(results_done)),
+        }
+    }
+}
+
+impl<VatId> Clone for Response<VatId> {
+    fn clone(&self) -> Self {
+        Self {
+            variant: self.variant.clone(),
+        }
+    }
+}
+
+impl<VatId> ResponseHook for Response<VatId> {
+    fn get(&self) -> ::capnp::Result<any_pointer::Reader<'_>> {
+        match *self.variant {
+            ResponseVariant::Rpc(ref state) => {
+                match state
+                    .message
+                    .get_body()?
+                    .get_as::<message::Reader>(&mut ::capnp::message::Budget::unbounded())?
+                    .which(&mut ::capnp::message::Budget::unbounded())?
+                {
+                    message::Return(Ok(ret)) => {
+                        match ret.which(&mut ::capnp::message::Budget::unbounded())? {
+                            return_::Results(Ok(mut payload)) => {
+                                use ::capnp::traits::Imbue;
+                                payload.imbue(&state.cap_table);
+                                Ok(payload.get_content())
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            ResponseVariant::LocallyRedirected(ref results_done) => results_done.get(),
+        }
+    }
+}
+
+struct Request<VatId>
+where
+    VatId: 'static,
+{
+    connection_state: Arc<ConnectionState<VatId>>,
+    target: Client<VatId>,
+    message: Box<dyn crate::OutgoingMessage>,
+    cap_table: Vec<Option<Box<dyn ClientHook>>>,
+}
+
+fn get_call(message: &mut Box<dyn crate::OutgoingMessage>) -> ::capnp::Result<call::Builder<'_>> {
+    let message_root: message::Builder = message
+        .get_body()?
+        .get_as(&mut ::capnp::message::Budget::unbounded())?;
+    match message_root.which(&mut ::capnp::message::Budget::unbounded())? {
+        message::Call(call) => call,
+        _ => {
+            unimplemented!()
+        }
+    }
+}
+
+/// First segment size for a call that has no size hint.
+const DEFAULT_CALL_FIRST_SEGMENT_WORDS: u32 = 1024;
+
+/// Upper bound on a size hint, so that a bad hint cannot allocate a huge segment.
+pub(crate) const MAX_SIZE_HINT_WORDS: u64 = 1 << 20;
+
+/// Words for one cap table entry: a CapDescriptor, with room for a PromisedAnswer.
+const CAP_DESCRIPTOR_WORDS: u32 =
+    cap_descriptor::Builder::STRUCT_SIZE.total() + promised_answer::Builder::STRUCT_SIZE.total();
+
+/// Words for the Message and Call around the params: the root pointer, the payload, and a
+/// target with room for a promised answer and 16 words of pipeline ops.
+const CALL_ENVELOPE_WORDS: u32 = 1
+    + message::Builder::STRUCT_SIZE.total()
+    + call::Builder::STRUCT_SIZE.total()
+    + payload::Builder::STRUCT_SIZE.total()
+    + message_target::Builder::STRUCT_SIZE.total()
+    + promised_answer::Builder::STRUCT_SIZE.total()
+    + 16;
+
+/// Sizes the first segment of a call message so that params matching `size_hint` fit in it,
+/// as the C++ implementation does in `firstSegmentSize()`.
+fn call_first_segment_words(size_hint: Option<::capnp::MessageSize>) -> u32 {
+    size_hint.map_or(DEFAULT_CALL_FIRST_SEGMENT_WORDS, |size| {
+        payload_content_words(size) + CALL_ENVELOPE_WORDS
+    })
+}
+
+/// Words for the hinted params plus the cap table describing their capabilities.
+fn payload_content_words(size: ::capnp::MessageSize) -> u32 {
+    let cap_count = u64::from(size.cap_count);
+    let list_tag_words = u64::from(cap_count > 0);
+    let words = size
+        .word_count
+        .saturating_add(cap_count * u64::from(CAP_DESCRIPTOR_WORDS) + list_tag_words)
+        .min(MAX_SIZE_HINT_WORDS);
+    // The cap above keeps this in range.
+    words as u32
+}
+
+/// The size of the params of a request that is being redirected, to hint the replacement.
+fn params_size(call_builder: call::Builder<'_>) -> Option<::capnp::MessageSize> {
+    call_builder
+        .get_params(&mut ::capnp::message::Budget::unbounded())
+        .and_then(|params| {
+            params
+                .get_content()
+                .target_size(&mut ::capnp::message::Budget::unbounded())
+        })
+        .ok()
+}
+
+impl<VatId> Request<VatId>
+where
+    VatId: 'static,
+{
+    fn new(
+        connection_state: Arc<ConnectionState<VatId>>,
+        size_hint: Option<::capnp::MessageSize>,
+        target: Client<VatId>,
+    ) -> ::capnp::Result<Self> {
+        let message = connection_state.new_outgoing_message(call_first_segment_words(size_hint))?;
+        Ok(Self {
+            connection_state,
+            target,
+            message,
+            cap_table: Vec::new(),
+        })
+    }
+
+    fn init_call(&mut self) -> call::Builder<'_> {
+        let message_root: message::Builder = self
+            .message
+            .get_body()
+            .unwrap()
+            .get_as(&mut ::capnp::message::Budget::unbounded())
+            .unwrap();
+        message_root.init_call()
+    }
+
+    fn send_internal(
+        connection_state: &Arc<ConnectionState<VatId>>,
+        mut message: Box<dyn crate::OutgoingMessage>,
+        cap_table: &[Option<Box<dyn ClientHook>>],
+        is_tail_call: bool,
+    ) -> capnp::Result<(
+        Arc<Lock<QuestionRef<VatId>>>,
+        Promise<Response<VatId>, Error>,
+    )> {
+        // Build the cap table.
+        let exports = ConnectionState::write_descriptors(
+            connection_state,
+            cap_table,
+            get_call(&mut message)
+                .unwrap()
+                .get_params(&mut ::capnp::message::Budget::unbounded())
+                .unwrap(),
+        )?;
+
+        // Init the question table.  Do this after writing descriptors to avoid interference.
+        let mut question = Question::<VatId>::new();
+        question.is_awaiting_return = true;
+        question.param_exports = exports;
+        question.is_tail_call = is_tail_call;
+
+        let question_id = connection_state.questions.borrow_mut().push(question);
+        {
+            let mut call_builder: call::Builder = get_call(&mut message).unwrap();
+            // Finish and send.
+            call_builder.reborrow().set_question_id(question_id);
+            if is_tail_call {
+                call_builder.get_send_results_to().set_yourself(());
+            }
+        }
+        let _ = message.send();
+        // Make the result promise.
+        let (fulfiller, promise) = oneshot::channel::<Promise<Response<VatId>, Error>>();
+        let promise = promise.map_err(crate::canceled_to_error).and_then(|x| x);
+        let question_ref = Arc::new(Lock::new(QuestionRef::new(
+            connection_state.clone(),
+            question_id,
+            fulfiller,
+        )));
+
+        match connection_state.questions.borrow_mut().slots[question_id as usize] {
+            Some(ref mut q) => {
+                q.self_ref = Some(Arc::downgrade(&question_ref));
+            }
+            None => unreachable!(),
+        }
+
+        let promise = promise.attach(question_ref.clone());
+        let promise2 = Promise::from_future(promise);
+
+        Ok((question_ref, promise2))
+    }
+
+    fn send_streaming_internal(
+        connection_state: &Arc<ConnectionState<VatId>>,
+        mut message: Box<dyn crate::OutgoingMessage>,
+        cap_table: &[Option<Box<dyn ClientHook>>],
+        flow: Arc<Lock<Option<Box<dyn crate::FlowController>>>>,
+    ) -> Promise<(), Error> {
+        // Build the cap table.
+        let exports = pry!(ConnectionState::write_descriptors(
+            connection_state,
+            cap_table,
+            get_call(&mut message)
+                .unwrap()
+                .get_params(&mut ::capnp::message::Budget::unbounded(),)
+                .unwrap(),
+        ));
+
+        // Init the question table.  Do this after writing descriptors to avoid interference.
+        let mut question = Question::<VatId>::new();
+        question.is_awaiting_return = true;
+        question.param_exports = exports;
+        question.is_tail_call = false;
+
+        let question_id = connection_state.questions.borrow_mut().push(question);
+        {
+            let mut call_builder: call::Builder = get_call(&mut message).unwrap();
+            call_builder.reborrow().set_question_id(question_id);
+        }
+
+        // Make the result promise.
+        let (fulfiller, promise) = oneshot::channel::<Promise<Response<VatId>, Error>>();
+        let promise = promise.map_err(crate::canceled_to_error).and_then(|x| x);
+        let question_ref = Arc::new(Lock::new(QuestionRef::new(
+            connection_state.clone(),
+            question_id,
+            fulfiller,
+        )));
+
+        match connection_state.questions.borrow_mut().slots[question_id as usize] {
+            Some(ref mut q) => {
+                q.self_ref = Some(Arc::downgrade(&question_ref));
+            }
+            None => unreachable!(),
+        }
+        let promise = promise.attach(question_ref.clone());
+
+        let mut flow = flow.borrow_mut();
+        if flow.is_none() {
+            match connection_state.connection.borrow_mut().as_mut() {
+                Err(_) => return Promise::err(Error::failed("no connection".into())),
+                Ok(connection) => {
+                    let (s, p) = connection.new_stream();
+                    connection_state.add_task(p);
+                    *flow = Some(s);
+                }
+            };
+        }
+        let Some(ref mut flow) = *flow else {
+            unreachable!()
+        };
+        flow.send(
+            message,
+            Promise::from_future(async move {
+                let _ = promise.await?;
+                Ok(())
+            }),
+        )
+    }
+}
+
+impl<VatId> RequestHook for Request<VatId> {
+    fn get(&mut self) -> any_pointer::Builder<'_> {
+        use ::capnp::traits::ImbueMut;
+        let mut builder = get_call(&mut self.message)
+            .unwrap()
+            .get_params(&mut ::capnp::message::Budget::unbounded())
+            .unwrap()
+            .get_content();
+        builder.imbue_mut(&mut self.cap_table);
+        builder
+    }
+    fn get_brand<'a>(&self) -> usize {
+        self.connection_state.get_brand()
+    }
+    fn send(self: Box<Self>) -> ::capnp::capability::RemotePromise<any_pointer::Owned> {
+        let tmp = *self;
+        let Self {
+            connection_state,
+            target,
+            mut message,
+            cap_table,
+        } = tmp;
+        if let Err(e) = &*connection_state.connection.borrow() {
+            // Connection is broken.
+            return ::capnp::capability::RemotePromise {
+                promise: Promise::err(e.clone()),
+                pipeline: any_pointer::Pipeline::new(Box::new(broken::Pipeline::new(e.clone()))),
+            };
+        }
+        let write_target_result = {
+            let call_builder: call::Builder = get_call(&mut message).unwrap();
+            target.write_target(
+                call_builder
+                    .get_target(&mut ::capnp::message::Budget::unbounded())
+                    .unwrap(),
+            )
+        };
+        if let Some(redirect) = write_target_result {
+            // Whoops, this capability has been redirected while we were building the request!
+            // We'll have to make a new request and do a copy.  Ick.
+            let mut call_builder: call::Builder = get_call(&mut message).unwrap();
+            let mut replacement = redirect.new_call(
+                call_builder.reborrow().get_interface_id(),
+                call_builder.reborrow().get_method_id(),
+                params_size(call_builder.reborrow()),
+            );
+
+            replacement
+                .set(
+                    &mut ::capnp::message::Budget::unbounded(),
+                    call_builder
+                        .get_params(&mut ::capnp::message::Budget::unbounded())
+                        .unwrap()
+                        .get_content()
+                        .into_reader(),
+                )
+                .unwrap();
+            return replacement.send();
+        }
+        let (question_ref, promise) =
+            match Self::send_internal(&connection_state, message, &cap_table, false) {
+                Ok(result) => result,
+                Err(e) => {
+                    return ::capnp::capability::RemotePromise {
+                        promise: Promise::err(e.clone()),
+                        pipeline: any_pointer::Pipeline::new(Box::new(broken::Pipeline::new(e))),
+                    };
+                }
+            };
+        let forked_promise1 = promise.shared();
+        let forked_promise2 = forked_promise1.clone();
+
+        // The pipeline must get notified of resolution before the app does to maintain ordering.
+        let pipeline = Pipeline::new(
+            &connection_state,
+            question_ref,
+            Some(Promise::from_future(forked_promise1)),
+        );
+
+        let resolved = pipeline.when_resolved();
+
+        let forked_promise2 = resolved.map(|_| Ok(())).and_then(|()| forked_promise2);
+
+        let app_promise = Promise::from_future(
+            forked_promise2
+                .map_ok(|response| ::capnp::capability::Response::new(Box::new(response))),
+        );
+
+        ::capnp::capability::RemotePromise {
+            promise: app_promise,
+            pipeline: any_pointer::Pipeline::new(Box::new(pipeline)),
+        }
+    }
+    fn send_streaming(self: Box<Self>) -> Promise<(), Error> {
+        let tmp = *self;
+        let Self {
+            connection_state,
+            target,
+            mut message,
+            cap_table,
+        } = tmp;
+        if let Err(e) = &*connection_state.connection.borrow() {
+            // Connection is broken.
+            return Promise::err(e.clone());
+        }
+        let write_target_result = {
+            let call_builder: call::Builder = get_call(&mut message).unwrap();
+            target.write_target(
+                call_builder
+                    .get_target(&mut ::capnp::message::Budget::unbounded())
+                    .unwrap(),
+            )
+        };
+        if let Some(redirect) = write_target_result {
+            // Whoops, this capability has been redirected while we were building the request!
+            // We'll have to make a new request and do a copy.  Ick.
+            let mut call_builder: call::Builder = get_call(&mut message).unwrap();
+            let mut replacement = redirect.new_call(
+                call_builder.reborrow().get_interface_id(),
+                call_builder.reborrow().get_method_id(),
+                params_size(call_builder.reborrow()),
+            );
+
+            replacement
+                .set(
+                    &mut ::capnp::message::Budget::unbounded(),
+                    call_builder
+                        .get_params(&mut ::capnp::message::Budget::unbounded())
+                        .unwrap()
+                        .get_content()
+                        .into_reader(),
+                )
+                .unwrap();
+            return replacement.hook.send_streaming();
+        }
+        Self::send_streaming_internal(
+            &connection_state,
+            message,
+            &cap_table,
+            target.flow_controller,
+        )
+    }
+    fn tail_send(self: Box<Self>) -> Option<(u32, Promise<(), Error>, Box<dyn PipelineHook>)> {
+        let tmp = *self;
+        let Self {
+            connection_state,
+            target,
+            mut message,
+            cap_table,
+        } = tmp;
+
+        if connection_state.connection.borrow().is_err() {
+            // Disconnected; fall back to a regular send() which will fail appropriately.
+            return None;
+        }
+
+        let write_target_result = {
+            let call_builder: crate::rpc_capnp::call::Builder = get_call(&mut message).unwrap();
+            target.write_target(
+                call_builder
+                    .get_target(&mut ::capnp::message::Budget::unbounded())
+                    .unwrap(),
+            )
+        };
+
+        let (question_ref, promise) = match write_target_result {
+            Some(_redirect) => {
+                return None;
+            }
+            None => Self::send_internal(&connection_state, message, &cap_table, true).ok()?,
+        };
+
+        let promise = promise.map_ok(|_response| {
+            // Response should be null if `Return` handling code is correct.
+
+            unimplemented!()
+        });
+
+        let question_id = question_ref.borrow().id;
+        let pipeline = Pipeline::never_done(connection_state, question_ref);
+
+        Some((
+            question_id,
+            Promise::from_future(promise),
+            Box::new(pipeline),
+        ))
+    }
+}
+
+enum PipelineVariant<VatId>
+where
+    VatId: 'static,
+{
+    Waiting(Arc<Lock<QuestionRef<VatId>>>),
+    Resolved(Response<VatId>),
+    Broken(Error),
+}
+
+struct PipelineState<VatId>
+where
+    VatId: 'static,
+{
+    variant: PipelineVariant<VatId>,
+    redirect_later: Option<Lock<futures::future::Shared<Promise<Response<VatId>, Error>>>>,
+    connection_state: Arc<ConnectionState<VatId>>,
+
+    #[allow(dead_code)]
+    resolve_self_promise: Promise<(), Error>,
+
+    promise_clients_to_resolve: Lock<
+        crate::sender_queue::SenderQueue<(Weak<Lock<PromiseClient<VatId>>>, Vec<PipelineOp>), ()>,
+    >,
+    resolution_waiters: crate::sender_queue::SenderQueue<(), ()>,
+}
+
+impl<VatId> PipelineState<VatId>
+where
+    VatId: 'static,
+{
+    fn resolve(state: &Arc<Lock<Self>>, response: Result<Response<VatId>, Error>) {
+        let to_resolve = {
+            let tmp = state.borrow();
+            tmp.promise_clients_to_resolve.borrow_mut().drain()
+        };
+        for ((c, ops), _) in to_resolve {
+            let resolved = match response.clone() {
+                Ok(v) => match v.get() {
+                    Ok(x) => x.get_pipelined_cap(&mut ::capnp::message::Budget::unbounded(), &ops),
+                    Err(e) => Err(e),
+                },
+                Err(e) => Err(e),
+            };
+            if let Some(c) = c.upgrade() {
+                c.borrow_mut().resolve(resolved);
+            }
+        }
+
+        let new_variant = match response {
+            Ok(r) => PipelineVariant::Resolved(r),
+            Err(e) => PipelineVariant::Broken(e),
+        };
+        let _old_variant = mem::replace(&mut state.borrow_mut().variant, new_variant);
+
+        let waiters = state.borrow_mut().resolution_waiters.drain();
+        for (_, waiter) in waiters {
+            let _ = waiter.send(());
+        }
+    }
+}
+
+struct Pipeline<VatId>
+where
+    VatId: 'static,
+{
+    state: Arc<Lock<PipelineState<VatId>>>,
+}
+
+impl<VatId> Pipeline<VatId> {
+    fn new(
+        connection_state: &Arc<ConnectionState<VatId>>,
+        question_ref: Arc<Lock<QuestionRef<VatId>>>,
+        redirect_later: Option<Promise<Response<VatId>, ::capnp::Error>>,
+    ) -> Self {
+        let state = Arc::new(Lock::new(PipelineState {
+            variant: PipelineVariant::Waiting(question_ref),
+            connection_state: connection_state.clone(),
+            redirect_later: None,
+            resolve_self_promise: Promise::from_future(future::pending()),
+            promise_clients_to_resolve: Lock::new(crate::sender_queue::SenderQueue::new()),
+            resolution_waiters: crate::sender_queue::SenderQueue::new(),
+        }));
+        if let Some(redirect_later_promise) = redirect_later {
+            let fork = redirect_later_promise.shared();
+            let this = Arc::downgrade(&state);
+            let resolve_self_promise =
+                connection_state.eagerly_evaluate(fork.clone().then(move |response| {
+                    let Some(state) = this.upgrade() else {
+                        return Promise::err(Error::failed("dangling reference to this".into()));
+                    };
+                    PipelineState::resolve(&state, response);
+                    Promise::ok(())
+                }));
+
+            state.borrow_mut().resolve_self_promise = resolve_self_promise;
+            state.borrow_mut().redirect_later = Some(Lock::new(fork));
+        }
+        Self { state }
+    }
+
+    fn when_resolved(&self) -> Promise<(), Error> {
+        self.state.borrow_mut().resolution_waiters.push(())
+    }
+
+    fn never_done(
+        connection_state: Arc<ConnectionState<VatId>>,
+        question_ref: Arc<Lock<QuestionRef<VatId>>>,
+    ) -> Self {
+        let state = Arc::new(Lock::new(PipelineState {
+            variant: PipelineVariant::Waiting(question_ref),
+            connection_state,
+            redirect_later: None,
+            resolve_self_promise: Promise::from_future(future::pending()),
+            promise_clients_to_resolve: Lock::new(crate::sender_queue::SenderQueue::new()),
+            resolution_waiters: crate::sender_queue::SenderQueue::new(),
+        }));
+
+        Self { state }
+    }
+}
+
+impl<VatId> PipelineHook for Pipeline<VatId> {
+    fn add_ref(&self) -> Box<dyn PipelineHook> {
+        Box::new(Self {
+            state: self.state.clone(),
+        })
+    }
+    fn get_pipelined_cap(&self, ops: &[PipelineOp]) -> Box<dyn ClientHook> {
+        self.get_pipelined_cap_move(ops.into())
+    }
+    fn get_pipelined_cap_move(&self, ops: Vec<PipelineOp>) -> Box<dyn ClientHook> {
+        match *self.state.borrow() {
+            PipelineState {
+                variant: PipelineVariant::Waiting(ref question_ref),
+                ref connection_state,
+                ref redirect_later,
+                ref promise_clients_to_resolve,
+                ..
+            } => {
+                // Wrap a PipelineClient in a PromiseClient.
+                let pipeline_client =
+                    PipelineClient::new(connection_state, question_ref.clone(), ops.clone());
+
+                match redirect_later {
+                    Some(_r) => {
+                        let client: Client<VatId> = pipeline_client.into();
+                        let promise_client =
+                            PromiseClient::new(connection_state, Box::new(client), None);
+                        promise_clients_to_resolve
+                            .borrow_mut()
+                            .push_detach((Arc::downgrade(&promise_client), ops));
+                        let result: Client<VatId> = promise_client.into();
+                        Box::new(result)
+                    }
+                    None => {
+                        // Oh, this pipeline will never get redirected, so just return the PipelineClient.
+                        let client: Client<VatId> = pipeline_client.into();
+                        Box::new(client)
+                    }
+                }
+            }
+            PipelineState {
+                variant: PipelineVariant::Resolved(ref response),
+                ..
+            } => response
+                .get()
+                .unwrap()
+                .get_pipelined_cap(&mut ::capnp::message::Budget::unbounded(), &ops[..])
+                .unwrap(),
+            PipelineState {
+                variant: PipelineVariant::Broken(ref e),
+                ..
+            } => broken::new_cap(e.clone()),
+        }
+    }
+}
+
+pub(crate) struct Params {
+    request: Box<dyn crate::IncomingMessage>,
+    cap_table: Vec<Option<Box<dyn ClientHook>>>,
+}
+
+impl Params {
+    fn new(
+        request: Box<dyn crate::IncomingMessage>,
+        cap_table: Vec<Option<Box<dyn ClientHook>>>,
+    ) -> Self {
+        Self { request, cap_table }
+    }
+}
+
+impl ParamsHook for Params {
+    fn get(&self) -> ::capnp::Result<any_pointer::Reader<'_>> {
+        let root: message::Reader = self
+            .request
+            .get_body()?
+            .get_as(&mut ::capnp::message::Budget::unbounded())?;
+        let message::Call(call) = root.which(&mut ::capnp::message::Budget::unbounded())? else {
+            unreachable!()
+        };
+        use ::capnp::traits::Imbue;
+        let mut content = call?
+            .get_params(&mut ::capnp::message::Budget::unbounded())?
+            .get_content();
+        content.imbue(&self.cap_table);
+        Ok(content)
+    }
+}
+
+enum ResultsVariant {
+    Rpc(
+        Box<dyn crate::OutgoingMessage>,
+        Vec<Option<Box<dyn ClientHook>>>,
+    ),
+    LocallyRedirected(
+        ::capnp::message::Builder<::capnp::message::HeapAllocator>,
+        Vec<Option<Box<dyn ClientHook>>>,
+    ),
+}
+
+struct ResultsInner<VatId>
+where
+    VatId: 'static,
+{
+    connection_state: Arc<ConnectionState<VatId>>,
+    variant: Option<ResultsVariant>,
+    redirect_results: bool,
+    answer_id: AnswerId,
+    finish_received: Arc<AtomicBool>,
+    pipeline_sender: Option<queued::PipelineInnerSender>,
+}
+
+impl<VatId> ResultsInner<VatId>
+where
+    VatId: 'static,
+{
+    fn ensure_initialized(&mut self) {
+        let answer_id = self.answer_id;
+        if self.variant.is_none() {
+            match (
+                self.redirect_results,
+                self.connection_state.connection.borrow_mut().as_mut(),
+            ) {
+                (false, Ok(c)) => {
+                    let mut message = c.new_outgoing_message(100); // size hint?
+
+                    {
+                        let root: message::Builder = message.get_body().unwrap().init_as();
+                        let mut ret = root.init_return();
+                        ret.set_answer_id(answer_id);
+                        ret.set_release_param_caps(false);
+                    }
+                    self.variant = Some(ResultsVariant::Rpc(message, Vec::new()));
+                }
+                _ => {
+                    self.variant = Some(ResultsVariant::LocallyRedirected(
+                        ::capnp::message::Builder::new_default(),
+                        Vec::new(),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+// This takes the place of both RpcCallContext and RpcServerResponse in capnproto-c++.
+pub(crate) struct Results<VatId>
+where
+    VatId: 'static,
+{
+    inner: Option<ResultsInner<VatId>>,
+    results_done_fulfiller: Option<oneshot::Sender<ResultsInner<VatId>>>,
+}
+
+impl<VatId> Results<VatId>
+where
+    VatId: 'static,
+{
+    fn new(
+        connection_state: &Arc<ConnectionState<VatId>>,
+        answer_id: AnswerId,
+        redirect_results: bool,
+        fulfiller: oneshot::Sender<ResultsInner<VatId>>,
+        finish_received: Arc<AtomicBool>,
+        pipeline_sender: Option<queued::PipelineInnerSender>,
+    ) -> Self {
+        Self {
+            inner: Some(ResultsInner {
+                variant: None,
+                connection_state: connection_state.clone(),
+                redirect_results,
+                answer_id,
+                finish_received,
+                pipeline_sender,
+            }),
+            results_done_fulfiller: Some(fulfiller),
+        }
+    }
+}
+
+impl<VatId> Drop for Results<VatId> {
+    fn drop(&mut self) {
+        match (self.inner.take(), self.results_done_fulfiller.take()) {
+            (Some(inner), Some(fulfiller)) => {
+                let _ = fulfiller.send(inner);
+            }
+            (None, None) => (),
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl<VatId> ResultsHook for Results<VatId> {
+    fn get(&mut self) -> ::capnp::Result<any_pointer::Builder<'_>> {
+        use ::capnp::traits::ImbueMut;
+        let Some(ref mut inner) = self.inner else {
+            unreachable!();
+        };
+        inner.ensure_initialized();
+        match inner.variant {
+            None => unreachable!(),
+            Some(ResultsVariant::Rpc(ref mut message, ref mut cap_table)) => {
+                let root: message::Builder = message
+                    .get_body()?
+                    .get_as(&mut ::capnp::message::Budget::unbounded())?;
+                let message::Return(ret) = root.which(&mut ::capnp::message::Budget::unbounded())?
+                else {
+                    unreachable!();
+                };
+                let return_::Results(payload) =
+                    ret?.which(&mut ::capnp::message::Budget::unbounded())?
+                else {
+                    unreachable!()
+                };
+                let mut content = payload?.get_content();
+                content.imbue_mut(cap_table);
+                Ok(content)
+            }
+            Some(ResultsVariant::LocallyRedirected(ref mut message, ref mut cap_table)) => {
+                let mut result: any_pointer::Builder = message.get_root()?;
+                result.imbue_mut(cap_table);
+                Ok(result)
+            }
+        }
+    }
+
+    fn set_pipeline(&mut self) -> ::capnp::Result<()> {
+        use ::capnp::traits::ImbueMut;
+        let root = self.get()?;
+        let size = root.target_size(&mut ::capnp::message::Budget::unbounded())?;
+        let mut message2 = capnp::message::Builder::new(
+            capnp::message::HeapAllocator::new().first_segment_words(size.word_count as u32 + 1),
+        );
+        let mut root2: capnp::any_pointer::Builder = message2.init_root();
+        let mut cap_table2 = vec![];
+        root2.imbue_mut(&mut cap_table2);
+        root2.set_as(
+            &mut ::capnp::message::Budget::unbounded(),
+            root.into_reader(),
+        )?;
+        let hook =
+            Box::new(local::ResultsDone::new(message2, cap_table2)) as Box<dyn ResultsDoneHook>;
+        let Some(ref mut inner) = self.inner else {
+            unreachable!();
+        };
+        let Some(sender) = inner.pipeline_sender.take() else {
+            return Err(Error::failed("set_pipeline() called twice".into()));
+        };
+        sender.complete(Box::new(local::Pipeline::new(hook)));
+        Ok(())
+    }
+
+    fn tail_call(self: Box<Self>, _request: Box<dyn RequestHook>) -> Promise<(), Error> {
+        unimplemented!()
+    }
+
+    fn direct_tail_call(
+        mut self: Box<Self>,
+        request: Box<dyn RequestHook>,
+    ) -> (Promise<(), Error>, Box<dyn PipelineHook>) {
+        match (self.inner.take(), self.results_done_fulfiller.take()) {
+            (Some(inner), Some(fulfiller)) => {
+                let state = inner.connection_state.clone();
+                if request.get_brand() == state.get_brand() && !inner.redirect_results {
+                    // The tail call is headed towards the peer that called us in the first place, so we can
+                    // optimize out the return trip.
+                    if let Some((question_id, promise, pipeline)) = request.tail_send() {
+                        let mut message = state.new_outgoing_message(100).expect("no connection?"); // size hint?
+
+                        {
+                            let root: message::Builder = message.get_body().unwrap().init_as();
+                            let mut ret = root.init_return();
+                            ret.set_answer_id(inner.answer_id);
+                            ret.set_release_param_caps(false);
+                            ret.set_take_from_other_question(question_id);
+                        }
+                        let _ = message.send();
+
+                        // TODO cleanupanswertable
+
+                        let _ = fulfiller.send(inner); // ??
+                        return (promise, pipeline);
+                    }
+                    unimplemented!()
+                } else {
+                    unimplemented!()
+                }
+            }
+            _ => {
+                unreachable!();
+            }
+        }
+    }
+
+    fn allow_cancellation(&self) {
+        unimplemented!()
+    }
+}
+
+enum ResultsDoneVariant {
+    Rpc(
+        Arc<::capnp::message::Builder<::capnp::message::HeapAllocator>>,
+        Vec<Option<Box<dyn ClientHook>>>,
+    ),
+    LocallyRedirected(
+        ::capnp::message::Builder<::capnp::message::HeapAllocator>,
+        Vec<Option<Box<dyn ClientHook>>>,
+    ),
+}
+
+struct ResultsDone {
+    inner: Arc<ResultsDoneVariant>,
+}
+
+impl ResultsDone {
+    fn from_results_inner<VatId>(
+        results_inner: Result<ResultsInner<VatId>, Error>,
+        call_status: Result<(), Error>,
+        pipeline_sender: queued::PipelineInnerSender,
+    ) -> Result<Box<dyn ResultsDoneHook>, Error>
+    where
+        VatId: 'static,
+    {
+        match results_inner {
+            Err(e) => {
+                pipeline_sender.complete(Box::new(crate::broken::Pipeline::new(e.clone())));
+                Err(e)
+            }
+            Ok(mut results_inner) => {
+                results_inner.ensure_initialized();
+                let ResultsInner {
+                    connection_state,
+                    variant,
+                    answer_id,
+                    finish_received,
+                    ..
+                } = results_inner;
+                match variant {
+                    None => unreachable!(),
+                    Some(ResultsVariant::Rpc(mut message, cap_table)) => {
+                        match (finish_received.load(Ordering::Relaxed), call_status) {
+                            (true, _) => {
+                                let hook = Box::new(Self::rpc(Arc::new(message.take()), cap_table))
+                                    as Box<dyn ResultsDoneHook>;
+                                pipeline_sender
+                                    .complete(Box::new(local::Pipeline::new(hook.clone())));
+
+                                // Send a Canceled return.
+                                if let Ok(connection) =
+                                    connection_state.connection.borrow_mut().as_mut()
+                                {
+                                    let mut message = connection.new_outgoing_message(10);
+                                    {
+                                        let root: message::Builder = message
+                                            .get_body()?
+                                            .get_as(&mut ::capnp::message::Budget::unbounded())?;
+                                        let mut ret = root.init_return();
+                                        ret.set_answer_id(answer_id);
+                                        ret.set_release_param_caps(false);
+                                        ret.set_canceled(());
+                                    }
+                                    let _ = message.send();
+                                }
+
+                                connection_state.answer_has_sent_return(answer_id, Vec::new());
+                                Ok(hook)
+                            }
+                            (false, Ok(())) => {
+                                let exports = {
+                                    let root: message::Builder = message
+                                        .get_body()?
+                                        .get_as(&mut ::capnp::message::Budget::unbounded())?;
+                                    let message::Return(Ok(mut ret)) =
+                                        root.which(&mut ::capnp::message::Budget::unbounded())?
+                                    else {
+                                        unreachable!()
+                                    };
+                                    if cap_table.is_empty() {
+                                        ret.set_no_finish_needed(true);
+                                        finish_received.store(true, Ordering::Relaxed);
+                                    }
+                                    let crate::rpc_capnp::return_::Results(Ok(payload)) =
+                                        ret.which(&mut ::capnp::message::Budget::unbounded())?
+                                    else {
+                                        unreachable!()
+                                    };
+                                    ConnectionState::write_descriptors(
+                                        &connection_state,
+                                        &cap_table,
+                                        payload,
+                                    )?
+                                };
+
+                                let (_promise, m) = message.send();
+                                connection_state.answer_has_sent_return(answer_id, exports);
+                                let hook =
+                                    Box::new(Self::rpc(m, cap_table)) as Box<dyn ResultsDoneHook>;
+                                pipeline_sender
+                                    .complete(Box::new(local::Pipeline::new(hook.clone())));
+                                Ok(hook)
+                            }
+                            (false, Err(e)) => {
+                                // Send an error return.
+                                if let Ok(connection) =
+                                    connection_state.connection.borrow_mut().as_mut()
+                                {
+                                    let mut message = connection.new_outgoing_message(50); // XXX size hint
+                                    {
+                                        let root: message::Builder = message
+                                            .get_body()?
+                                            .get_as(&mut ::capnp::message::Budget::unbounded())?;
+                                        let mut ret = root.init_return();
+                                        ret.set_answer_id(answer_id);
+                                        ret.set_release_param_caps(false);
+                                        let mut exc = ret.init_exception();
+                                        from_error(&e, exc.reborrow());
+                                    }
+                                    let _ = message.send();
+                                }
+                                connection_state.answer_has_sent_return(answer_id, Vec::new());
+
+                                pipeline_sender
+                                    .complete(Box::new(crate::broken::Pipeline::new(e.clone())));
+
+                                Err(e)
+                            }
+                        }
+                    }
+                    Some(ResultsVariant::LocallyRedirected(results_done, cap_table)) => {
+                        let hook = Box::new(Self::redirected(results_done, cap_table))
+                            as Box<dyn ResultsDoneHook>;
+                        pipeline_sender
+                            .complete(Box::new(crate::local::Pipeline::new(hook.clone())));
+                        Ok(hook)
+                    }
+                }
+            }
+        }
+    }
+
+    fn rpc(
+        message: Arc<::capnp::message::Builder<::capnp::message::HeapAllocator>>,
+        cap_table: Vec<Option<Box<dyn ClientHook>>>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(ResultsDoneVariant::Rpc(message, cap_table)),
+        }
+    }
+
+    fn redirected(
+        message: ::capnp::message::Builder<::capnp::message::HeapAllocator>,
+        cap_table: Vec<Option<Box<dyn ClientHook>>>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(ResultsDoneVariant::LocallyRedirected(message, cap_table)),
+        }
+    }
+}
+
+impl ResultsDoneHook for ResultsDone {
+    fn add_ref(&self) -> Box<dyn ResultsDoneHook> {
+        Box::new(Self {
+            inner: self.inner.clone(),
+        })
+    }
+    fn get(&self) -> ::capnp::Result<any_pointer::Reader<'_>> {
+        use ::capnp::traits::Imbue;
+        match *self.inner {
+            ResultsDoneVariant::Rpc(ref message, ref cap_table) => {
+                let root: message::Reader = message.get_root_as_reader()?;
+                let message::Return(ret) = root.which(&mut ::capnp::message::Budget::unbounded())?
+                else {
+                    unreachable!();
+                };
+                let crate::rpc_capnp::return_::Results(payload) =
+                    ret?.which(&mut ::capnp::message::Budget::unbounded())?
+                else {
+                    unreachable!();
+                };
+                let mut content = payload?.get_content();
+                content.imbue(cap_table);
+                Ok(content)
+            }
+            ResultsDoneVariant::LocallyRedirected(ref message, ref cap_table) => {
+                let mut result: any_pointer::Reader = message.get_root_as_reader()?;
+                result.imbue(cap_table);
+                Ok(result)
+            }
+        }
+    }
+}
+
+enum ClientVariant<VatId>
+where
+    VatId: 'static,
+{
+    Import(Arc<Lock<ImportClient<VatId>>>),
+    Pipeline(Arc<Lock<PipelineClient<VatId>>>),
+    Promise(Arc<Lock<PromiseClient<VatId>>>),
+}
+
+struct Client<VatId>
+where
+    VatId: 'static,
+{
+    connection_state: Arc<ConnectionState<VatId>>,
+    variant: ClientVariant<VatId>,
+    flow_controller: Arc<Lock<Option<Box<dyn crate::FlowController>>>>,
+}
+
+enum WeakClientVariant<VatId>
+where
+    VatId: 'static,
+{
+    Import(Weak<Lock<ImportClient<VatId>>>),
+    Pipeline(Weak<Lock<PipelineClient<VatId>>>),
+    Promise(Weak<Lock<PromiseClient<VatId>>>),
+}
+
+struct WeakClient<VatId>
+where
+    VatId: 'static,
+{
+    connection_state: Weak<ConnectionState<VatId>>,
+    variant: WeakClientVariant<VatId>,
+    flow_controller: Weak<Lock<Option<Box<dyn crate::FlowController>>>>,
+}
+
+impl<VatId> WeakClient<VatId>
+where
+    VatId: 'static,
+{
+    fn upgrade(&self) -> Option<Client<VatId>> {
+        let variant = match &self.variant {
+            WeakClientVariant::Import(ic) => ClientVariant::Import(ic.upgrade()?),
+            WeakClientVariant::Pipeline(pc) => ClientVariant::Pipeline(pc.upgrade()?),
+            WeakClientVariant::Promise(pc) => ClientVariant::Promise(pc.upgrade()?),
+        };
+        let connection_state = self.connection_state.upgrade()?;
+        let flow_controller = self.flow_controller.upgrade()?;
+        Some(Client {
+            connection_state,
+            variant,
+            flow_controller,
+        })
+    }
+}
+
+struct ImportClient<VatId>
+where
+    VatId: 'static,
+{
+    connection_state: Arc<ConnectionState<VatId>>,
+    import_id: ImportId,
+
+    /// Number of times we've received this import from the peer.
+    remote_ref_count: u32,
+}
+
+impl<VatId> Drop for ImportClient<VatId> {
+    fn drop(&mut self) {
+        let connection_state = self.connection_state.clone();
+
+        assert!(
+            connection_state
+                .client_downcast_map
+                .borrow_mut()
+                .remove(&((self) as *const _ as usize))
+                .is_some()
+        );
+
+        // Remove the corresponding entry of the imports table.
+        // Note: the C++ implementation checks here pointer equality between self and
+        // the entry in the imports table, but as far as I can tell the check should
+        // always pass because of how we construct ImportClient in import().
+        connection_state
+            .imports
+            .borrow_mut()
+            .slots
+            .remove(&self.import_id);
+
+        // Send a message releasing our remote references.
+        let mut tmp = connection_state.connection.borrow_mut();
+        if let (true, Ok(c)) = (self.remote_ref_count > 0, tmp.as_mut()) {
+            let mut message = c.new_outgoing_message(10);
+            {
+                let root: message::Builder = message.get_body().unwrap().init_as();
+                let mut release = root.init_release();
+                release.set_id(self.import_id);
+                release.set_reference_count(self.remote_ref_count);
+            }
+            let _ = message.send();
+        }
+    }
+}
+
+impl<VatId> ImportClient<VatId>
+where
+    VatId: 'static,
+{
+    fn new(connection_state: &Arc<ConnectionState<VatId>>, import_id: ImportId) -> Arc<Lock<Self>> {
+        Arc::new(Lock::new(Self {
+            connection_state: connection_state.clone(),
+            import_id,
+            remote_ref_count: 0,
+        }))
+    }
+
+    fn add_remote_ref(&mut self) {
+        self.remote_ref_count += 1;
+    }
+}
+
+impl<VatId> From<Arc<Lock<ImportClient<VatId>>>> for Client<VatId> {
+    fn from(client: Arc<Lock<ImportClient<VatId>>>) -> Self {
+        let connection_state = client.borrow().connection_state.clone();
+        Self::new(&connection_state, ClientVariant::Import(client))
+    }
+}
+
+/// A `ClientHook` representing a pipelined promise.  Always wrapped in `PromiseClient`.
+struct PipelineClient<VatId>
+where
+    VatId: 'static,
+{
+    connection_state: Arc<ConnectionState<VatId>>,
+    question_ref: Arc<Lock<QuestionRef<VatId>>>,
+    ops: Vec<PipelineOp>,
+}
+
+impl<VatId> PipelineClient<VatId>
+where
+    VatId: 'static,
+{
+    fn new(
+        connection_state: &Arc<ConnectionState<VatId>>,
+        question_ref: Arc<Lock<QuestionRef<VatId>>>,
+        ops: Vec<PipelineOp>,
+    ) -> Arc<Lock<Self>> {
+        Arc::new(Lock::new(Self {
+            connection_state: connection_state.clone(),
+            question_ref,
+            ops,
+        }))
+    }
+}
+
+impl<VatId> From<Arc<Lock<PipelineClient<VatId>>>> for Client<VatId> {
+    fn from(client: Arc<Lock<PipelineClient<VatId>>>) -> Self {
+        let connection_state = client.borrow().connection_state.clone();
+        Self::new(&connection_state, ClientVariant::Pipeline(client))
+    }
+}
+
+impl<VatId> Drop for PipelineClient<VatId> {
+    fn drop(&mut self) {
+        assert!(
+            self.connection_state
+                .client_downcast_map
+                .borrow_mut()
+                .remove(&((self) as *const _ as usize))
+                .is_some()
+        );
+    }
+}
+
+/// A `ClientHook` that initially wraps one client and then, later on, redirects
+/// to some other client.
+struct PromiseClient<VatId>
+where
+    VatId: 'static,
+{
+    connection_state: Arc<ConnectionState<VatId>>,
+    is_resolved: bool,
+    cap: Box<dyn ClientHook>,
+    import_id: Option<ImportId>,
+    received_call: bool,
+    resolution_waiters: crate::sender_queue::SenderQueue<(), Box<dyn ClientHook>>,
+}
+
+impl<VatId> PromiseClient<VatId> {
+    fn new(
+        connection_state: &Arc<ConnectionState<VatId>>,
+        initial: Box<dyn ClientHook>,
+        import_id: Option<ImportId>,
+    ) -> Arc<Lock<Self>> {
+        Arc::new(Lock::new(Self {
+            connection_state: connection_state.clone(),
+            is_resolved: false,
+            cap: initial,
+            import_id,
+            received_call: false,
+            resolution_waiters: crate::sender_queue::SenderQueue::new(),
+        }))
+    }
+
+    fn resolve(&mut self, replacement: Result<Box<dyn ClientHook>, Error>) {
+        let (mut replacement, is_error) = match replacement {
+            Ok(v) => (v, false),
+            Err(e) => (broken::new_cap(e), true),
+        };
+        let connection_state = self.connection_state.clone();
+        let is_connected = connection_state.connection.borrow().is_ok();
+        let replacement_brand = replacement.get_brand();
+        if replacement_brand != connection_state.get_brand()
+            && self.received_call
+            && !is_error
+            && is_connected
+        {
+            // The new capability is hosted locally, not on the remote machine.  And, we had made calls
+            // to the promise.  We need to make sure those calls echo back to us before we allow new
+            // calls to go directly to the local capability, so we need to set a local embargo and send
+            // a `Disembargo` to echo through the peer.
+            let (fulfiller, promise) = oneshot::channel::<Result<(), Error>>();
+            let promise = promise
+                .map_err(crate::canceled_to_error)
+                .and_then(future::ready);
+            let embargo = Embargo::new(fulfiller);
+            let embargo_id = connection_state.embargoes.borrow_mut().push(embargo);
+
+            let mut message = connection_state
+                .new_outgoing_message(50)
+                .expect("no connection?"); // XXX size hint
+            {
+                let root: message::Builder = message.get_body().unwrap().init_as();
+                let mut disembargo = root.init_disembargo();
+                disembargo
+                    .reborrow()
+                    .init_context()
+                    .set_sender_loopback(embargo_id);
+                let target = disembargo.init_target();
+
+                let redirect = connection_state.write_target(&*self.cap, target);
+                if redirect.is_some() {
+                    panic!("Original promise target should always be from this RPC connection.")
+                }
+            }
+
+            // Make a promise which resolves to `replacement` as soon as the `Disembargo` comes back.
+            let embargo_promise = promise.map_ok(move |()| replacement);
+
+            let mut queued_client = queued::Client::new(None);
+            let weak_queued = Arc::downgrade(&queued_client.inner);
+
+            queued_client.drive(embargo_promise.then(move |r| {
+                if let Some(q) = weak_queued.upgrade() {
+                    queued::ClientInner::resolve(&q, r);
+                }
+                Promise::ok(())
+            }));
+
+            // We need to queue up calls in the meantime, so we'll resolve ourselves to a local promise
+            // client instead.
+            replacement = Box::new(queued_client);
+
+            let _ = message.send();
+        }
+
+        for ((), waiter) in self.resolution_waiters.drain() {
+            let _ = waiter.send(replacement.clone());
+        }
+
+        let old_cap = mem::replace(&mut self.cap, replacement);
+        connection_state.add_task(async move {
+            drop(old_cap);
+            Ok(())
+        });
+
+        self.is_resolved = true;
+    }
+}
+
+impl<VatId> Drop for PromiseClient<VatId> {
+    fn drop(&mut self) {
+        let self_ptr = (self) as *const _ as usize;
+
+        if let Some(id) = self.import_id {
+            // This object is representing an import promise.  That means the import table may still
+            // contain a pointer back to it.  Remove that pointer.  Note that we have to verify that
+            // the import still exists and the pointer still points back to this object because this
+            // object may actually outlive the import.
+            let slots = &mut self.connection_state.imports.borrow_mut().slots;
+            if let Some(import) = slots.get_mut(&id) {
+                if let Some(c) = &import.app_client {
+                    if let Some(cs) = c.upgrade() {
+                        if cs.get_ptr() == self_ptr {
+                            import.app_client = None;
+                        }
+                    }
+                }
+            }
+        }
+
+        assert!(
+            self.connection_state
+                .client_downcast_map
+                .borrow_mut()
+                .remove(&self_ptr)
+                .is_some()
+        );
+    }
+}
+
+impl<VatId> From<Arc<Lock<PromiseClient<VatId>>>> for Client<VatId> {
+    fn from(client: Arc<Lock<PromiseClient<VatId>>>) -> Self {
+        let connection_state = client.borrow().connection_state.clone();
+        Self::new(&connection_state, ClientVariant::Promise(client))
+    }
+}
+
+impl<VatId> Client<VatId> {
+    fn new(connection_state: &Arc<ConnectionState<VatId>>, variant: ClientVariant<VatId>) -> Self {
+        let client = Self {
+            connection_state: connection_state.clone(),
+            variant,
+            flow_controller: Arc::new(Lock::new(None)),
+        };
+        let weak = client.downgrade();
+
+        // XXX arguably, this should go in each of the variant's constructors.
+        connection_state
+            .client_downcast_map
+            .borrow_mut()
+            .insert(client.get_ptr(), weak);
+        client
+    }
+    fn downgrade(&self) -> WeakClient<VatId> {
+        let variant = match &self.variant {
+            ClientVariant::Import(import_client) => {
+                WeakClientVariant::Import(Arc::downgrade(import_client))
+            }
+            ClientVariant::Pipeline(pipeline_client) => {
+                WeakClientVariant::Pipeline(Arc::downgrade(pipeline_client))
+            }
+            ClientVariant::Promise(promise_client) => {
+                WeakClientVariant::Promise(Arc::downgrade(promise_client))
+            }
+        };
+        WeakClient {
+            connection_state: Arc::downgrade(&self.connection_state),
+            variant,
+            flow_controller: Arc::downgrade(&self.flow_controller),
+        }
+    }
+
+    fn from_ptr(ptr: usize, connection_state: &ConnectionState<VatId>) -> Option<Self> {
+        match connection_state.client_downcast_map.borrow().get(&ptr) {
+            Some(c) => c.upgrade(),
+            None => None,
+        }
+    }
+
+    fn write_target(
+        &self,
+        mut target: crate::rpc_capnp::message_target::Builder,
+    ) -> Option<Box<dyn ClientHook>> {
+        match &self.variant {
+            ClientVariant::Import(import_client) => {
+                target.set_imported_cap(import_client.borrow().import_id);
+                None
+            }
+            ClientVariant::Pipeline(pipeline_client) => {
+                // Snapshot what this branch needs under one short lock, then write the
+                // message: the writer may reach back into this pipeline client.
+                let (question_id, ops) = {
+                    let pipeline_client = pipeline_client.borrow();
+                    (
+                        pipeline_client.question_ref.borrow().id,
+                        pipeline_client.ops.clone(),
+                    )
+                };
+                let mut builder = target.init_promised_answer();
+                builder.set_question_id(question_id);
+                let mut transform = builder.init_transform(ops.len() as u32);
+                for (idx, op) in ops.iter().enumerate() {
+                    if let ::capnp::private::capability::PipelineOp::GetPointerField(ordinal) = op {
+                        transform
+                            .reborrow()
+                            .get(idx as u32)
+                            .set_get_pointer_field(*ordinal);
+                    }
+                }
+                None
+            }
+            ClientVariant::Promise(promise_client) => {
+                // Take a reference to the wrapped capability and release the lock
+                // before recursing: `write_target` may reach back into this same
+                // promise client, and a held `Mutex` guard would deadlock (upstream's
+                // `RefCell` turned that into a panic the tests never hit).
+                let cap = {
+                    let mut promise_client = promise_client.borrow_mut();
+                    promise_client.received_call = true;
+                    promise_client.cap.add_ref()
+                };
+                self.connection_state.write_target(&*cap, target)
+            }
+        }
+    }
+
+    fn write_descriptor(
+        &self,
+        mut descriptor: cap_descriptor::Builder,
+    ) -> capnp::Result<Option<u32>> {
+        Ok(match &self.variant {
+            ClientVariant::Import(import_client) => {
+                descriptor.set_receiver_hosted(import_client.borrow().import_id);
+                None
+            }
+            ClientVariant::Pipeline(pipeline_client) => {
+                let (question_id, ops) = {
+                    let pipeline_client = pipeline_client.borrow();
+                    (
+                        pipeline_client.question_ref.borrow().id,
+                        pipeline_client.ops.clone(),
+                    )
+                };
+                let mut promised_answer = descriptor.init_receiver_answer();
+                promised_answer.set_question_id(question_id);
+                let mut transform = promised_answer.init_transform(ops.len() as u32);
+                for (idx, op) in ops.iter().enumerate() {
+                    if let ::capnp::private::capability::PipelineOp::GetPointerField(ordinal) = op {
+                        transform
+                            .reborrow()
+                            .get(idx as u32)
+                            .set_get_pointer_field(*ordinal);
+                    }
+                }
+
+                None
+            }
+            ClientVariant::Promise(promise_client) => {
+                let cap = {
+                    let mut promise_client = promise_client.borrow_mut();
+                    promise_client.received_call = true;
+                    promise_client.cap.add_ref()
+                };
+                ConnectionState::write_descriptor(&self.connection_state, cap, descriptor)?
+            }
+        })
+    }
+}
+
+impl<VatId> Clone for Client<VatId> {
+    fn clone(&self) -> Self {
+        let variant = match &self.variant {
+            ClientVariant::Import(import_client) => ClientVariant::Import(import_client.clone()),
+            ClientVariant::Pipeline(pipeline_client) => {
+                ClientVariant::Pipeline(pipeline_client.clone())
+            }
+            ClientVariant::Promise(promise_client) => {
+                ClientVariant::Promise(promise_client.clone())
+            }
+        };
+        Self {
+            connection_state: self.connection_state.clone(),
+            variant,
+            flow_controller: self.flow_controller.clone(),
+        }
+    }
+}
+
+impl<VatId> ClientHook for Client<VatId> {
+    fn add_ref(&self) -> Box<dyn ClientHook> {
+        Box::new(self.clone())
+    }
+    fn new_call(
+        &self,
+        interface_id: u64,
+        method_id: u16,
+        size_hint: Option<::capnp::MessageSize>,
+    ) -> ::capnp::capability::Request<any_pointer::Owned, any_pointer::Owned> {
+        let request: Box<dyn RequestHook> =
+            match Request::new(self.connection_state.clone(), size_hint, self.clone()) {
+                Ok(mut request) => {
+                    {
+                        let mut call_builder = request.init_call();
+                        call_builder.set_interface_id(interface_id);
+                        call_builder.set_method_id(method_id);
+                    }
+                    Box::new(request)
+                }
+                Err(e) => Box::new(broken::Request::new(e, None)),
+            };
+
+        ::capnp::capability::Request::new(request)
+    }
+
+    fn call(
+        &self,
+        interface_id: u64,
+        method_id: u16,
+        params: Box<dyn ParamsHook>,
+        mut results: Box<dyn ResultsHook>,
+    ) -> Promise<(), Error> {
+        // Implement call() by copying params and results messages.
+
+        let maybe_request = params.get().and_then(|p| {
+            let mut request = p
+                .target_size(&mut ::capnp::message::Budget::unbounded())
+                .map(|s| self.new_call(interface_id, method_id, Some(s)))?;
+            request
+                .get(&mut ::capnp::message::Budget::unbounded())
+                .set_as(&mut ::capnp::message::Budget::unbounded(), p)?;
+            Ok(request)
+        });
+
+        match maybe_request {
+            Err(e) => Promise::err(e),
+            Ok(request) => {
+                let ::capnp::capability::RemotePromise { promise, .. } = request.send();
+
+                Promise::from_future(async move {
+                    let response = promise.await?;
+                    results.get()?.set_as(
+                        &mut ::capnp::message::Budget::unbounded(),
+                        response.get(&mut ::capnp::message::Budget::unbounded())?,
+                    )?;
+                    Ok(())
+                })
+            }
+        }
+        // TODO implement this in terms of direct tail call.
+        // We can and should propagate cancellation.
+        // (TODO ?)
+        // context -> allowCancellation();
+
+        //results.direct_tail_call(request.hook)
+    }
+
+    fn get_ptr(&self) -> usize {
+        match &self.variant {
+            ClientVariant::Import(import_client) => (&*import_client.borrow()) as *const _ as usize,
+            ClientVariant::Pipeline(pipeline_client) => {
+                (&*pipeline_client.borrow()) as *const _ as usize
+            }
+            ClientVariant::Promise(promise_client) => {
+                (&*promise_client.borrow()) as *const _ as usize
+            }
+        }
+    }
+
+    fn get_brand(&self) -> usize {
+        self.connection_state.get_brand()
+    }
+
+    fn get_resolved(&self) -> Option<Box<dyn ClientHook>> {
+        match &self.variant {
+            ClientVariant::Import(_import_client) => None,
+            ClientVariant::Pipeline(_pipeline_client) => None,
+            ClientVariant::Promise(promise_client) => {
+                if promise_client.borrow().is_resolved {
+                    Some(promise_client.borrow().cap.clone())
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn when_more_resolved(&self) -> Option<Promise<Box<dyn ClientHook>, Error>> {
+        match &self.variant {
+            ClientVariant::Import(_import_client) => None,
+            ClientVariant::Pipeline(_pipeline_client) => None,
+            ClientVariant::Promise(promise_client) => {
+                Some(promise_client.borrow_mut().resolution_waiters.push(()))
+            }
+        }
+    }
+
+    fn when_resolved(&self) -> Promise<(), Error> {
+        default_when_resolved_impl(self)
+    }
+}
+
+pub(crate) fn default_when_resolved_impl<C>(client: &C) -> Promise<(), Error>
+where
+    C: ClientHook,
+{
+    match client.when_more_resolved() {
+        Some(promise) => {
+            Promise::from_future(promise.and_then(|resolution| resolution.when_resolved()))
+        }
+        None => Promise::ok(()),
+    }
+}
+
+// ===================================
+
+struct SingleCapPipeline {
+    cap: Box<dyn ClientHook>,
+}
+
+impl SingleCapPipeline {
+    fn new(cap: Box<dyn ClientHook>) -> Self {
+        Self { cap }
+    }
+}
+
+impl PipelineHook for SingleCapPipeline {
+    fn add_ref(&self) -> Box<dyn PipelineHook> {
+        Box::new(Self {
+            cap: self.cap.clone(),
+        })
+    }
+    fn get_pipelined_cap(&self, ops: &[PipelineOp]) -> Box<dyn ClientHook> {
+        if ops.is_empty() {
+            self.cap.add_ref()
+        } else {
+            broken::new_cap(Error::failed("Invalid pipeline transform.".to_string()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+
+    struct IdleConnection;
+    impl crate::Connection<()> for IdleConnection {
+        fn get_peer_vat_id(&self) {}
+        fn new_outgoing_message(&mut self, _: u32) -> Box<dyn crate::OutgoingMessage> {
+            panic!("no RPC messages expected")
+        }
+        fn receive_incoming_message(
+            &mut self,
+        ) -> Promise<Option<Box<dyn crate::IncomingMessage>>, Error> {
+            Promise::from_future(future::pending())
+        }
+        fn shutdown(&mut self, _: capnp::Result<()>) -> Promise<(), Error> {
+            Promise::ok(())
+        }
+    }
+
+    fn ready_work_after_owner_drop(cancel: bool, poll_before_cancel: bool) {
+        let (disconnect, _disconnected) = oneshot::channel();
+        let (tasks, state) = ConnectionState::new(
+            broken::new_cap(Error::failed("unused bootstrap".into())),
+            Box::new(IdleConnection),
+            disconnect,
+        );
+        let ran = Arc::new(AtomicBool::new(false));
+        let task_ran = ran.clone();
+        let (ready, receive_ready) = oneshot::channel::<()>();
+        let owner = state.eagerly_evaluate(Promise::from_future(async move {
+            receive_ready.await.map_err(crate::canceled_to_error)?;
+            task_ran.store(true, Ordering::Relaxed);
+            Ok(())
+        }));
+        let mut tasks = Box::pin(tasks);
+        let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+        if poll_before_cancel {
+            assert!(tasks.as_mut().poll(&mut cx).is_pending());
+        }
+        let mut owner = Some(owner);
+        if cancel {
+            drop(owner.take());
+        }
+        // Make both the computation and cancellation ready before the next poll.
+        // Model owner cancellation racing a ready resolution, without timing.
+        ready.send(()).unwrap();
+        assert!(tasks.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(ran.load(Ordering::Relaxed), !cancel);
+        drop(owner);
+    }
+
+    #[test]
+    fn canceled_ready_work_is_not_polled() {
+        ready_work_after_owner_drop(true, false);
+        ready_work_after_owner_drop(true, true);
+    }
+
+    #[test]
+    fn owned_ready_work_is_polled() {
+        ready_work_after_owner_drop(false, false);
+        ready_work_after_owner_drop(false, true);
+    }
+}
+
+#[cfg(test)]
+mod disconnect_tests {
+    use super::*;
+    use crate::VatNetwork;
+    use crate::rpc_twoparty_capnp::Side;
+
+    fn new_connection_state() -> (TaskSet<Error>, Arc<ConnectionState<Side>>) {
+        let mut network = crate::twoparty::VatNetwork::new(
+            futures::io::Cursor::new(Vec::<u8>::new()),
+            futures::io::Cursor::new(Vec::<u8>::new()),
+            Side::Client,
+            Default::default(),
+        );
+        let (disconnect, _disconnected) = oneshot::channel();
+        ConnectionState::new(
+            broken::new_cap(Error::failed("unused bootstrap".into())),
+            network.connect(Side::Server).unwrap(),
+            disconnect,
+        )
+    }
+
+    fn assert_disconnected_with(error: Error, extra: &str) {
+        assert_eq!(error.kind, capnp::ErrorKind::Disconnected);
+        assert_eq!(error.extra(), extra);
+    }
+
+    struct DisconnectOnDrop(Weak<ConnectionState<Side>>);
+    impl Drop for DisconnectOnDrop {
+        fn drop(&mut self) {
+            let state = self.0.upgrade().unwrap();
+            assert!(state.new_outgoing_message(0).is_err());
+            state.disconnect(Error::disconnected("reentrant".into()));
+        }
+    }
+
+    #[derive(Clone)]
+    struct Server(Arc<DisconnectOnDrop>);
+    impl capnp::capability::Server for Server {
+        fn dispatch_call(
+            self,
+            _: u64,
+            _: u16,
+            _: capnp::capability::Params<any_pointer::Owned>,
+            _: capnp::capability::Results<any_pointer::Owned>,
+        ) -> capnp::capability::DispatchCallResult {
+            unimplemented!()
+        }
+        fn as_ptr(&self) -> usize {
+            Arc::as_ptr(&self.0) as usize
+        }
+    }
+
+    #[test]
+    fn reentrant_disconnect_from_export_drop() {
+        let (_tasks, state) = new_connection_state();
+        let hook: Box<dyn ClientHook> = Box::new(local::Client::new(Server(Arc::new(
+            DisconnectOnDrop(Arc::downgrade(&state)),
+        ))));
+        let ptr = hook.get_ptr();
+        let export_id = state.exports.borrow_mut().push(Export::new(hook));
+        state.exports_by_cap.borrow_mut().insert(ptr, export_id);
+
+        state.disconnect(Error::disconnected("first".into()));
+
+        let error = state.connection.borrow().as_ref().err().unwrap().clone();
+        assert_disconnected_with(error, "first");
+        assert!(state.exports_by_cap.borrow().is_empty());
+    }
+
+    #[test]
+    fn request_built_before_disconnect_fails_on_send() {
+        let (_tasks, state) = new_connection_state();
+        let target = ConnectionState::import(&state, 7, false);
+        let request = target.new_call(0, 0, None);
+        let streaming_request = target.new_call(0, 0, None);
+
+        state.disconnect(Error::disconnected("gone".into()));
+
+        let Some(Err(error)) = request.send().promise.now_or_never() else {
+            panic!("expected immediate error");
+        };
+        assert_disconnected_with(error, "gone");
+        let Some(Err(error)) = streaming_request.hook.send_streaming().now_or_never() else {
+            panic!("expected immediate error");
+        };
+        assert_disconnected_with(error, "gone");
+        assert_eq!(state.questions.borrow().iter().count(), 0);
+    }
+
+    #[test]
+    fn bootstrap_after_disconnect_is_broken() {
+        let (_tasks, state) = new_connection_state();
+        state.disconnect(Error::disconnected("gone".into()));
+        let cap = ConnectionState::bootstrap(&state);
+        let Some(Err(error)) = cap.new_call(0, 0, None).send().promise.now_or_never() else {
+            panic!("expected broken capability");
+        };
+        assert_disconnected_with(error, "gone");
+        assert_eq!(state.questions.borrow().iter().count(), 0);
+    }
+
+    #[test]
+    fn message_loop_ends_when_peer_closes_after_state_is_dropped() {
+        let (mut tasks, state) = new_connection_state();
+        state.disconnect(Error::disconnected("local disconnect".into()));
+        drop(state);
+
+        // The pending receive now reads end of stream with no connection state left.
+        assert!((&mut tasks).now_or_never().is_none());
+    }
+
+    /// The `ClientHook` callback that `DisconnectingHook` disconnects from.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum DisconnectAt {
+        /// Dropping the hook (e.g. the temporary clone that `write_descriptors()` makes).
+        Drop,
+        GetPtr,
+        /// `add_ref()`, which `write_descriptor()` calls when it creates a new export.
+        AddRef,
+        WhenMoreResolved,
+    }
+
+    /// Wraps a capability and disconnects the connection the first time the RPC system
+    /// calls `disconnect_at` while serializing it.
+    ///
+    /// Only clones made by `add_ref()` are armed, so the hook that the test constructs
+    /// (and any calls the test makes on it directly) never trigger the disconnect.
+    struct DisconnectingHook {
+        inner: Box<dyn ClientHook>,
+        connection: Weak<ConnectionState<Side>>,
+        /// Set once the disconnect has happened. Tests also hold a `Weak` to it to check
+        /// that every clone of the hook was released.
+        observed: Arc<AtomicBool>,
+        armed: bool,
+        disconnect_at: DisconnectAt,
+    }
+
+    impl DisconnectingHook {
+        fn new(
+            state: &Arc<ConnectionState<Side>>,
+            inner: Box<dyn ClientHook>,
+            disconnect_at: DisconnectAt,
+        ) -> Self {
+            Self {
+                inner,
+                connection: Arc::downgrade(state),
+                observed: Arc::new(AtomicBool::new(false)),
+                armed: false,
+                disconnect_at,
+            }
+        }
+
+        fn maybe_disconnect(&self, at: DisconnectAt) {
+            if self.armed
+                && self.disconnect_at == at
+                && !self.observed.swap(true, Ordering::Relaxed)
+            {
+                if let Some(state) = self.connection.upgrade() {
+                    state.disconnect(Error::disconnected(DURING_SERIALIZATION.into()));
+                }
+            }
+        }
+    }
+
+    impl Drop for DisconnectingHook {
+        fn drop(&mut self) {
+            self.maybe_disconnect(DisconnectAt::Drop);
+        }
+    }
+
+    impl ClientHook for DisconnectingHook {
+        fn add_ref(&self) -> Box<dyn ClientHook> {
+            self.maybe_disconnect(DisconnectAt::AddRef);
+            Box::new(Self {
+                inner: self.inner.clone(),
+                connection: self.connection.clone(),
+                observed: self.observed.clone(),
+                armed: true,
+                disconnect_at: self.disconnect_at,
+            })
+        }
+
+        fn new_call(
+            &self,
+            interface: u64,
+            method: u16,
+            hint: Option<capnp::MessageSize>,
+        ) -> capnp::capability::Request<any_pointer::Owned, any_pointer::Owned> {
+            self.inner.new_call(interface, method, hint)
+        }
+
+        fn call(
+            &self,
+            interface: u64,
+            method: u16,
+            params: Box<dyn ParamsHook>,
+            results: Box<dyn ResultsHook>,
+        ) -> Promise<(), Error> {
+            self.inner.call(interface, method, params, results)
+        }
+
+        fn get_brand(&self) -> usize {
+            self.inner.get_brand()
+        }
+
+        fn get_ptr(&self) -> usize {
+            self.maybe_disconnect(DisconnectAt::GetPtr);
+            self.inner.get_ptr()
+        }
+
+        fn get_resolved(&self) -> Option<Box<dyn ClientHook>> {
+            None
+        }
+
+        fn when_more_resolved(&self) -> Option<Promise<Box<dyn ClientHook>, Error>> {
+            self.maybe_disconnect(DisconnectAt::WhenMoreResolved);
+            self.inner.when_more_resolved()
+        }
+
+        fn when_resolved(&self) -> Promise<(), Error> {
+            default_when_resolved_impl(self)
+        }
+    }
+
+    const DURING_SERIALIZATION: &str = "closed during serialization";
+
+    fn expect_serialization_disconnect<T>(completion: Option<Result<T, Error>>) {
+        let Some(Err(error)) = completion else {
+            panic!("expected immediate error");
+        };
+        assert_disconnected_with(error, DURING_SERIALIZATION);
+    }
+
+    /// Checks that nothing was left in the connection's tables and that every clone of
+    /// the capability was released.
+    fn assert_cleaned_up(state: &ConnectionState<Side>, observed: Arc<AtomicBool>) {
+        assert!(
+            observed.load(Ordering::Relaxed),
+            "the disconnecting callback was not exercised"
+        );
+        assert_eq!(state.questions.borrow().iter().count(), 0);
+        assert_eq!(state.exports.borrow().iter().count(), 0);
+        assert!(state.exports_by_cap.borrow().is_empty());
+        let witness = Arc::downgrade(&observed);
+        drop(observed);
+        assert!(witness.upgrade().is_none(), "the capability was retained");
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum SendKind {
+        Ordinary,
+        Streaming,
+        StreamingWithController,
+        Tail,
+    }
+
+    struct UnusedFlowController;
+
+    impl crate::FlowController for UnusedFlowController {
+        fn send(
+            &mut self,
+            _: Box<dyn crate::OutgoingMessage>,
+            _: Promise<(), Error>,
+        ) -> Promise<(), Error> {
+            panic!("a disconnected request reached the flow controller");
+        }
+
+        fn wait_all_acked(&mut self) -> Promise<(), Error> {
+            Promise::ok(())
+        }
+    }
+
+    /// Sends a request whose params carry a `DisconnectingHook`, for each kind of send,
+    /// and checks that the request fails without creating a question or leaking exports.
+    fn check_disconnect_while_writing_params(disconnect_at: DisconnectAt) {
+        for kind in [
+            SendKind::Ordinary,
+            SendKind::Streaming,
+            SendKind::StreamingWithController,
+            SendKind::Tail,
+        ] {
+            let (_tasks, state) = new_connection_state();
+            let target = ConnectionState::import(&state, 17, false);
+            if matches!(kind, SendKind::StreamingWithController) {
+                let client = Client::from_ptr(target.get_ptr(), &state).unwrap();
+                *client.flow_controller.borrow_mut() = Some(Box::new(UnusedFlowController));
+            }
+            let inner = if disconnect_at == DisconnectAt::Drop {
+                ConnectionState::import(&state, 23, false)
+            } else {
+                broken::new_cap(Error::failed("unused local cap".into()))
+            };
+            let cap = DisconnectingHook::new(&state, inner, disconnect_at);
+            let observed = cap.observed.clone();
+            if disconnect_at == DisconnectAt::GetPtr {
+                // The disconnect must clear a previously exported capability,
+                // without the resumed descriptor path recreating its export.
+                let ptr = cap.get_ptr();
+                let export_id = state.exports.borrow_mut().push(Export::new(cap.add_ref()));
+                state.exports_by_cap.borrow_mut().insert(ptr, export_id);
+            }
+            let mut request = target.new_call(0, 0, None);
+            let mut params = request
+                .get(&mut ::capnp::message::Budget::unbounded())
+                .initn_as::<capnp::any_pointer_list::Builder>(2);
+            params.reborrow().get(0).set_as_capability(Box::new(cap));
+            // A later descriptor must not create an export after the first
+            // descriptor's callback has completed disconnect cleanup.
+            params
+                .get(1)
+                .set_as_capability(broken::new_cap(Error::failed("later cap".into())));
+            assert!(state.connection.borrow().is_ok());
+            match kind {
+                SendKind::Ordinary => {
+                    let result = request.send();
+                    assert_eq!(state.questions.borrow().iter().count(), 0, "{kind:?}");
+                    expect_serialization_disconnect(result.promise.now_or_never());
+                    let pipelined = result.pipeline.as_cap().new_call(0, 0, None).send();
+                    expect_serialization_disconnect(pipelined.promise.now_or_never());
+                }
+                SendKind::Streaming | SendKind::StreamingWithController => {
+                    let result = request.hook.send_streaming();
+                    assert_eq!(state.questions.borrow().iter().count(), 0, "{kind:?}");
+                    expect_serialization_disconnect(result.now_or_never());
+                }
+                SendKind::Tail => assert!(request.hook.tail_send().is_none()),
+            }
+            assert_cleaned_up(&state, observed);
+        }
+    }
+
+    #[test]
+    fn disconnect_while_writing_params_on_drop() {
+        check_disconnect_while_writing_params(DisconnectAt::Drop);
+    }
+
+    #[test]
+    fn disconnect_after_last_param_descriptor() {
+        // Unlike check_disconnect_while_writing_params(), there is no later descriptor
+        // whose checks could notice the disconnect, so this exercises the final check in
+        // write_descriptors().
+        let (_tasks, state) = new_connection_state();
+        let target = ConnectionState::import(&state, 17, false);
+        let cap = DisconnectingHook::new(
+            &state,
+            ConnectionState::import(&state, 23, false),
+            DisconnectAt::Drop,
+        );
+        let observed = cap.observed.clone();
+        let mut request = target.new_call(0, 0, None);
+        request
+            .get(&mut ::capnp::message::Budget::unbounded())
+            .set_as_capability(Box::new(cap));
+
+        let result = request.send();
+
+        assert_eq!(state.questions.borrow().iter().count(), 0);
+        expect_serialization_disconnect(result.promise.now_or_never());
+        assert_cleaned_up(&state, observed);
+    }
+
+    #[test]
+    fn disconnect_while_writing_params_on_get_ptr() {
+        check_disconnect_while_writing_params(DisconnectAt::GetPtr);
+    }
+
+    #[test]
+    fn disconnect_while_writing_params_on_add_ref() {
+        check_disconnect_while_writing_params(DisconnectAt::AddRef);
+    }
+
+    #[test]
+    fn disconnect_while_writing_params_on_when_more_resolved() {
+        check_disconnect_while_writing_params(DisconnectAt::WhenMoreResolved);
+    }
+
+    #[test]
+    fn disconnect_while_writing_promise_descriptor() {
+        let (_tasks, state) = new_connection_state();
+        let target = ConnectionState::import(&state, 17, false);
+        let cap = DisconnectingHook::new(
+            &state,
+            broken::new_cap(Error::failed("unused local cap".into())),
+            DisconnectAt::GetPtr,
+        );
+        let observed = cap.observed.clone();
+        // An unresolved promise uses Client::write_descriptor() recursively.
+        // It is not an imported promise, so disconnect does not resolve it.
+        let promise = Client::from(PromiseClient::new(&state, Box::new(cap), None));
+        let mut request = target.new_call(0, 0, None);
+        request
+            .get(&mut ::capnp::message::Budget::unbounded())
+            .set_as_capability(Box::new(promise));
+
+        let result = request.send();
+
+        assert_eq!(state.questions.borrow().iter().count(), 0);
+        expect_serialization_disconnect(result.promise.now_or_never());
+        assert_cleaned_up(&state, observed);
+    }
+
+    #[test]
+    fn disconnect_while_writing_results() {
+        let (_tasks, state) = new_connection_state();
+        let cap = DisconnectingHook::new(
+            &state,
+            ConnectionState::import(&state, 23, false),
+            DisconnectAt::Drop,
+        );
+        let observed = cap.observed.clone();
+        let answer = Answer::new();
+        let (done, completion) = oneshot::channel();
+        let (pipeline_sender, _pipeline) = queued::Pipeline::new();
+        let mut results = Results::new(
+            &state,
+            0,
+            false,
+            done,
+            answer.received_finish.clone(),
+            Some(pipeline_sender.weak_clone()),
+        );
+        state.answers.borrow_mut().slots.insert(0, answer);
+        results.get().unwrap().set_as_capability(Box::new(cap));
+        drop(results);
+        let inner = completion.now_or_never().unwrap().unwrap();
+
+        expect_serialization_disconnect(Some(ResultsDone::from_results_inner(
+            Ok(inner),
+            Ok(()),
+            pipeline_sender,
+        )));
+
+        {
+            let answers = state.answers.borrow();
+            let answer = answers.slots.get(&0).unwrap();
+            assert!(!answer.return_has_been_sent);
+            assert!(answer.result_exports.is_empty());
+        }
+        assert_cleaned_up(&state, observed);
+    }
+
+    #[test]
+    fn connected_descriptors_preserve_capability_identity() {
+        let (_tasks, state) = new_connection_state();
+        let cap = broken::new_cap(Error::failed("unused local cap".into()));
+        let ptr = cap.get_ptr();
+        let imported = ConnectionState::import(&state, 23, false);
+        let caps = [Some(cap.clone()), Some(cap), Some(imported)];
+        let mut message = capnp::message::Builder::new_default();
+        let payload = message.init_root::<payload::Builder>();
+        let exports = ConnectionState::write_descriptors(&state, &caps, payload).unwrap();
+        assert_eq!(exports.len(), 2);
+        assert_eq!(exports[0], exports[1]);
+        assert_eq!(state.exports_by_cap.borrow()[&ptr], exports[0]);
+        assert_eq!(state.exports.borrow().iter().count(), 1);
+        assert_eq!(
+            state
+                .exports
+                .borrow_mut()
+                .find(exports[0])
+                .unwrap()
+                .refcount,
+            2
+        );
+        let descriptors = message
+            .get_root_as_reader::<payload::Reader>()
+            .unwrap()
+            .get_cap_table(&mut ::capnp::message::Budget::unbounded())
+            .unwrap();
+        assert!(matches!(
+            descriptors
+                .get(2)
+                .which(&mut ::capnp::message::Budget::unbounded())
+                .unwrap(),
+            cap_descriptor::ReceiverHosted(23)
+        ));
+        state.disconnect(Error::disconnected("test complete".into()));
+    }
+
+    #[test]
+    fn exception_details_wire_encoding() {
+        // An error without details must leave the `details` pointer null on the wire.
+        let plain = Error::failed("plain failure".into());
+        let mut message = capnp::message::Builder::new_default();
+        from_error(&plain, message.init_root::<exception::Builder>());
+        let reader = message.get_root_as_reader::<exception::Reader>().unwrap();
+        assert!(!reader.has_details());
+        let decoded = remote_exception_to_error(reader);
+        assert_eq!(decoded.kind, capnp::ErrorKind::Failed);
+        assert_eq!(decoded.extra(), "remote exception: plain failure");
+        assert!(decoded.get_details().is_empty());
+
+        // Details preserve `ErrorKind` across all four RPC exception types, including empty data.
+        for kind in [
+            capnp::ErrorKind::Failed,
+            capnp::ErrorKind::Overloaded,
+            capnp::ErrorKind::Disconnected,
+            capnp::ErrorKind::Unimplemented,
+        ] {
+            let mut err = Error::new(kind, "detailed".into());
+            err.set_detail(10, b"alpha".to_vec());
+            err.set_detail(20, vec![]);
+            let mut msg = capnp::message::Builder::new_default();
+            from_error(&err, msg.init_root::<exception::Builder>());
+            let reader = msg.get_root_as_reader::<exception::Reader>().unwrap();
+            assert!(reader.has_details());
+            let decoded = remote_exception_to_error(reader);
+            assert_eq!(decoded.kind, kind);
+            assert_eq!(decoded.extra(), "remote exception: detailed");
+            assert_eq!(decoded.get_detail(10), Some(&b"alpha"[..]));
+            assert_eq!(decoded.get_detail(20), Some(&b""[..]));
+            assert_eq!(decoded.get_detail(30), None);
+        }
+
+        // A detail entry whose `data` pointer is null is ignored (matching capnproto-c++).
+        let mut msg = capnp::message::Builder::new_default();
+        {
+            let mut exc = msg.init_root::<exception::Builder>();
+            exc.set_type(exception::Type::Failed);
+            exc.set_reason("null detail data");
+            let mut details = exc.init_details(2);
+            details.reborrow().get(0).set_detail_id(1);
+            let mut second = details.get(1);
+            second.set_detail_id(2);
+            second.set_data(b"present");
+        }
+        let decoded =
+            remote_exception_to_error(msg.get_root_as_reader::<exception::Reader>().unwrap());
+        assert_eq!(decoded.get_detail(1), None);
+        assert_eq!(decoded.get_detail(2), Some(&b"present"[..]));
+    }
+}
+
+#[cfg(test)]
+mod request_size_tests {
+    use super::*;
+    use crate::VatNetwork;
+    use crate::rpc_twoparty_capnp::Side;
+
+    /// What the RPC system asked the connection for, per outgoing message.
+    #[derive(Default)]
+    struct Recorded {
+        first_segment_words: Vec<u32>,
+        sent_segment_counts: Vec<usize>,
+    }
+
+    struct RecordingConnection {
+        inner: Box<dyn crate::Connection<Side>>,
+        recorded: Arc<Lock<Recorded>>,
+    }
+
+    impl crate::Connection<Side> for RecordingConnection {
+        fn get_peer_vat_id(&self) -> Side {
+            self.inner.get_peer_vat_id()
+        }
+        fn new_outgoing_message(&mut self, words: u32) -> Box<dyn crate::OutgoingMessage> {
+            self.recorded.borrow_mut().first_segment_words.push(words);
+            Box::new(RecordingMessage {
+                inner: self.inner.new_outgoing_message(words),
+                recorded: self.recorded.clone(),
+            })
+        }
+        fn receive_incoming_message(
+            &mut self,
+        ) -> Promise<Option<Box<dyn crate::IncomingMessage>>, Error> {
+            Promise::from_future(future::pending())
+        }
+        fn shutdown(&mut self, result: capnp::Result<()>) -> Promise<(), Error> {
+            self.inner.shutdown(result)
+        }
+    }
+
+    struct RecordingMessage {
+        inner: Box<dyn crate::OutgoingMessage>,
+        recorded: Arc<Lock<Recorded>>,
+    }
+
+    impl crate::OutgoingMessage for RecordingMessage {
+        fn get_body(&mut self) -> capnp::Result<any_pointer::Builder<'_>> {
+            self.inner.get_body()
+        }
+        fn get_body_as_reader(&self) -> capnp::Result<any_pointer::Reader<'_>> {
+            self.inner.get_body_as_reader()
+        }
+        fn send(
+            self: Box<Self>,
+        ) -> (
+            Promise<(), Error>,
+            Arc<capnp::message::Builder<capnp::message::HeapAllocator>>,
+        ) {
+            let (promise, message) = self.inner.send();
+            let segments = message.get_segments_for_output().len();
+            self.recorded
+                .borrow_mut()
+                .sent_segment_counts
+                .push(segments);
+            (promise, message)
+        }
+        fn take(self: Box<Self>) -> capnp::message::Builder<capnp::message::HeapAllocator> {
+            self.inner.take()
+        }
+        fn size_in_words(&self) -> usize {
+            self.inner.size_in_words()
+        }
+    }
+
+    fn new_connection_state() -> (
+        TaskSet<Error>,
+        Arc<ConnectionState<Side>>,
+        Arc<Lock<Recorded>>,
+    ) {
+        let mut network = crate::twoparty::VatNetwork::new(
+            futures::io::Cursor::new(Vec::<u8>::new()),
+            futures::io::Cursor::new(Vec::<u8>::new()),
+            Side::Client,
+            Default::default(),
+        );
+        let recorded = Arc::new(Lock::new(Recorded::default()));
+        let connection = RecordingConnection {
+            inner: network.connect(Side::Server).unwrap(),
+            recorded: recorded.clone(),
+        };
+        let (disconnect, _disconnected) = oneshot::channel();
+        let (tasks, state) = ConnectionState::new(
+            broken::new_cap(Error::failed("unused bootstrap".into())),
+            Box::new(connection),
+            disconnect,
+        );
+        (tasks, state, recorded)
+    }
+
+    fn first_segment_words_for(size_hint: Option<capnp::MessageSize>) -> u32 {
+        let (_tasks, state, recorded) = new_connection_state();
+        let target = ConnectionState::import(&state, 7, false);
+        let _request = target.new_call(0, 0, size_hint);
+        let words = recorded.borrow().first_segment_words.clone();
+        assert_eq!(words.len(), 1);
+        words[0]
+    }
+
+    // Expected sizes follow the C++ implementation's `firstSegmentSize()` for an RPC call:
+    // the hint, 4 words per capability plus the cap table's list tag, plus 31 words for the
+    // Call envelope (root pointer, Message, Call, Payload, MessageTarget, PromisedAnswer
+    // and 16 words of pipeline ops), with the hint itself capped at 2^20 words.
+
+    #[test]
+    fn call_without_size_hint_keeps_the_default_first_segment() {
+        assert_eq!(first_segment_words_for(None), 1024);
+    }
+
+    #[test]
+    fn call_first_segment_is_sized_from_its_hint() {
+        let hint = |word_count, cap_count| {
+            Some(capnp::MessageSize {
+                word_count,
+                cap_count,
+            })
+        };
+        assert_eq!(first_segment_words_for(hint(0, 0)), 31);
+        assert_eq!(first_segment_words_for(hint(100, 0)), 131);
+        assert_eq!(first_segment_words_for(hint(100, 2)), 140);
+    }
+
+    #[test]
+    fn call_size_hint_is_capped() {
+        let hint = |word_count, cap_count| {
+            Some(capnp::MessageSize {
+                word_count,
+                cap_count,
+            })
+        };
+        let capped = (1 << 20) + 31;
+        assert_eq!(first_segment_words_for(hint(u64::MAX, 1)), capped);
+        assert_eq!(first_segment_words_for(hint(0, u32::MAX)), capped);
+    }
+
+    /// A capability from outside the connection that records the size hint of each call
+    /// made on it.
+    struct HintRecordingHook {
+        inner: Box<dyn ClientHook>,
+        hints: Arc<Lock<Vec<Option<capnp::MessageSize>>>>,
+    }
+
+    impl ClientHook for HintRecordingHook {
+        fn add_ref(&self) -> Box<dyn ClientHook> {
+            Box::new(Self {
+                inner: self.inner.add_ref(),
+                hints: self.hints.clone(),
+            })
+        }
+        fn new_call(
+            &self,
+            interface: u64,
+            method: u16,
+            hint: Option<capnp::MessageSize>,
+        ) -> capnp::capability::Request<any_pointer::Owned, any_pointer::Owned> {
+            self.hints.borrow_mut().push(hint);
+            self.inner.new_call(interface, method, hint)
+        }
+        fn call(
+            &self,
+            interface: u64,
+            method: u16,
+            params: Box<dyn ParamsHook>,
+            results: Box<dyn ResultsHook>,
+        ) -> Promise<(), Error> {
+            self.inner.call(interface, method, params, results)
+        }
+        fn get_brand(&self) -> usize {
+            self.inner.get_brand()
+        }
+        fn get_ptr(&self) -> usize {
+            self.inner.get_ptr()
+        }
+        fn get_resolved(&self) -> Option<Box<dyn ClientHook>> {
+            None
+        }
+        fn when_more_resolved(&self) -> Option<Promise<Box<dyn ClientHook>, Error>> {
+            None
+        }
+        fn when_resolved(&self) -> Promise<(), Error> {
+            default_when_resolved_impl(self)
+        }
+    }
+
+    /// Builds a call with 1000 words of params on an imported promise, resolves the promise
+    /// to a capability outside the connection, then sends the call, which makes the RPC
+    /// system redirect it. Returns the size hints the redirected call was made with.
+    fn hints_for_redirected_call(streaming: bool) -> Vec<Option<capnp::MessageSize>> {
+        let (_tasks, state, _recorded) = new_connection_state();
+        let promise = ConnectionState::import(&state, 7, true);
+        let mut request = promise.new_call(0, 0, None);
+        request
+            .get(&mut ::capnp::message::Budget::unbounded())
+            .initn_as::<capnp::data::Builder>(8 * 1000);
+
+        let hints = Arc::new(Lock::new(Vec::new()));
+        let resolution = Box::new(HintRecordingHook {
+            inner: broken::new_cap(Error::failed("unused".into())),
+            hints: hints.clone(),
+        });
+        let promise_client = state.imports.borrow().slots[&7]
+            .promise_client_to_resolve
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .unwrap();
+        promise_client.borrow_mut().resolve(Ok(resolution));
+
+        if streaming {
+            drop(request.hook.send_streaming());
+        } else {
+            drop(request.send());
+        }
+        std::mem::take(&mut *hints.borrow_mut())
+    }
+
+    #[test]
+    fn redirected_call_passes_its_params_size_on() {
+        let expected = Some(capnp::MessageSize {
+            word_count: 1000,
+            cap_count: 0,
+        });
+        assert_eq!(hints_for_redirected_call(false), [expected]);
+        assert_eq!(hints_for_redirected_call(true), [expected]);
+    }
+
+    #[test]
+    fn hinted_call_whose_params_fill_the_hint_is_sent_in_one_segment() {
+        const PARAMS_BYTES: u32 = 8 * 1000;
+        let (_tasks, state, recorded) = new_connection_state();
+        let target = ConnectionState::import(&state, 7, false);
+        let mut request = target.new_call(
+            0,
+            0,
+            Some(capnp::MessageSize {
+                word_count: u64::from(PARAMS_BYTES / 8),
+                cap_count: 0,
+            }),
+        );
+        request
+            .get(&mut ::capnp::message::Budget::unbounded())
+            .initn_as::<capnp::data::Builder>(PARAMS_BYTES);
+        drop(request.send());
+        assert_eq!(recorded.borrow().sent_segment_counts, [1]);
+    }
+}

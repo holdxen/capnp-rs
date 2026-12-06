@@ -1,9 +1,5 @@
-# capnp-futures
+[![crates.io](https://img.shields.io/crates/v/capnp-futures.svg)](https://crates.io/crates/capnp-futures)
 
-Asynchronous reading and writing of Cap'n Proto messages.
+[documentation](https://docs.rs/capnp-futures/)
 
-Skeleton: `read_message` returns an `impl Future + Send`, and a test pins that
-property down. Streaming readers/writers come later.
-
-Because the runtime's message types are immutable and `Sync`, futures can hold
-borrowed segments across `await` points without becoming `!Send`.
+Asynchronous reading and writing of Cap'n Proto messages in Rust.

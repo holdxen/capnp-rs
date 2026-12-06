@@ -1,0 +1,18 @@
+[package]
+name = "capnp-diff"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# The two implementations under comparison. Same package name and version, different
+# sources, so both are renamed.
+capnp-rs = { package = "capnp", path = "../capnp" }
+capnp-upstream = { package = "capnp", git = "https://github.com/capnproto/capnproto-rust.git", tag = "capnp-v0.28.3" }
+
+[build-dependencies]
+capnpc-rs = { package = "capnpc", path = "../capnpc" }
+capnpc-upstream = { package = "capnpc", git = "https://github.com/capnproto/capnproto-rust.git", tag = "capnp-v0.28.3" }
+
+[lints]
+workspace = true

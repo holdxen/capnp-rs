@@ -1,21 +1,33 @@
 [package]
-name = "capnpc"
-description = "Cap'n Proto schema code generation, driven from build.rs."
-readme = "README.md"
-keywords = ["encoding", "protocol", "serialization", "codegen"]
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
-authors.workspace = true
 
-[dependencies]
-capnp.workspace = true
+name = "capnpc"
+version = "0.28.3"
+authors = [ "David Renshaw <dwrenshaw@gmail.com>" ]
+license = "MIT"
+description = "Cap'n Proto code generation"
+repository = "https://github.com/capnproto/capnproto-rust"
+documentation = "https://docs.rs/capnpc/"
+edition = "2024"
+rust-version.workspace = true
+
+readme = "README.md"
+
+keywords = ["encoding", "protocol", "serialization"]
 
 [[bin]]
+
 name = "capnpc-rust"
-path = "src/main.rs"
+path = "src/capnpc-rust.rs"
+
+[[bin]]
+
+name = "capnpc-rust-bootstrap"
+path = "src/capnpc-rust-bootstrap.rs"
+
+
+[dependencies.capnp]
+version = "0.28.3"
+path = "../capnp"
 
 [lints]
 workspace = true

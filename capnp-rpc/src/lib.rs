@@ -1,1071 +1,601 @@
-//! Cap'n Proto RPC, level 1.
+// Copyright (c) 2013-2017 Sandstorm Development Group, Inc. and contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+
+//! An implementation of the [Cap'n Proto remote procedure call](https://capnproto.org/rpc.html)
+//! protocol. Includes all [Level 1](https://capnproto.org/rpc.html#protocol-features) features.
 //!
-//! ## What is implemented
+//! # Example
 //!
-//! The message-level protocol, not just an in-process abstraction:
-//! bootstrap, call, return, finish, release, promise pipelining (empty and stepped
-//! transforms, plus calls queued before their answer exists), and result
-//! capabilities. `wire` builds and parses the envelopes, `loop_` decides what a frame
-//! means, `connection` applies that to the tables, and `tcp` carries frames over a
-//! socket.
-//!
-//! ## Where to start
-//!
-//! A connection is driven by two directions: it produces frames and it consumes them.
-//! This is the first half — start a bootstrap question and get the frame that asks the
-//! peer for its root capability:
-//!
-//! ```
-//! use std::sync::Arc;
-//! use capnp_rpc::connection::Connection;
-//! use capnp_rpc::{Capability, Params, Results};
-//!
-//! // The peer's root capability. Real code implements `call`; this one refuses.
-//! struct Refuse;
-//! #[capnp_rpc::async_trait]
-//! impl Capability for Refuse {
-//!     fn id(&self) -> u64 { 1 }
-//!     async fn call(
-//!         self: Arc<Self>,
-//!         _interface_id: u64,
-//!         _method: u16,
-//!         _params: Params,
-//!     ) -> capnp::error::Result<Results> {
-//!         Err(capnp::error::Error::RemoteRecurring)
-//!     }
+//! ```capnp
+//! # Cap'n Proto schema
+//! interface Foo {
+//!     identity @0 (x: UInt32) -> (y: UInt32);
 //! }
-//!
-//! let server = Connection::new(Some(Arc::new(Refuse)));
-//! // An incoming `Bootstrap` frame produces the `Return` that names its export.
-//! let (question, request) = Connection::new(None).start_bootstrap()?;
-//! // Questions are numbered from 0 on a fresh connection; the id is what a
-//! // `PromisedAnswer` would name, so it is part of the protocol, not a handle.
-//! assert_eq!(question, 0, "the first question id");
-//! # let _ = (server, request);
-//! # Ok::<(), capnp::error::Error>(())
 //! ```
-//!
-//! Framing, the question/answer/export tables, pipelining and the `Finish` discipline
-//! are the library's business; an implementation writes only business logic. The
-//! `hello_world` example is the same thing over a socket with generated bindings.
-//!
-//! Framing, the question/answer/export tables, pipelining and the `Finish` discipline
-//!
-//! ## Writing a server method
-//!
-//! The generated `Server` trait hands a method its params as an opaque [`Params`] and
-//! expects a [`Results`] back. Both sides convert through generated code, so no word
-//! count or pointer slot is written by hand:
 //!
 //! ```ignore
-//! async fn say_hello(self: &Arc<Self>, params: Params) -> Result<Results> {
-//!     // Bytes -> typed reader, root resolved by the generated `read`.
-//!     let reader = params.reader()?;
-//!     let mut budget = Budget::new(1 << 20);
-//!     let params = hello::say_hello_params::Reader::read(&reader, &mut budget)?;
-//!     let name = params.get_request(&mut budget)?.get_name(&mut budget)?;
-//!
-//!     // Typed builder -> message -> `Results`; `new_root` knows the struct's shape and
-//!     // `from_message` serializes once, at the end.
-//!     let mut message = capnp::message::MessageBuilder::new_default();
-//!     let results = hello::say_hello_results::Builder::new_root(&mut message)?;
-//!     results.init_reply(&mut message)?.set_message(&mut message, name)?;
-//!     Results::from_message(message)
+//! // Rust server defining an implementation of Foo.
+//! struct FooImpl;
+//! impl foo::Server for FooImpl {
+//!     async fn identity(
+//!         self: Arc<Self>,
+//!         params: foo::IdentityParams,
+//!         mut results: foo::IdentityResults
+//!     ) -> Result<(), ::capnp::Error> {
+//!         let x = params.get()?.get_x();
+//!         results.get().set_y(x);
+//!         Ok(())
+//!     }
 //! }
 //! ```
 //!
-//! A result that names capabilities uses
-//! [`Results::from_message_with_cap_table`]; see the `calculator` example.
+//! ```ignore
+//! // Rust client calling a remote implementation of Foo.
+//! let mut request = foo_client.identity_request();
+//! request.get().set_x(123);
+//! let promise = request.send().promise.and_then(|response| {
+//!     println!("results = {}", response.get()?.get_y());
+//!     Ok(())
+//! });
+//! ```
 //!
-//! ## Where the locks live (decision D8)
-//!
-//! Capabilities are shared, reference-counted handles. That is a semantic requirement,
-//! not an implementation detail, so this crate uses `Arc` and synchronization freely:
-//! `std::sync::Mutex` guards the question/answer/export tables, the outbound frame
-//! queue and the pending-reply map (which is also where a parked call's waker lives,
-//! because a waker may be invoked from whichever thread owns the event source), and
-//! [`TaskTable`](tasks::TaskTable) keeps one `AtomicU64` for the started-task count.
-//!
-//! What it must not do is push any of that into `capnp`: reading or writing a field
-//! there never takes a lock, holds no atomics and contains no `unsafe`. The boundary is
-//! enforced by the workspace's `unsafe_code = "forbid"` plus the CI contract job.
+//! For a more complete example, see <https://github.com/capnproto/capnproto-rust/tree/master/capnp-rpc/examples/calculator>
 
 #![forbid(unsafe_code)]
+use crate::lock::Lock;
+use capnp::Error;
+use capnp::capability::Promise;
+use capnp::private::capability::ClientHook;
+use futures::channel::oneshot;
+use futures::{Future, FutureExt, TryFutureExt};
+use std::pin::Pin;
+use std::sync::{Arc, Weak};
+use std::task::{Context, Poll};
 
-pub mod connection;
-pub mod loop_;
-pub mod tables;
-pub mod tasks;
-pub mod tcp;
-pub mod walk;
-pub mod wire;
+pub use crate::rpc::Disconnector;
+use crate::task_set::TaskSet;
 
-// Re-exported so generated code can write `#[::capnp_rpc::async_trait]` without every
-// downstream crate taking a direct dependency on the macro.
-pub use async_trait::async_trait;
+pub use crate::reconnect::{SetTarget, auto_reconnect, lazy_auto_reconnect};
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+/// Code generated from
+/// [rpc.capnp](https://github.com/capnproto/capnproto/blob/master/c%2B%2B/src/capnp/rpc.capnp).
+pub mod rpc_capnp;
 
-use capnp::error::{Error, Result};
-use capnp::message::Reader;
+/// Code generated from
+/// [rpc-twoparty.capnp](https://github.com/capnproto/capnproto/blob/master/c%2B%2B/src/capnp/rpc-twoparty.capnp).
+pub mod rpc_twoparty_capnp;
 
-/// A capability: something that can receive method calls.
+/// Like [`try!()`], but for functions that return a [`Promise<T, E>`] rather than a [`Result<T, E>`].
 ///
-/// Implementors decide their own method dispatch; the RPC layer only guarantees that a
-/// call reaches them with a params payload and gets a results payload back.
-#[async_trait::async_trait]
-pub trait Capability: Send + Sync {
-    /// Provides a stable identifier for this capability within its owning message.
-    fn id(&self) -> u64;
-    /// How this capability should be described to the peer it is being sent to.
-    ///
-    /// `None` means "I am implemented locally": the sender exports me and names the
-    /// resulting export id as `senderHosted`. A capability that is itself an *import*
-    /// from that same peer returns `Some(ReceiverHosted(my_import_id))` instead, so the
-    /// peer recognises its own object and no round trip is introduced.
-    ///
-    /// The distinction is not cosmetic: a `senderHosted` id names an object in the
-    /// **sender's** export space, a `receiverHosted` id in the **receiver's**. Confusing
-    /// them resolves the descriptor to an unrelated capability.
-    fn describe(&self) -> Option<wire::CapDescriptor> {
-        None
-    }
-
-    /// This capability as a [`Cap`](connection::Cap), when it is an import.
-    ///
-    /// ## Why an `Option` rather than a `Cap`
-    ///
-    /// A capability that lives in this process has no export to address: calling it is
-    /// a direct invocation, not a frame onto the wire. Only an imported one knows a
-    /// connection and an export id. `None` therefore means "call me directly", which is
-    /// what [`Capability::call`] already does for every capability.
-    ///
-    /// ## What this is for
-    ///
-    /// A capability received in a result arrives as `Arc<dyn Capability>` — the type
-    /// erases whether it is local or remote, and a caller that wants a generated client
-    /// needs a `Cap`. This recovers it without a downcast on the concrete type.
-    fn as_cap(&self) -> Option<connection::Cap> {
-        None
-    }
-
-    /// Invokes `method` of `interface_id` with `params`, producing a results payload.
-    ///
-    /// ## Why the interface id is an argument
-    ///
-    /// A `CapDescriptor` names an object but says nothing about what interface it
-    /// implements, and neither does a [`Cap`](connection::Cap): the same export can be
-    /// called through several interfaces. So the id has to come from the caller's
-    /// schema — generated code passes its own `TYPE_ID`. A remote handle forwards it
-    /// verbatim into `Call.interfaceId`; a local server uses it to check the call was
-    /// addressed to an interface it actually implements, which is the check a
-    /// reference implementation performs.
-    ///
-    /// The receiver is `Arc<Self>` rather than `&self` so the returned future does not
-    /// borrow the capability: it must be `'static` to be parked in the connection's task
-    /// list and resumed by a later poll. A capability that needs its own state across an
-    /// `await` clones the `Arc` it was given.
-    ///
-    /// Everything is `Send` so a work-stealing executor can move a task between threads.
-    async fn call(
-        self: Arc<Self>,
-        interface_id: u64,
-        method: u16,
-        params: Params,
-    ) -> Result<Results>;
-}
-
-/// The capabilities a payload's pointer indices refer to.
-///
-/// Cap'n Proto messages do not carry capabilities: they carry *indices*, and the
-/// table that turns an index into a callable object travels alongside the message. A
-/// payload without its table is incomplete in a way that is easy to miss, because
-/// every index still reads as a plausible number — so `Params` and `Results` both
-/// carry the table and every consumer receives it.
-///
-/// This is also why a `Results` cannot be forwarded to another peer by copying its
-/// bytes: the indices would name entries in the *third* peer's table, which have
-/// nothing to do with the ones the original sender meant.
-#[derive(Clone, Default)]
-pub struct CapTable {
-    /// One slot per `CapDescriptor`. `None` is a descriptor the writer marked
-    /// `CapDescriptor.none`, which is a legal table entry meaning "no capability":
-    /// it must keep its position, or every later index would name the wrong object.
-    slots: Vec<Option<Arc<dyn Capability>>>,
-}
-
-impl core::fmt::Debug for CapTable {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        // A capability has no printable form beyond its own id, which is what a
-        // reader of a debug dump actually wants: which table slot names what object.
-        let ids: Vec<Option<u64>> = self
-            .slots
-            .iter()
-            .map(|c| c.as_ref().map(|c| c.id()))
-            .collect();
-        f.debug_struct("CapTable").field("ids", &ids).finish()
-    }
-}
-
-impl CapTable {
-    /// A table with no capabilities.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// A table holding `capabilities`, indexed from zero.
-    #[must_use]
-    pub fn from_capabilities(capabilities: Vec<Arc<dyn Capability>>) -> Self {
-        Self {
-            slots: capabilities.into_iter().map(Some).collect(),
-        }
-    }
-
-    /// A table with the given slots, `None` standing for a null descriptor.
-    #[must_use]
-    pub fn from_slots(slots: Vec<Option<Arc<dyn Capability>>>) -> Self {
-        Self { slots }
-    }
-
-    /// The capability at `index`, if the table has one there.
-    ///
-    /// A null slot and an out-of-range index both yield `None`, because a consumer
-    /// can do nothing in either case; the distinction only matters when the table is
-    /// sent onward, which is what [`Self::slots`] exists for.
-    #[must_use]
-    pub fn get(&self, index: u32) -> Option<Arc<dyn Capability>> {
-        usize::try_from(index)
-            .ok()
-            .and_then(|i| self.slots.get(i))
-            .and_then(Clone::clone)
-    }
-
-    /// Every slot, including the null ones, in wire order.
-    #[must_use]
-    pub fn slots(&self) -> &[Option<Arc<dyn Capability>>] {
-        &self.slots
-    }
-
-    /// Number of entries.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.slots.len()
-    }
-
-    /// Whether the table is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
-    }
-}
-
-/// A capability that refuses every call with one fixed error.
-///
-/// ## What it is for
-///
-/// A membrane, a proxy, or a `Resolve` that failed needs a capability that *exists*
-/// but rejects everything. Returning `None` or omitting the descriptor would be a
-/// different statement — "no capability" — and a caller that received one would have to
-/// handle two shapes for the same situation.
-///
-/// ## What the error can carry
-///
-/// [`capnp::error::Error`] is `Copy` and shared with the no-heap build, so it cannot carry
-/// the caller's text. This type keeps the text and prints it on the first refused call,
-/// then reports [`capnp::error::Error::RemoteRecurring`]: the refusal will happen again
-/// for every call, which is the kind a caller can act on. A caller that needs the text
-/// programmatically should keep it alongside the capability instead of relying on the
-/// error value.
-#[derive(Clone, Debug)]
-pub struct BrokenCap {
-    /// The reason, printed when a call is refused.
-    reason: Arc<String>,
-}
-
-impl BrokenCap {
-    /// A capability that refuses every call with `reason`.
-    #[must_use]
-    pub fn new(reason: impl Into<String>) -> Self {
-        Self {
-            reason: Arc::new(reason.into()),
-        }
-    }
-
-    /// The reason this capability gives.
-    #[must_use]
-    pub fn reason(&self) -> &str {
-        &self.reason
-    }
-}
-
-#[async_trait::async_trait]
-impl Capability for BrokenCap {
-    fn id(&self) -> u64 {
-        // A stable id derived from the reason, so two broken capabilities with the same
-        // text are the same object as far as a capability table is concerned.
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for byte in self.reason.as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_001b);
-        }
-        hash
-    }
-
-    async fn call(
-        self: Arc<Self>,
-        _interface_id: u64,
-        _method: u16,
-        _params: Params,
-    ) -> Result<Results> {
-        // The text travels here rather than through the error: `Error` is `Copy`.
-        eprintln!("broken capability called: {}", self.reason);
-        Err(capnp::error::Error::RemoteRecurring)
-    }
-}
-
-/// A parameters payload: bytes owned by the RPC layer, parsed on demand.
-///
-/// It deliberately stores **only** the bytes. A `Reader` borrows its buffer, so keeping
-/// both in one struct would need a self-referential borrow, which safe Rust cannot
-/// express. Re-parsing on each access is cheap here — the segment table walk is a few
-/// word reads — and it keeps the whole crate free of `unsafe`.
-pub struct Params {
-    bytes: Arc<Vec<u8>>,
-    cap_table: CapTable,
-    /// Where the content root lives in `bytes`. `Some((0, 0))` for a caller-built
-    /// message; `Some((segment, word))` for a payload received over RPC, whose
-    /// content sits inside the `Call`/`Return` envelope. `None` for absent content.
-    root_location: Option<(usize, usize)>,
-}
-
-impl core::fmt::Debug for Params {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Params")
-            .field("bytes", &self.bytes.len())
-            .field("capabilities", &self.cap_table.len())
-            .field("root_location", &self.root_location)
-            .finish()
-    }
-}
-
-impl Params {
-    /// Wraps bytes that are known to contain one message, with no capabilities.
-    ///
-    /// # Errors
-    /// [`Error::Truncated`] when the bytes are not a parseable message.
-    pub fn new(bytes: Arc<Vec<u8>>) -> Result<Self> {
-        Self::with_cap_table(bytes, CapTable::new())
-    }
-
-    /// Wraps bytes plus the capabilities their pointer indices refer to.
-    ///
-    /// # Errors
-    /// [`Error::Truncated`] when the bytes are not a parseable message.
-    pub fn with_cap_table(bytes: Arc<Vec<u8>>, cap_table: CapTable) -> Result<Self> {
-        // Validate eagerly so a malformed payload is rejected at the boundary rather
-        // than halfway through a call.
-        Reader::new(&bytes)?;
-        Ok(Self {
-            bytes,
-            cap_table,
-            root_location: Some((0, 0)),
-        })
-    }
-
-    /// Wraps an inbound payload whose content root sits at `(segment, word)` of
-    /// a larger frame, avoiding a copy into a standalone message.
-    pub(crate) fn with_root(
-        bytes: Arc<Vec<u8>>,
-        cap_table: CapTable,
-        root_location: Option<(usize, usize)>,
-    ) -> Result<Self> {
-        match root_location {
-            Some((seg, word)) => Reader::with_root(&bytes, seg, word)?,
-            None => Reader::with_null_root(&bytes)?,
-        };
-        Ok(Self {
-            bytes,
-            cap_table,
-            root_location,
-        })
-    }
-
-    /// Where the content root lives: `(segment, word)`.
-    #[must_use]
-    pub(crate) fn root_location(&self) -> Option<(usize, usize)> {
-        self.root_location
-    }
-
-    /// The capabilities this payload's pointer indices refer to.
-    #[must_use]
-    pub fn cap_table(&self) -> &CapTable {
-        &self.cap_table
-    }
-
-    /// The raw bytes.
-    #[must_use]
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    /// A reader over this payload.
-    ///
-    /// Returns the `Reader` rather than a root handle: a handle would borrow a reader
-    /// local to this call. Callers resolve the root from the returned reader, which
-    /// borrows `self.bytes` and therefore has the right lifetime.
-    ///
-    /// # Errors
-    /// Propagates parse errors.
-    pub fn reader(&self) -> Result<Reader<'_>> {
-        match self.root_location {
-            Some((seg, word)) => Reader::with_root(&self.bytes, seg, word),
-            None => Reader::with_null_root(&self.bytes),
-        }
-    }
-}
-
-/// A results payload, mirroring [`Params`].
-pub struct Results {
-    bytes: Arc<Vec<u8>>,
-    cap_table: CapTable,
-    /// Where the content root lives within `bytes`; see [`Params`].
-    root_location: Option<(usize, usize)>,
-}
-
-impl core::fmt::Debug for Results {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Results")
-            .field("bytes", &self.bytes.len())
-            .field("capabilities", &self.cap_table.len())
-            .field("root_location", &self.root_location)
-            .finish()
-    }
-}
-
-impl Results {
-    /// Wraps bytes that are known to contain one message, with no capabilities.
-    ///
-    /// # Errors
-    /// [`Error::Truncated`] when the bytes are not a parseable message.
-    pub fn new(bytes: Arc<Vec<u8>>) -> Result<Self> {
-        Self::with_cap_table(bytes, CapTable::new())
-    }
-
-    /// Wraps bytes plus the capabilities their pointer indices refer to.
-    ///
-    /// # Errors
-    /// [`Error::Truncated`] when the bytes are not a parseable message.
-    pub fn with_cap_table(bytes: Arc<Vec<u8>>, cap_table: CapTable) -> Result<Self> {
-        Reader::new(&bytes)?;
-        Ok(Self {
-            bytes,
-            cap_table,
-            root_location: Some((0, 0)),
-        })
-    }
-
-    /// Turns a message a server method built into a results payload.
-    ///
-    /// This is the counterpart of [`crate::Params::reader`]: build the root with
-    /// `XxxResults::Builder::new_root(&mut message)`, fill it in, then hand the
-    /// finished message here. Serializing is handled once, here, rather than at
-    /// every method body.
-    ///
-    /// # Errors
-    /// [`Error::Truncated`] when the message does not serialize to a parseable payload.
-    #[allow(clippy::needless_pass_by_value)] // taking the message ends the caller's ability to keep writing it
-    pub fn from_message<A: capnp::message::Allocator>(
-        message: capnp::message::Builder<A>,
-    ) -> Result<Self> {
-        Self::new(Arc::new(message.to_bytes()?))
-    }
-
-    /// Like [`Self::from_message`], for a result that names capabilities.
-    ///
-    /// `cap_table` describes each pointer index the payload references; see
-    /// [`Self::with_cap_table`].
-    ///
-    /// # Errors
-    /// [`Error::Truncated`] when the message does not serialize to a parseable payload.
-    #[allow(clippy::needless_pass_by_value)] // same reason as `from_message`
-    pub fn from_message_with_cap_table<A: capnp::message::Allocator>(
-        message: capnp::message::Builder<A>,
-        cap_table: CapTable,
-    ) -> Result<Self> {
-        Self::with_cap_table(Arc::new(message.to_bytes()?), cap_table)
-    }
-
-    /// Wraps an inbound payload whose content root sits at `(segment, word)` of
-    /// a larger frame, avoiding a copy into a standalone message.
-    pub(crate) fn with_root(
-        bytes: Arc<Vec<u8>>,
-        cap_table: CapTable,
-        root_location: Option<(usize, usize)>,
-    ) -> Result<Self> {
-        match root_location {
-            Some((seg, word)) => Reader::with_root(&bytes, seg, word)?,
-            None => Reader::with_null_root(&bytes)?,
-        };
-        Ok(Self {
-            bytes,
-            cap_table,
-            root_location,
-        })
-    }
-
-    /// The raw bytes.
-    #[must_use]
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    /// A shared handle to the bytes, for callers that need to retain them.
-    ///
-    /// Prefer this over `Arc::new(self.bytes().to_vec())`: the bytes are already
-    /// reference counted, so wrapping them again copies the whole message.
-    #[must_use]
-    pub fn bytes_arc(&self) -> Arc<Vec<u8>> {
-        Arc::clone(&self.bytes)
-    }
-
-    /// The capabilities this result's pointer indices refer to.
-    #[must_use]
-    pub fn cap_table(&self) -> &CapTable {
-        &self.cap_table
-    }
-
-    /// A reader over this payload.
-    ///
-    /// # Errors
-    /// Propagates parse errors.
-    pub fn reader(&self) -> Result<Reader<'_>> {
-        match self.root_location {
-            Some((seg, word)) => Reader::with_root(&self.bytes, seg, word),
-            None => Reader::with_null_root(&self.bytes),
-        }
-    }
-}
-
-/// A registry of capabilities, addressable by id.
-///
-/// Uses a `Mutex` because calls may come from several threads; that is the D8 tradeoff,
-/// and it stays entirely inside this crate.
-#[derive(Default, Clone)]
-pub struct Registry {
-    capabilities: Arc<Mutex<HashMap<u64, Arc<dyn Capability>>>>,
-}
-
-impl Registry {
-    /// An empty registry.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Registers `capability` under its own id, replacing any previous entry.
-    ///
-    /// # Errors
-    /// Returns [`Error::BuildFailed`] when the lock is poisoned.
-    pub fn register(&self, capability: Arc<dyn Capability>) -> Result<()> {
-        let id = capability.id();
-        let mut map = self
-            .capabilities
-            .lock()
-            .map_err(|_| Error::BuildFailed("capability registry is poisoned"))?;
-        map.insert(id, capability);
-        Ok(())
-    }
-
-    /// Looks a capability up by id.
-    ///
-    /// # Errors
-    /// - [`Error::BuildFailed`] when the lock is poisoned.
-    /// - [`Error::BuildFailed`] when the id is unknown.
-    pub fn get(&self, id: u64) -> Result<Arc<dyn Capability>> {
-        let map = self
-            .capabilities
-            .lock()
-            .map_err(|_| Error::BuildFailed("capability registry is poisoned"))?;
-        map.get(&id)
-            .cloned()
-            .ok_or(Error::BuildFailed("no capability with that id"))
-    }
-
-    /// Number of registered capabilities.
-    ///
-    /// # Errors
-    /// Returns [`Error::BuildFailed`] when the lock is poisoned.
-    pub fn len(&self) -> Result<usize> {
-        let map = self
-            .capabilities
-            .lock()
-            .map_err(|_| Error::BuildFailed("capability registry is poisoned"))?;
-        Ok(map.len())
-    }
-
-    /// Whether no capability is registered.
-    ///
-    /// # Errors
-    /// Returns [`Error::BuildFailed`] when the lock is poisoned.
-    pub fn is_empty(&self) -> Result<bool> {
-        Ok(self.len()? == 0)
-    }
-
-    /// Calls a method on the capability `id`.
-    ///
-    /// # Errors
-    /// - [`Error::BuildFailed`] when the id is unknown.
-    /// - Whatever the capability's own `call` returns.
-    pub async fn call(
-        &self,
-        id: u64,
-        interface_id: u64,
-        method: u16,
-        params: Params,
-    ) -> Result<Results> {
-        let capability = self.get(id)?;
-        capability.call(interface_id, method, params).await
-    }
-}
-
-/// A handle to a capability, by id, that must go through a [`Registry`].
-///
-/// Holding an `Arc<dyn Capability>` directly would couple callers to the transport; a
-/// client keeps only an id, which is what the wire protocol will carry.
-#[derive(Clone)]
-pub struct Client {
-    id: u64,
-    registry: Registry,
-}
-
-impl Client {
-    /// A client for `id` within `registry`. The id is not validated until a call.
-    #[must_use]
-    pub fn new(id: u64, registry: Registry) -> Self {
-        Self { id, registry }
-    }
-
-    /// This client's capability id.
-    #[must_use]
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    /// Calls `method` of `interface_id` with `params`.
-    ///
-    /// # Errors
-    /// Propagates lookup and capability errors.
-    pub async fn call(&self, interface_id: u64, method: u16, params: Params) -> Result<Results> {
-        self.registry
-            .call(self.id, interface_id, method, params)
-            .await
-    }
-}
-
-/// A capability whose interface id is known at runtime, so it can be called
-/// without generated client bindings.
-///
-/// C++ exposes this through `DynamicCapability`. Here the dynamic value layer
-/// (`capnp::schema::Value::Capability`) carries only a table index; the RPC layer
-/// resolves that index to an `Arc<dyn Capability>` and wraps it here. Calling a
-/// method then goes through the same `Capability::call` as a generated client —
-/// no unsafe and no downcast to a concrete generated type.
-pub struct DynamicClient {
-    capability: Arc<dyn Capability>,
-    interface_id: u64,
-}
-
-impl core::fmt::Debug for DynamicClient {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("DynamicClient")
-            .field("interface_id", &self.interface_id)
-            .field("capability_id", &self.capability.id())
-            .finish()
-    }
-}
-
-impl DynamicClient {
-    /// Wraps a capability together with the interface id its methods belong to.
-    pub fn new(capability: Arc<dyn Capability>, interface_id: u64) -> Self {
-        Self {
-            capability,
-            interface_id,
-        }
-    }
-
-    /// The interface id used for every call through this client.
-    #[must_use]
-    pub fn interface_id(&self) -> u64 {
-        self.interface_id
-    }
-
-    /// Calls method `method` with `params_bytes`, returning the results payload.
-    ///
-    /// # Errors
-    /// Propagates parameter parse errors and the capability's own errors.
-    pub async fn call(&self, method: u16, params_bytes: Vec<u8>) -> Result<Results> {
-        let params = Params::new(Arc::new(params_bytes))?;
-        Capability::call(self.capability.clone(), self.interface_id, method, params).await
-    }
-
-    /// Recovers a dynamic client from a capability table index, as carried by
-    /// `capnp::schema::Value::Capability`.
-    ///
-    /// Returns `None` when the index is out of range for `table`.
-    #[must_use]
-    pub fn from_cap_table(table: &CapTable, index: u32, interface_id: u64) -> Option<Self> {
-        let capability = table.get(index)?;
-        Some(Self::new(capability, interface_id))
-    }
-
-    /// Reads an interface field from a results payload through the dynamic value
-    /// layer and returns it as a callable client.
-    ///
-    /// `schema` describes the results root; `field_name` names the interface field.
-    /// The returned client uses `interface_id` for every call — the runtime schema
-    /// does not carry the interface's node id, so the caller supplies it.
-    ///
-    /// Returns `Ok(None)` when the field is null (no capability at that index).
-    ///
-    /// # Errors
-    /// Propagates parse errors when the payload or field is malformed.
-    pub fn from_results_field(
-        results: &Results,
-        schema: &'static capnp::schema::StructSchema,
-        field_name: &str,
-        interface_id: u64,
-    ) -> Result<Option<Self>> {
-        let reader = results.reader()?;
-        let mut budget = capnp::message::Budget::new(1 << 20);
-        let root = reader.root(&mut budget)?;
-        let dynamic = capnp::schema::DynamicStruct::new(root, schema);
-        let value = dynamic.get(field_name)?;
-        match value {
-            capnp::schema::Value::Capability(index) => Ok(Self::from_cap_table(
-                results.cap_table(),
-                index,
-                interface_id,
-            )),
-            capnp::schema::Value::Void => Ok(None), // null interface field
-            _ => Err(Error::BuildFailed("field is not an interface")),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::future::Future;
-
-    /// A capability that returns its params unchanged, so a round trip is observable.
-    struct Echo {
-        id: u64,
-    }
-
-    #[async_trait::async_trait]
-    impl Capability for Echo {
-        fn id(&self) -> u64 {
-            self.id
-        }
-
-        async fn call(
-            self: Arc<Self>,
-            _interface_id: u64,
-            method: u16,
-            _params: Params,
-        ) -> Result<Results> {
-            if method != 0 {
-                return Err(Error::BuildFailed("unknown method"));
-            }
-            Err(Error::BuildFailed("echo has no payload to return"))
-        }
-    }
-
-    fn block_on<F: Future>(fut: F) -> F::Output {
-        use std::task::{Context, Poll, Waker};
-        let waker = Waker::noop();
-        let mut cx = Context::from_waker(waker);
-        let mut fut = std::pin::pin!(fut);
-        loop {
-            match fut.as_mut().poll(&mut cx) {
-                Poll::Ready(v) => return v,
-                Poll::Pending => {}
+/// Unwraps a `Result<T, E>`. In the case of an error `Err(e)`, immediately returns from the
+/// enclosing function with `Promise::err(e)`.
+#[macro_export]
+macro_rules! pry {
+    ($expr:expr_2021) => {
+        match $expr {
+            ::std::result::Result::Ok(val) => val,
+            ::std::result::Result::Err(err) => {
+                return ::capnp::capability::Promise::err(::std::convert::From::from(err))
             }
         }
-    }
-
-    #[test]
-    fn registry_registers_and_looks_up() {
-        let registry = Registry::new();
-        assert!(registry.is_empty().unwrap());
-        registry.register(Arc::new(Echo { id: 7 })).unwrap();
-        assert_eq!(registry.len().unwrap(), 1);
-        assert_eq!(registry.get(7).unwrap().id(), 7);
-    }
-
-    #[test]
-    fn unknown_id_is_an_error() {
-        let registry = Registry::new();
-        assert!(registry.get(99).is_err());
-    }
-
-    #[test]
-    fn client_owns_only_an_id() {
-        let registry = Registry::new();
-        registry.register(Arc::new(Echo { id: 3 })).unwrap();
-        let client = Client::new(3, registry);
-        assert_eq!(client.id(), 3);
-    }
-
-    /// An empty payload is rejected at construction, before any call.
-    #[test]
-    fn empty_payload_is_rejected() {
-        assert!(Params::new(Arc::new(Vec::new())).is_err());
-    }
-
-    /// A call to an unregistered id fails without panicking.
-    #[test]
-    fn call_to_missing_capability_fails() {
-        let empty = Params::new(Arc::new(Vec::new())).unwrap_err();
-        // Constructing the params already fails for empty bytes, so the call path is
-        // exercised with a valid payload instead.
-        let bytes = Arc::new(valid_payload());
-        let params = Params::new(bytes).expect("valid payload");
-        let bad = Client::new(4, Registry::new());
-        let err = block_on(bad.call(0, 0, params));
-        assert!(err.is_err(), "no capability 4 is registered");
-        assert_eq!(empty, Error::Truncated);
-    }
-
-    /// A round trip through the registry reaches the capability and returns its result.
-    #[test]
-    fn call_reaches_a_registered_capability() {
-        /// Reports how many times it was called, so dispatch is observable.
-        struct Counter {
-            calls: Mutex<u32>,
-        }
-
-        #[async_trait::async_trait]
-        impl Capability for Counter {
-            fn id(&self) -> u64 {
-                9
-            }
-
-            async fn call(
-                self: Arc<Self>,
-                _interface_id: u64,
-                method: u16,
-                _params: Params,
-            ) -> Result<Results> {
-                *self.calls.lock().unwrap() += 1;
-                if method != 0 {
-                    return Err(Error::BuildFailed("unknown method"));
-                }
-                Results::new(Arc::new(valid_payload()))
-            }
-        }
-
-        let registry = Registry::new();
-        let counter = Arc::new(Counter {
-            calls: Mutex::new(0),
-        });
-        registry.register(counter.clone()).unwrap();
-
-        let client = Client::new(9, registry.clone());
-        let params = Params::new(Arc::new(valid_payload())).unwrap();
-        let results = block_on(client.call(0, 0, params)).expect("call succeeds");
-
-        assert_eq!(*counter.calls.lock().unwrap(), 1, "capability was invoked");
-        // The returned payload parses and exposes its root.
-        let reader = results.reader().unwrap();
-        let mut budget = capnp::message::Budget::new(64);
-        let root = reader.root(&mut budget).unwrap();
-        assert_eq!(root.data_size_words(), 1);
-    }
-
-    /// A minimal single-segment message: one data word holding a u32.
-    fn valid_payload() -> Vec<u8> {
-        let mut builder = capnp::message::Builder::new_default();
-        let root = builder.init_root_struct(1, 0).unwrap();
-        root.set_u32(builder.arena_mut(), 0, 0xabcd).unwrap();
-        builder.to_bytes().unwrap()
-    }
-
-    #[test]
-    fn params_rejects_an_empty_payload() {
-        assert!(Params::new(Arc::new(Vec::new())).is_err());
-    }
-
-    #[test]
-    fn capability_is_send_and_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<Client>();
-        assert_send_sync::<Registry>();
-        assert_send_sync::<BrokenCap>();
-    }
-
-    /// A broken capability refuses every call, not just the first.
-    ///
-    /// A membrane's "deny" path and a failed `Resolve` both need this shape: a capability
-    /// that exists and rejects, rather than one that is absent. A caller holding one does
-    /// not have to special-case "no capability" separately from "rejected".
-    // Miri cannot build tokio's I/O reactor, so a `#[tokio::test]` cannot start there.
-    // The two non-async tests in this module still run.
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_broken_capability_refuses_every_call() {
-        let cap = Arc::new(BrokenCap::new("this interface is gone"));
-        assert_eq!(cap.reason(), "this interface is gone");
-
-        for attempt in 0..2 {
-            // `Params` is not `Clone`, so each call builds its own — which is also what a
-            // real caller does.
-            let params = Params::new(Arc::new({
-                let mut builder = capnp::message::Builder::new_default();
-                builder.init_root_struct(1, 0).unwrap();
-                builder.to_bytes().unwrap()
-            }))
-            .expect("valid params");
-            let error = Capability::call(cap.clone(), 0, 0, params)
-                .await
-                .expect_err("a broken capability refuses");
-            assert_eq!(
-                error,
-                capnp::error::Error::RemoteRecurring,
-                "attempt {attempt} is refused with the same error"
-            );
-        }
-    }
-
-    /// Equal reasons give equal ids, so one capability table entry covers both.
-    #[test]
-    fn broken_capability_ids_follow_the_reason() {
-        assert_eq!(BrokenCap::new("same").id(), BrokenCap::new("same").id());
-        assert_ne!(BrokenCap::new("one").id(), BrokenCap::new("two").id());
-    }
-
-    /// A local capability that echoes the method number in its results data word.
-    struct MethodEcho {
-        id: u64,
-    }
-
-    #[async_trait::async_trait]
-    impl Capability for MethodEcho {
-        fn id(&self) -> u64 {
-            self.id
-        }
-
-        async fn call(
-            self: Arc<Self>,
-            _interface_id: u64,
-            method: u16,
-            _params: Params,
-        ) -> Result<Results> {
-            let mut b = capnp::message::Builder::new_default();
-            let root = b.init_root_struct(1, 0)?;
-            root.set_u64(b.arena_mut(), 0, u64::from(method))?;
-            Results::new(Arc::new(b.to_bytes()?))
-        }
-    }
-
-    #[test]
-    fn dynamic_client_calls_without_generated_bindings() {
-        let cap: Arc<dyn Capability> = Arc::new(MethodEcho { id: 42 });
-        let table = CapTable::from_capabilities(vec![cap.clone()]);
-
-        // Recover a dynamic client from a capability-table index, as the dynamic
-        // value layer (`Value::Capability(index)`) would provide.
-        let client = DynamicClient::from_cap_table(&table, 0, 0x1234).expect("index 0");
-        assert_eq!(client.interface_id(), 0x1234);
-
-        let params = {
-            let mut b = capnp::message::Builder::new_default();
-            b.init_root_struct(0, 0).unwrap();
-            b.to_bytes().unwrap()
-        };
-        let results = block_on(client.call(7, params)).expect("dynamic call succeeds");
-        let reader = results.reader().expect("results parse");
-        let mut budget = capnp::message::Budget::new(1 << 20);
-        let root = reader.root(&mut budget).expect("root");
-        // The capability wrote the method number into data word 0.
-        assert_eq!(root.get_u64(0), 7);
-    }
-
-    /// Hand-written schema for a results struct with one interface field.
-    static CAP_FIELD_SCHEMA: capnp::schema::StructSchema = capnp::schema::StructSchema {
-        name: "CapField",
-        data_words: 0,
-        pointer_count: 1,
-        discriminant_offset: None,
-        fields: &[capnp::schema::Field {
-            name: "cap",
-            offset: 0,
-            ty: capnp::schema::Type::Interface,
-            discriminant: None,
-            default: capnp::schema::FieldDefault::Zero,
-            annotations: &[],
-        }],
     };
+}
 
-    #[test]
-    fn dynamic_client_from_results_field() {
-        let cap: Arc<dyn Capability> = Arc::new(MethodEcho { id: 9 });
+mod attach;
+mod broken;
+mod flow_control;
+mod local;
+#[doc(hidden)]
+pub mod lock;
+mod queued;
+mod reconnect;
+#[doc(hidden)]
+pub mod rpc;
+mod sender_queue;
+mod split;
+mod task_set;
+pub mod twoparty;
 
-        // A results payload whose single pointer slot is a capability index (0).
-        let bytes = {
-            let mut b = capnp::message::Builder::new_default();
-            let root = b.init_root_struct(0, 1).unwrap();
-            root.set_capability(b.arena_mut(), 0, 0).unwrap();
-            b.to_bytes().unwrap()
+use capnp::message;
+
+/// A message to be sent by a [`VatNetwork`].
+pub trait OutgoingMessage: Send {
+    /// Gets the message body, which the caller may fill in any way it wants.
+    ///
+    /// The standard RPC implementation initializes it as a Message as defined
+    /// in `schema/rpc.capnp`.
+    fn get_body(&mut self) -> ::capnp::Result<::capnp::any_pointer::Builder<'_>>;
+
+    /// Same as `get_body()`, but returns the corresponding reader type.
+    fn get_body_as_reader(&self) -> ::capnp::Result<::capnp::any_pointer::Reader<'_>>;
+
+    /// Sends the message. Returns a promise that resolves once the send has completed.
+    /// Dropping the returned promise does *not* cancel the send.
+    fn send(
+        self: Box<Self>,
+    ) -> (
+        Promise<(), Error>,
+        Arc<message::Builder<message::HeapAllocator>>,
+    );
+
+    /// Takes the inner message out of `self`.
+    fn take(self: Box<Self>) -> ::capnp::message::Builder<::capnp::message::HeapAllocator>;
+
+    /// Gets the total size of the message, for flow control purposes. Although the caller
+    /// could also call get_body().target_size(), doing that would walk the message tree,
+    /// whereas typical implementations can compute the size more cheaply by summing
+    /// segment sizes.
+    fn size_in_words(&self) -> usize;
+}
+
+/// A message received from a [`VatNetwork`].
+pub trait IncomingMessage: Send + Sync {
+    /// Gets the message body, to be interpreted by the caller.
+    ///
+    /// The standard RPC implementation interprets it as a Message as defined
+    /// in `schema/rpc.capnp`.
+    fn get_body(&self) -> ::capnp::Result<::capnp::any_pointer::Reader<'_>>;
+}
+
+/// A two-way RPC connection.
+///
+/// A connection can be created by [`VatNetwork::connect()`].
+pub trait Connection<VatId>: Send {
+    /// Returns the connected vat's authenticated VatId.  It is the VatNetwork's
+    /// responsibility to authenticate this, so that the caller can be assured
+    /// that they are really talking to the identified vat and not an imposter.
+    fn get_peer_vat_id(&self) -> VatId;
+
+    /// Allocates a new message to be sent on this connection.
+    ///
+    /// If `first_segment_word_size` is non-zero, it should be treated as a
+    /// hint suggesting how large to make the first segment.  This is entirely
+    /// a hint and the connection may adjust it up or down.  If it is zero,
+    /// the connection should choose the size itself.
+    fn new_outgoing_message(&mut self, first_segment_word_size: u32) -> Box<dyn OutgoingMessage>;
+
+    /// Waits for a message to be received and returns it.  If the read stream cleanly terminates,
+    /// returns None. If any other problem occurs, returns an Error.
+    fn receive_incoming_message(&mut self) -> Promise<Option<Box<dyn IncomingMessage>>, Error>;
+
+    /// Constructs a flow controller for a new stream on this connection.
+    ///
+    /// Returns (fc, p), where fc is the new flow controller and p is a promise
+    /// that must be polled in order to drive the flow controller.
+    fn new_stream(&mut self) -> (Box<dyn FlowController>, Promise<(), Error>) {
+        let (fc, f) = crate::flow_control::FixedWindowFlowController::new(
+            crate::flow_control::DEFAULT_WINDOW_SIZE,
+        );
+        (Box::new(fc), f)
+    }
+
+    /// Waits until all outgoing messages have been sent, then shuts down the outgoing stream. The
+    /// returned promise resolves after shutdown is complete.
+    fn shutdown(&mut self, result: ::capnp::Result<()>) -> Promise<(), Error>;
+}
+
+/// Tracks a particular RPC stream in order to implement a flow control algorithm.
+pub trait FlowController: Send + Sync {
+    fn send(
+        &mut self,
+        message: Box<dyn OutgoingMessage>,
+        ack: Promise<(), Error>,
+    ) -> Promise<(), Error>;
+    fn wait_all_acked(&mut self) -> Promise<(), Error>;
+}
+
+/// Network facility between vats, it determines how to form connections between
+/// vats.
+///
+/// ## Vat
+///
+/// Cap'n Proto RPC operates between vats, where a "vat" is some sort of host of
+/// objects.  Typically one Cap'n Proto process (in the Unix sense) is one vat.
+pub trait VatNetwork<VatId>: Send {
+    /// Connects to `host_id`.
+    ///
+    /// Returns None if `host_id` refers to the local vat.
+    fn connect(&mut self, host_id: VatId) -> Option<Box<dyn Connection<VatId>>>;
+
+    /// Waits for the next incoming connection and return it.
+    fn accept(&mut self) -> Promise<Box<dyn Connection<VatId>>, ::capnp::Error>;
+
+    /// A promise that cannot be resolved until the shutdown.
+    fn drive_until_shutdown(&mut self) -> Promise<(), Error>;
+}
+
+/// A portal to objects available on the network.
+///
+/// The RPC implementation sits on top of an implementation of [`VatNetwork`], which
+/// determines how to form connections between vats. The RPC implementation determines
+/// how to use such connections to manage object references and make method calls.
+///
+/// At the moment, this is all rather more general than it needs to be, because the only
+/// implementation of `VatNetwork` is [`twoparty::VatNetwork`]. However, eventually we
+/// will need to have more sophisticated `VatNetwork` implementations, in order to support
+/// [level 3](https://capnproto.org/rpc.html#protocol-features) features.
+///
+/// An `RpcSystem` is a non-`Send`able `Future` and needs to be driven by a task
+/// executor. A common way accomplish that is to pass the `RpcSystem` to
+/// `tokio::task::spawn_local()`.
+#[must_use = "futures do nothing unless polled"]
+pub struct RpcSystem<VatId>
+where
+    VatId: 'static,
+{
+    network: Box<dyn crate::VatNetwork<VatId>>,
+
+    bootstrap_cap: Box<dyn ClientHook>,
+
+    // XXX To handle three or more party networks, this should be a map from connection pointers
+    // to connection states.
+    connection_state: Arc<Lock<Option<Arc<rpc::ConnectionState<VatId>>>>>,
+
+    tasks: TaskSet<Error>,
+    handle: crate::task_set::TaskSetHandle<Error>,
+}
+
+impl<VatId> RpcSystem<VatId> {
+    /// Constructs a new `RpcSystem` with the given network and bootstrap capability.
+    pub fn new(
+        mut network: Box<dyn crate::VatNetwork<VatId>>,
+        bootstrap: Option<::capnp::capability::Client>,
+    ) -> Self {
+        let bootstrap_cap = match bootstrap {
+            Some(cap) => cap.hook,
+            None => broken::new_cap(Error::failed("no bootstrap capability".to_string())),
         };
-        let results =
-            Results::with_cap_table(Arc::new(bytes), CapTable::from_capabilities(vec![cap]))
-                .expect("valid results");
+        let (mut handle, tasks) = TaskSet::new(Box::new(SystemTaskReaper));
 
-        let client = DynamicClient::from_results_field(&results, &CAP_FIELD_SCHEMA, "cap", 0x55)
-            .expect("field parses")
-            .expect("interface field present");
-        assert_eq!(client.interface_id(), 0x55);
+        let mut handle1 = handle.clone();
+        handle.add(network.drive_until_shutdown().then(move |r| {
+            let r = match r {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    if e.kind != ::capnp::ErrorKind::Disconnected {
+                        // Don't report disconnects as an error.
+                        Err(e)
+                    } else {
+                        Ok(())
+                    }
+                }
+            };
 
-        let params = {
-            let mut b = capnp::message::Builder::new_default();
-            b.init_root_struct(0, 0).unwrap();
-            b.to_bytes().unwrap()
+            handle1.terminate(r);
+            Promise::ok(())
+        }));
+
+        let mut result = Self {
+            network,
+            bootstrap_cap,
+            connection_state: Arc::new(Lock::new(None)),
+
+            tasks,
+            handle: handle.clone(),
         };
-        let out = block_on(client.call(3, params)).expect("dynamic call");
-        let reader = out.reader().expect("results parse");
-        let mut budget = capnp::message::Budget::new(1 << 20);
-        let root = reader.root(&mut budget).expect("root");
-        assert_eq!(root.get_u64(0), 3);
+
+        let accept_loop = result.accept_loop();
+        handle.add(accept_loop);
+        result
     }
 
-    /// `Results::from_message` takes a finished message as-is, with no re-serialization
-    /// step in the method body.
-    #[test]
-    fn results_from_message_round_trips() {
-        let mut message = capnp::message::Builder::new_default();
-        let root = message.init_root_struct(1, 0).unwrap();
-        root.set_u64(message.arena_mut(), 0, 0x1234).unwrap();
-
-        let results = Results::from_message(message).expect("valid message");
-        let reader = results.reader().expect("payload parses");
-        let mut budget = capnp::message::Budget::new(16);
-        assert_eq!(reader.root(&mut budget).unwrap().get_u64(0), 0x1234);
+    /// Sets the callback used to log errors from this RpcSystem's background tasks.
+    ///
+    /// The default handler attempts to write errors to stderr.
+    /// The replacement is called synchronously while polling this `RpcSystem`,
+    /// including for tasks that were already running when the handler was set.
+    /// Set the handler before spawning the system to handle errors from its first poll.
+    ///
+    /// This callback is intended only for reporting errors. It should return promptly.
+    pub fn set_background_error_handler(&mut self, handler: impl FnMut(Error) + Send + 'static) {
+        self.tasks
+            .set_reaper(Box::new(BackgroundErrorHandler(handler)));
     }
 
-    /// The capability-carrying variant keeps the table it was given.
-    #[test]
-    fn results_from_message_with_cap_table_keeps_the_table() {
-        let cap: Arc<dyn Capability> = Arc::new(Echo { id: 9 });
-        let table = CapTable::from_capabilities(vec![cap]);
+    /// Connects to the given vat and returns its bootstrap interface, returns
+    /// a client that can be used to invoke the bootstrap interface.
+    pub fn bootstrap<T>(&mut self, vat_id: VatId) -> T
+    where
+        T: ::capnp::capability::FromClientHook,
+    {
+        let Some(connection) = self.network.connect(vat_id) else {
+            return T::new(self.bootstrap_cap.clone());
+        };
+        let connection_state = Self::get_connection_state(
+            &self.connection_state,
+            self.bootstrap_cap.clone(),
+            connection,
+            self.handle.clone(),
+        );
 
-        let mut message = capnp::message::Builder::new_default();
-        let root = message.init_root_struct(0, 1).unwrap();
-        root.set_capability(message.arena_mut(), 0, 0).unwrap();
-
-        let results = Results::from_message_with_cap_table(message, table).expect("valid message");
-        assert_eq!(results.cap_table().len(), 1);
+        let hook = rpc::ConnectionState::bootstrap(&connection_state);
+        T::new(hook)
     }
+
+    // not really a loop, because it doesn't need to be for the two party case
+    fn accept_loop(&mut self) -> Promise<(), Error> {
+        let connection_state_ref = self.connection_state.clone();
+        let bootstrap_cap = self.bootstrap_cap.clone();
+        let handle = self.handle.clone();
+        Promise::from_future(self.network.accept().map_ok(move |connection| {
+            Self::get_connection_state(&connection_state_ref, bootstrap_cap, connection, handle);
+        }))
+    }
+
+    // If `connection_state_ref` is not already populated, populates it with a new
+    // `ConnectionState` built from a local bootstrap capability and `connection`,
+    // spawning any background tasks onto `handle`. Returns the resulting value
+    // held in `connection_state_ref`.
+    fn get_connection_state(
+        connection_state_ref: &Arc<Lock<Option<Arc<rpc::ConnectionState<VatId>>>>>,
+        bootstrap_cap: Box<dyn ClientHook>,
+        connection: Box<dyn crate::Connection<VatId>>,
+        mut handle: crate::task_set::TaskSetHandle<Error>,
+    ) -> Arc<rpc::ConnectionState<VatId>> {
+        // TODO this needs to be updated once we allow more general VatNetworks.
+        let (tasks, result) = match *connection_state_ref.borrow() {
+            Some(ref connection_state) => {
+                // return early.
+                return connection_state.clone();
+            }
+            None => {
+                let (on_disconnect_fulfiller, on_disconnect_promise) =
+                    oneshot::channel::<Promise<(), Error>>();
+                let connection_state_ref1 = connection_state_ref.clone();
+                handle.add(on_disconnect_promise.then(move |shutdown_promise| {
+                    *connection_state_ref1.borrow_mut() = None;
+                    match shutdown_promise {
+                        Ok(s) => s,
+                        Err(e) => Promise::err(Error::failed(format!("{e}"))),
+                    }
+                }));
+                rpc::ConnectionState::new(bootstrap_cap, connection, on_disconnect_fulfiller)
+            }
+        };
+        *connection_state_ref.borrow_mut() = Some(result.clone());
+        handle.add(tasks);
+        result
+    }
+
+    /// Returns a `Disconnector` future that can be run to cleanly close the connection to this `RpcSystem`'s network.
+    /// The future resolves once the connection's shutdown has completed, and it reports any error
+    /// that occurred during shutdown.
+    /// You should get the `Disconnector` before you spawn the `RpcSystem`.
+    pub fn get_disconnector(&self) -> rpc::Disconnector<VatId> {
+        rpc::Disconnector::new(self.connection_state.clone())
+    }
+}
+
+impl<VatId> Future for RpcSystem<VatId>
+where
+    VatId: 'static,
+{
+    type Output = Result<(), Error>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
+        Pin::new(&mut self.tasks).poll(cx)
+    }
+}
+
+/// Creates a new local RPC client of type `C` out of an object that implements a server trait `S`.
+pub fn new_client<C, S>(s: S) -> C
+where
+    C: capnp::capability::FromServer<S>,
+    S: Send + Sync + 'static,
+{
+    new_client_from_rc(Arc::new(s))
+}
+
+/// Variant of `new_client` that works on an `Arc<S>`.
+pub fn new_client_from_rc<C, S>(s: Arc<S>) -> C
+where
+    C: capnp::capability::FromServer<S>,
+    S: Send + Sync + 'static,
+{
+    capnp::capability::FromClientHook::new(Box::new(local::Client::new(
+        <C as capnp::capability::FromServer<S>>::from_server(s),
+    )))
+}
+
+/// Creates a "broken" capability that returns the given error from every operation.
+///
+/// The returned client fails with a clone of `error` on every method call
+/// (via both `call` and `new_call`) and on any pipelined capability obtained
+/// from such a call. It never resolves to a working capability.
+///
+/// This is useful when building a capability membrane or other interposition
+/// layer on top of `ClientHook`: the "deny" path of a membrane needs a
+/// capability that rejects all access with a specific error rather than
+/// forwarding to a real object. This parallels the `newBrokenCap` function
+/// exposed by the C++ implementation of Cap'n Proto.
+pub fn new_broken_cap(error: capnp::Error) -> capnp::capability::Client {
+    capnp::capability::Client::new(broken::new_cap(error))
+}
+
+/// Collection of unwrappable capabilities.
+///
+/// Allows a server to recognize its own capabilities when passed back to it, and obtain the
+/// underlying Server objects associated with them. Holds only weak references to Server objects
+/// allowing Server objects to be dropped when dropped by the remote client. Call the `gc` method
+/// to reclaim memory used for Server objects that have been dropped.
+pub struct CapabilityServerSet<S, C>
+where
+    C: capnp::capability::FromServer<S>,
+    S: Send + Sync + 'static,
+{
+    caps: std::collections::HashMap<usize, Weak<S>>,
+    marker: std::marker::PhantomData<C>,
+}
+
+impl<S, C> Default for CapabilityServerSet<S, C>
+where
+    C: capnp::capability::FromServer<S>,
+    S: Send + Sync + 'static,
+{
+    fn default() -> Self {
+        Self {
+            caps: std::default::Default::default(),
+            marker: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<S, C> CapabilityServerSet<S, C>
+where
+    C: capnp::capability::FromServer<S>,
+    S: Send + Sync + 'static,
+{
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a new capability to the set and returns a client backed by it.
+    pub fn new_client(&mut self, s: S) -> C {
+        self.new_client_from_rc(Arc::new(s))
+    }
+
+    /// Variant of `new_client` that works on an `Arc<S>`.
+    pub fn new_client_from_rc(&mut self, rc: Arc<S>) -> C {
+        let weak = Arc::downgrade(&rc);
+        let ptr = Arc::as_ptr(&rc) as usize;
+        self.caps.insert(ptr, weak);
+
+        let dispatch = <C as capnp::capability::FromServer<S>>::from_server(rc);
+        capnp::capability::FromClientHook::new(Box::new(local::Client::new(dispatch)))
+    }
+
+    /// Looks up a capability and returns its underlying server object, if found.
+    /// Fully resolves the capability before looking it up.
+    pub async fn get_local_server(&self, client: &C) -> Option<Arc<S>>
+    where
+        C: capnp::capability::FromClientHook,
+    {
+        let resolved: C = capnp::capability::get_resolved_cap(
+            capnp::capability::FromClientHook::new(client.as_client_hook().add_ref()),
+        )
+        .await;
+        let hook = resolved.into_client_hook();
+        let ptr = hook.get_ptr();
+        self.caps.get(&ptr).and_then(|c| c.upgrade())
+    }
+
+    /// Looks up a capability and returns its underlying server object, if found.
+    /// Does *not* attempt to resolve the capability first, so you will usually want
+    /// to call `get_resolved_cap()` before calling this. The advantage of this method
+    /// over `get_local_server()` is that this one is synchronous and borrows `self`
+    /// over a shorter span (which can be very important if `self` is inside a `RefCell`).
+    pub fn get_local_server_of_resolved(&self, client: &C) -> Option<Arc<S>>
+    where
+        C: capnp::capability::FromClientHook,
+    {
+        let hook = client.as_client_hook();
+        let ptr = hook.get_ptr();
+        self.caps.get(&ptr).and_then(|c| c.upgrade())
+    }
+
+    /// Reclaim memory used for Server objects that no longer exist.
+    pub fn gc(&mut self) {
+        self.caps.retain(|_, c| c.strong_count() > 0);
+    }
+}
+
+/// Creates a `Client` from a future that resolves to a `Client`.
+///
+/// Any calls that arrive before the resolution are accumulated in a queue.
+pub fn new_future_client<T>(
+    client_future: impl ::futures::Future<Output = Result<T, Error>> + 'static + Send,
+) -> T
+where
+    T: ::capnp::capability::FromClientHook,
+{
+    let mut queued_client = crate::queued::Client::new(None);
+    let weak_client = Arc::downgrade(&queued_client.inner);
+
+    queued_client.drive(client_future.then(move |r| {
+        if let Some(queued_inner) = weak_client.upgrade() {
+            crate::queued::ClientInner::resolve(&queued_inner, r.map(|c| c.into_client_hook()));
+        }
+        Promise::ok(())
+    }));
+
+    T::new(Box::new(queued_client))
+}
+
+struct SystemTaskReaper;
+impl crate::task_set::TaskReaper<Error> for SystemTaskReaper {
+    fn task_failed(&mut self, error: Error) {
+        use std::io::Write;
+        // Unlike println!, this does not panic on I/O errors, such as when
+        // nonblocking stderr's buffer is full. Reporting a background task
+        // failure should not panic while the RpcSystem is being polled.
+        let _ = writeln!(std::io::stderr().lock(), "ERROR: {error}");
+    }
+}
+
+struct BackgroundErrorHandler<F>(F);
+
+impl<F: FnMut(Error) + Send> crate::task_set::TaskReaper<Error> for BackgroundErrorHandler<F> {
+    fn task_failed(&mut self, error: Error) {
+        (self.0)(error);
+    }
+}
+
+pub struct ImbuedMessageBuilder<A>
+where
+    A: ::capnp::message::Allocator,
+{
+    builder: ::capnp::message::Builder<A>,
+    cap_table: Vec<Option<Box<dyn ::capnp::private::capability::ClientHook>>>,
+}
+
+impl<A> ImbuedMessageBuilder<A>
+where
+    A: ::capnp::message::Allocator,
+{
+    pub fn new(allocator: A) -> Self {
+        Self {
+            builder: ::capnp::message::Builder::new(allocator),
+            cap_table: Vec::new(),
+        }
+    }
+
+    pub fn get_root<'a, T>(&'a mut self) -> ::capnp::Result<T>
+    where
+        T: ::capnp::traits::FromPointerBuilder<'a>,
+    {
+        use capnp::traits::ImbueMut;
+        let mut root: ::capnp::any_pointer::Builder = self.builder.get_root()?;
+        root.imbue_mut(&mut self.cap_table);
+        root.get_as(&mut ::capnp::message::Budget::unbounded())
+    }
+
+    pub fn set_root<T: ::capnp::traits::Owned>(
+        &mut self,
+        value: impl ::capnp::traits::SetterInput<T>,
+    ) -> ::capnp::Result<()> {
+        use capnp::traits::ImbueMut;
+        let mut root: ::capnp::any_pointer::Builder = self.builder.get_root()?;
+        root.imbue_mut(&mut self.cap_table);
+        root.set_as(&mut ::capnp::message::Budget::unbounded(), value)
+    }
+}
+
+fn canceled_to_error(_e: futures::channel::oneshot::Canceled) -> Error {
+    Error::failed("oneshot was canceled".to_string())
 }

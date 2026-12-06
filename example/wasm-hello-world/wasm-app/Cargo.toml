@@ -1,25 +1,19 @@
 [package]
 name = "wasm-app"
-version = "0.0.0"
-edition = "2024"
-publish = false
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
 
-# Its own workspace root: this crate is built for `wasm32-unknown-unknown` on its own,
-# and the parent workspace's host-target build must not try to link it.
+# Avoid getting picked up by parent workspaces.
 [workspace]
+members = ["."]
 
 [lib]
 crate-type = ["cdylib"]
 
-[dependencies]
-# No `std`, no heap: the point of the example is reading a message from a byte slice
-# that the host put in linear memory. `capnp`'s read path needs neither.
-capnp = { path = "../../../capnp", default-features = false }
+[dependencies.capnp]
+path = "../../../capnp"
+default-features = false
 
-[build-dependencies]
-capnpc = { path = "../../../capnpc" }
-
-[profile.release]
-panic = "abort"
-opt-level = "z"
-lto = true
+[build-dependencies.capnpc]
+path = "../../../capnpc"

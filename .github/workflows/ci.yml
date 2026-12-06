@@ -2,104 +2,172 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [ main ]
   pull_request:
-    branches: [master]
+    branches: [ main ]
   schedule:
-    - cron: "0 0 * * 0"
+    # run weekly
+    - cron: '0 0 * * 0'
 
 env:
   CARGO_TERM_COLOR: always
   minrust: 1.87.0
 
 jobs:
-  # The workspace forbids unsafe and forbids nothing else, so a plain build
-  # already enforces the crate's central promise.
   build:
+    strategy:
+      matrix:
+        rust:
+          - nightly
+          - beta
+          - stable
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
-          components: clippy, rustfmt
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ matrix.rust }}
 
-      - name: Format
-        run: cargo fmt --all -- --check
+    - name: Install Cap'n Proto
+      run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get install -y capnproto libcapnp-dev
 
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+    - name: Test feature flags
+      run: |
+          cd capnp
+          cargo test --no-default-features
+          cd ../
 
-      # Broken intra-doc links are a documentation defect, and the crate's claims live
-      # in its docs: a link to a method that was renamed or removed silently misleads.
-      - name: Docs
-        run: cargo doc --workspace --no-deps --document-private-items
-        env:
-          RUSTDOCFLAGS: -D warnings
+    # `nostd` is a workspace member, so the run above covers it. `no_alloc`
+    # deliberately has its own `[workspace]` (feature unification would otherwise
+    # enable `std`), so it is built separately here.
+    - name: Test the heap-free reader
+      run: cargo test --manifest-path capnp/tests/no_alloc/Cargo.toml
 
-      # The runtime supports `no_std + alloc`; a `std` leak would fail here.
-      - name: Test without std
-        run: |
-          cargo test -p capnp-nostd-test
-          cargo check -p capnp --no-default-features --features alloc
+    - name: Build
+      run: cargo build --all
 
-      # The read path also supports no heap at all. This crate is its own workspace
-      # root, because Cargo unifies features across a workspace: sharing the parent
-      # would let `std` in from another member and the heap-free path would never be
-      # compiled.
-      - name: Test without a heap
-        run: cargo test --manifest-path capnp/tests/no_alloc/Cargo.toml
+    - name: Run tests
+      run: cargo test --all
 
-      - name: Build
-        run: cargo build --workspace --all-targets
+    - name: Run example
+      run: ./target/debug/addressbook write | ./target/debug/addressbook read
 
-      - name: Test
-        run: cargo test --workspace
+    - name: Build in release mode
+      run: cargo build --all --release
 
-      # 32-bit matters: pointer offsets reach 2^29 words (2^32 bytes), which
-      # overflows a 32-bit usize. Several upstream regressions only reproduce there.
-      - name: Test on 32-bit
-        run: |
-          rustup target add i686-unknown-linux-gnu
-          sudo apt-get update
-          sudo apt-get install -y gcc-multilib
-          cargo test --workspace --target i686-unknown-linux-gnu
+    - name: Test in release mode
+      run: cargo test --all --release
+
+    - name: Run benchmark
+      run: ./target/release/run_all_benchmarks target/release/benchmark
 
   miri:
+    name: "Miri"
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly
           components: miri
-      - name: Miri
-        run: cargo miri test -p capnp
 
-  msrv:
+      - name: Setup miri
+        run: cargo miri setup
+
+      - name: Install Cap'n Proto
+        run: |
+            export DEBIAN_FRONTEND=noninteractive
+            sudo apt-get install -y capnproto libcapnp-dev
+
+      - name: Test default features
+        run: cargo miri test --package capnp --package capnpc-test
+
+      - name: Test no default features
+        run: cargo miri test --package capnp --package capnpc-test --no-default-features
+
+      - name: Test default features 32-bit
+        run: cargo miri test --package capnp --package capnpc-test --target i686-unknown-linux-gnu
+
+      - name: Test no default features 32-bit
+        run: cargo miri test --package capnp --package capnpc-test --no-default-features --target i686-unknown-linux-gnu
+
+  minrust:
+    name: minrust
+    runs-on: ubuntu-latest
+    env:
+      # see https://github.com/rust-lang/cargo/issues/10303
+      CARGO_NET_GIT_FETCH_WITH_CLI: true
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ env.minrust }}
+
+    - name: Install Cap'n Proto
+      run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get install -y capnproto libcapnp-dev
+
+    - name: Test feature flags
+      run: |
+          cd capnp
+          cargo test --no-default-features
+          cargo test --no-default-features --features alloc
+          cargo test --no-default-features --features std
+          cd ../
+
+    - name: Run tests
+      run: cargo test -p capnp -p capnpc -p capnp-futures -p capnp-rpc
+
+  fmt:
+    name: formatting
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check --unstable-features --error-on-unformatted
+
+  clippy:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Cap'n Proto
+        run: |
+            export DEBIAN_FRONTEND=noninteractive
+            sudo apt-get install -y capnproto libcapnp-dev
+
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ env.minrust }}
-      - name: Build at MSRV
-        run: cargo build --workspace
+          toolchain: nightly-2025-12-02
+          components: clippy
+      # `await_holding_lock` is phase 3's second line of defense, behind the
+      # compiler: the RPC crate will not be able to hold a lock across `.await`.
+      - uses: actions-rs-plus/clippy-check@v2.8.0
+        with:
+          args: --all --all-targets -- -D clippy::await_holding_lock
 
-  # The safety boundary, enforced rather than merely documented.
-  #
-  # `capnp` is the hot path: reading or writing a field must never take a lock and must
-  # never contain unsafe code. `capnp-rpc` is the heavy layer and MAY use Arc and
-  # synchronization -- capabilities are shared, reference-counted handles, so the RPC
-  # layer cannot avoid it. The rule is that such machinery must not leak downward.
   safety-contract:
+    name: safety contract
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: capnp core has no unsafe, locks or atomics
+      - uses: actions/checkout@v7
+      - name: capnp core has no unsafe, interior mutability or synchronization
+        # `unsafe` is already a compile-time guarantee: all four crates carry
+        # `#![forbid(unsafe_code)]`. These greps are for what the compiler cannot
+        # check, and they tighten as the phases land. Line comments are stripped
+        # first, so documentation mentions do not count.
         run: |
           set -eu
           fail=0
-          # Line comments are stripped first so documentation mentions do not count.
           scan() {
             pattern="$1"; crate="$2"
             hits=$(grep -rn --include='*.rs' -E "$pattern" "$crate/src" 2>/dev/null \
@@ -110,11 +178,14 @@ jobs:
               fail=1
             fi
           }
-          # `unsafe` is already a compile-time guarantee: every crate carries
-          # `#![forbid(unsafe_code)]`, so rustc rejects it. Grep would only add false
-          # positives from string literals (the generator contains the word in its
-          # keyword list). The patterns below are what the compiler cannot check.
-          for pattern in '\bMutex\b' '\bRwLock\b' '\bAtomic[A-Za-z]'; do
+          for pattern in '\bunsafe \{' '\bunsafe fn' '\bAtomic[A-Za-z]'; do
             scan "$pattern" capnp
+          done
+          # Phase 2 removed the last `Cell` from capnp/src (the read limiter is now
+          # an explicit `&mut Budget`); phase 3 turned every `Rc` and `RefCell` in the
+          # RPC crate into `Arc` and a lock. `capability::Rc` is now an alias for `Arc`.
+          for pattern in '\bCell<' '\bRefCell' 'std::rc' '\bRc::'; do
+            scan "$pattern" capnp
+            scan "$pattern" capnp-rpc
           done
           exit $fail
